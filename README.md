@@ -135,8 +135,9 @@ logs (`FORCE_COLOR=0` turns them off).
 | `yarn.lock` | Yarn 1 and Yarn 2+ | not recorded: all treated as production, with a warning |
 | `bun.lock` | lockfileVersion 0-3 (Bun 1.2+) | from the graph |
 
-Without an argument, `scan` uses the lockfile in the current folder, and stops with
-exit code `2` if there are lockfiles of two package managers. The binary `bun.lockb`
+Without an argument, `scan` uses the lockfile in the current folder; given a folder, the
+one in it. It stops with exit code `2` if there is none, or if there are lockfiles of two
+package managers. The binary `bun.lockb`
 is not read: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`
 writes `bun.lock` next to it. pnpm 7 and older (lockfileVersion 5) are not supported.
 

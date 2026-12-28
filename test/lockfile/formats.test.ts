@@ -7,7 +7,7 @@ import { after, describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
 import { parseBunLockfile } from '../../src/lockfile/bun.ts';
-import { findLockfile, parseLockfile } from '../../src/lockfile/index.ts';
+import { findLockfile, lockfileAt, parseLockfile } from '../../src/lockfile/index.ts';
 import { parseNpmLockfile } from '../../src/lockfile/npm.ts';
 import { parsePnpmLockfile } from '../../src/lockfile/pnpm.ts';
 import { parseYarnLockfile } from '../../src/lockfile/yarn.ts';
@@ -289,6 +289,14 @@ describe('findLockfile', () => {
     assert.equal(await findLockfile(dir), join(dir, 'npm-shrinkwrap.json'));
     dir = await dirWith('bun.lockb', 'bun.lock');
     assert.equal(await findLockfile(dir), join(dir, 'bun.lock'));
+  });
+
+  it('takes a folder for the lockfile in it, and leaves any other path alone', async () => {
+    const dir = await dirWith('package.json', 'yarn.lock');
+    assert.equal(await lockfileAt(dir), join(dir, 'yarn.lock'));
+    assert.equal(await lockfileAt(join(dir, 'yarn.lock')), join(dir, 'yarn.lock'));
+    assert.equal(await lockfileAt(join(dir, 'missing.json')), join(dir, 'missing.json'));
+    await assert.rejects(lockfileAt(await dirWith('package.json')), /no lockfile/);
   });
 
   it('refuses to guess between package managers, or when there is none', async () => {

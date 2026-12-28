@@ -7,7 +7,7 @@ import { defaultCacheDir, OLD_CACHE_DIR } from './cache-dir.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
-import { findLockfile } from './lockfile/index.ts';
+import { lockfileAt } from './lockfile/index.ts';
 import { paint } from './color.ts';
 import { annotations, stepSummary } from './github.ts';
 import { inspect, inspectSummary, renderInspection } from './inspect.ts';
@@ -45,7 +45,8 @@ export interface Deps {
 }
 
 export const USAGE = `Usage:
-  deepwatch scan [lockfile] [options]   check a lockfile (default: the one in the current folder)
+  deepwatch scan [lockfile] [options]   check a lockfile, or the one in a folder (default: the
+                                        current folder)
   deepwatch inspect <name@version> [options]
                                         look into one package: its registry history,
                                         advisories and hijack score
@@ -167,7 +168,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
 
   const { progress } = io;
   const report = await scan({
-    lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
+    lockfile: await lockfileAt(positionals[0] ?? process.cwd()),
     ...(progress && { onProgress: progress }),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
@@ -254,7 +255,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     content: values.content,
     env: deps.env ?? process.env,
     ...(values.registry && { registry: values.registry }),
-    ...(values.lockfile && { lockfile: values.lockfile }),
+    ...(values.lockfile && { lockfile: await lockfileAt(values.lockfile) }),
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
     ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),

@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
@@ -43,6 +43,13 @@ export function rejectUnreadable(path: string): void {
       'bun.lockb is binary; deepwatch reads the text lockfile. Run `bun install --save-text-lockfile --frozen-lockfile --lockfile-only` to write bun.lock, then scan that',
     );
   }
+}
+
+/** The lockfile a path names: the file itself, or the one in the folder. */
+export async function lockfileAt(path: string): Promise<string> {
+  // A path that does not exist is left to the reader, whose error names it.
+  const info = await stat(path).catch(() => undefined);
+  return info?.isDirectory() ? findLockfile(path) : path;
 }
 
 /**

@@ -404,6 +404,22 @@ describe('deepwatch scan', () => {
   });
 });
 
+describe('deepwatch scan <folder>', () => {
+  it('scans the lockfile in the folder', async () => {
+    const { code, stdout } = await run(['scan', fixture('scan')]);
+    assert.equal(code, 1);
+    assert.match(stdout, /package-lock\.json/);
+  });
+
+  it('exits 2 with a clear error when the folder has no lockfile', async () => {
+    const { code, stderr, calls } = await run(['scan', await tempDir()]);
+    assert.equal(code, 2);
+    assert.match(stderr, /no lockfile in/);
+    assert.doesNotMatch(stderr, /EISDIR/);
+    assert.equal(calls.length, 0);
+  });
+});
+
 describe('--help after a command', () => {
   for (const command of ['scan', 'update', 'inspect'] as const) {
     for (const flag of ['--help', '-h']) {
