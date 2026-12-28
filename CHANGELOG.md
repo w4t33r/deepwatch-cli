@@ -7,6 +7,11 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- `--help`/`-h` after `scan`, `update` or `inspect` now prints the usage and exits 0,
+  instead of failing with "Unknown option '--help'" (exit code 2).
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

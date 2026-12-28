@@ -404,6 +404,19 @@ describe('deepwatch scan', () => {
   });
 });
 
+describe('--help after a command', () => {
+  for (const command of ['scan', 'update', 'inspect'] as const) {
+    for (const flag of ['--help', '-h']) {
+      it(`prints the usage and exits 0 for ${command} ${flag}`, async () => {
+        const { code, stdout, calls } = await run([command, flag]);
+        assert.equal(code, 0);
+        assert.match(stdout, /^Usage:/);
+        assert.equal(calls.length, 0, 'nothing should be requested from the network');
+      });
+    }
+  }
+});
+
 describe('deepwatch --version', () => {
   it('prints the package.json version', async () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };

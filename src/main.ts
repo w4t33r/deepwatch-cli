@@ -94,10 +94,13 @@ export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Pr
   try {
     switch (command) {
       case 'scan':
+        if (hasHelp(rest)) return printUsage(io);
         return await runScan(rest, io, deps);
       case 'update':
+        if (hasHelp(rest)) return printUsage(io);
         return await runUpdate(rest, io, deps);
       case 'inspect':
+        if (hasHelp(rest)) return printUsage(io);
         return await runInspect(rest, io, deps);
       case 'version':
       case '--version':
@@ -125,6 +128,17 @@ export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Pr
     }
     return EXIT.error;
   }
+}
+
+/** Whether `--help` or `-h` appears anywhere among a subcommand's own arguments. */
+function hasHelp(args: readonly string[]): boolean {
+  return args.includes('--help') || args.includes('-h');
+}
+
+/** Prints the top-level usage text, the same as a bare `--help`. */
+function printUsage(io: Io): number {
+  io.stdout(USAGE);
+  return EXIT.pass;
 }
 
 async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<number> {
