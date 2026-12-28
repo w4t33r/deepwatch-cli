@@ -14,6 +14,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 - `inspect` with a version that was never published (a typing mistake) says so and exits 2,
   instead of calling it malware that npm removed. A version that OSV knows, or a package npm
   replaced with a `-security` placeholder, is still reported as removed (#59).
+- `scan <folder>` and `inspect --lockfile <folder>` use the lockfile in that folder, instead
+  of failing with `EISDIR` (#60).
 
 ## [0.5.0] - 2026-12-22
 
