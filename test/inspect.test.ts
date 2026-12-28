@@ -145,6 +145,37 @@ describe('inspect', () => {
     assert.equal(result.failed, true);
   });
 
+  it('is an input error for a version the registry never had', async () => {
+    await assert.rejects(
+      run('lib@99.0.0', registry(3)),
+      (err: Error) => err instanceof InputError && /lib has no version 99\.0\.0/.test(err.message),
+    );
+  });
+
+  it('still calls a version removed when its missing publish time proves nothing', async () => {
+    // npm replaced the package with a placeholder and dropped the old times, as for flatmap-stream.
+    const placeholder = {
+      versions: { '0.0.1-security': { version: '0.0.1-security', dist: {} } },
+      time: { created: '2018-09-05T00:00:00.000Z', '0.0.1-security': '2018-11-26T00:00:00.000Z' },
+    };
+    const held = await run('lib@0.1.1', registry(3, (c) => (c.url === `${NPM}/lib` ? { body: placeholder } : undefined)));
+    assert.equal(held.registry.status, 'removed');
+    assert.equal(held.failed, true);
+
+    // OSV knows the version, so it existed.
+    const known = await run('lib@99.0.0', registry(3, (c) => {
+      if (c.url === `${OSV}/v1/querybatch`) return { body: { results: [{ vulns: [{ id: 'MAL-2026-1' }] }] } };
+      if (c.url === `${OSV}/v1/vulns/MAL-2026-1`) return { body: { id: 'MAL-2026-1', summary: 'Malicious code in lib' } };
+      return undefined;
+    }));
+    assert.equal(known.registry.status, 'removed');
+    assert.equal(known.failed, true);
+
+    // A registry document without publish times.
+    const noTimes = await run('lib@99.0.0', registry(3, (c) => (c.url === `${NPM}/lib` ? { body: { versions: {} } } : undefined)));
+    assert.equal(noTimes.registry.status, 'removed');
+  });
+
   it('is an input error for a package the registry never had, when OSV knows none either', async () => {
     const net = registry(3, (c) => (c.url.startsWith(`${NPM}/typo`) ? { status: 404 } : undefined));
     await assert.rejects(run('typo@1.0.0', net), (err: Error) => err instanceof InputError && /no package named typo/.test(err.message));

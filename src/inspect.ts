@@ -176,6 +176,10 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
   }
+  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
+  if (status === 'removed' && !lock?.pkg && osv.advisories.size === 0 && neverPublished(version, found.docs)) {
+    throw new InputError(`${name} has no version ${version}, and ${base} has no record that it ever had`);
+  }
   if (status === 'no-access') warnings.push(`${base} refused access to ${name}`);
   if (status === 'not-found') warnings.push(`${base} has ${name}, but not version ${version}`);
 
@@ -250,6 +254,18 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     failed: finding?.failing ?? false,
     warnings,
   };
+}
+
+/**
+ * Whether the registry has no trace of a version it does not have: a typing mistake, not a
+ * removal. npm keeps the publish time of a removed version, except when it replaced the whole
+ * package with a `-security` placeholder (flatmap-stream): there a missing time proves nothing.
+ */
+function neverPublished(version: string, docs: PackageDocs | undefined): boolean {
+  const full = docs?.full;
+  if (!isObject(full) || !isObject(full['time']) || !isObject(full['versions'])) return false;
+  if (Object.keys(full['versions']).some((v) => v.endsWith('-security'))) return false;
+  return full['time'][version] === undefined && full['versions'][version] === undefined;
 }
 
 /** `name@version` with an exact version; anything else is an InputError. */
