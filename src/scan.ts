@@ -12,7 +12,7 @@ import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import {
-  allowedRegistries, folderWarning, fromElsewhere, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
+  allowedRegistries, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
 } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
@@ -156,7 +156,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const { osv, warnings: placeholders } =
     opts.content === false || opts.offline
       ? { osv: listed, warnings: [] }
-      : await withoutPlaceholders(listed, registry.filter(trusted), { ...(opts.http && { http: opts.http }), entries: parsed.entries, fromElsewhere: (p) => fromElsewhere(p.name, config) });
+      : await withoutPlaceholders(listed, registry.filter(trusted), { ...(opts.http && { http: opts.http }), entries: parsed.entries });
   warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { rank: number[] }> = [];

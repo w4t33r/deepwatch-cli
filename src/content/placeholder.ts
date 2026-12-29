@@ -39,10 +39,11 @@ export type PlaceholderCopy = Pick<Entry, 'name' | 'version' | 'source' | 'resol
 
 export interface PlaceholderOptions {
   http?: HttpOptions;
-  /** Every copy the lockfile lists: one that installs other bytes keeps the advisory for all. */
-  entries: readonly PlaceholderCopy[];
-  /** Whether the project may install the package from another registry than npm's: then other bytes than those read here. */
-  fromElsewhere: (p: { name: string }) => boolean;
+  /**
+   * Every copy the lockfile lists: one that may install other bytes keeps the advisory for all.
+   * Absent without a lockfile, when only the version on npmjs is asked about.
+   */
+  entries?: readonly PlaceholderCopy[];
 }
 
 /** `osv` without the malware advisories of verified placeholders, and a warning that names them. */
@@ -71,16 +72,16 @@ export async function withoutPlaceholders(
 
 async function isEmpty(p: LockedPackage, opts: PlaceholderOptions): Promise<boolean> {
   const url = tarballUrl(p);
-  const copies = opts.entries.filter((e) => e.name === p.name && e.version === p.version);
-  if (!url.startsWith(NPMJS) || copies.length === 0) return false;
-  // With a hash, what is read here is what gets installed, wherever it comes from. Yarn 2+
-  // records none for the tarball, so there the registry has to be npm's.
-  const fromNpm = (c: PlaceholderCopy) =>
-    c.source === 'registry' && !c.bundled && tarballUrl(c) === url && (c.integrity !== undefined || !opts.fromElsewhere(c));
-  if (!copies.every(fromNpm)) return false;
+  const copies = opts.entries?.filter((e) => e.name === p.name && e.version === p.version);
+  if (!url.startsWith(NPMJS) || copies?.length === 0) return false;
+  // Only a hash ties what is read here to what gets installed: without one, as in a Yarn 2+
+  // lockfile, settings outside the project may name another registry.
+  const isHashed = (c: PlaceholderCopy) =>
+    c.source === 'registry' && !c.bundled && tarballUrl(c) === url && c.integrity !== undefined;
+  if (copies && !copies.every(isHashed)) return false;
   try {
     const bytes = await fetchBytes(url, opts.http, MAX_BYTES);
-    return copies.every((c) => c.integrity === undefined || isHashOf(bytes, c.integrity)) && isEmptyPackage(bytes, p.name);
+    return (copies ?? []).every((c) => isHashOf(bytes, c.integrity as string)) && isEmptyPackage(bytes, p.name);
   } catch (err) {
     if (err instanceof ServiceError || err instanceof TooLargeError || err instanceof TarError) return false;
     throw err;

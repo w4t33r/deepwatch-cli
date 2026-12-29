@@ -160,13 +160,13 @@ describe('a placeholder that OSV calls malware', () => {
 
 describe('withoutPlaceholders', () => {
   const osv = { byPackage: new Map([[`fs@${VERSION}`, ['MAL-1']]]), advisories: new Map([['MAL-1', { malicious: true }]]) } as unknown as OsvResult;
-  const run = async (over: Partial<PlaceholderCopy>, elsewhere = false, others: Array<Partial<PlaceholderCopy>> = []) => {
+  const run = async (over: Partial<PlaceholderCopy>, others: Array<Partial<PlaceholderCopy>> = []) => {
     const net = fakeFetch(() => ({ bytes: EMPTY }));
     const base = { name: 'fs', version: VERSION, source: 'registry' as const };
     const pkg = { ...base, ...over } as unknown as LockedPackage;
     const entries = [over, ...others].map((o) => ({ ...base, ...o }));
     const http = { fetch: net.fetch, attempts: 1, backoffMs: 0 };
-    const got = await withoutPlaceholders(osv, [pkg], { http, entries, fromElsewhere: () => elsewhere });
+    const got = await withoutPlaceholders(osv, [pkg], { http, entries });
     return { malware: got.osv.byPackage.size === 1, calls: net.calls.length };
   };
   const integrity = sri(EMPTY);
@@ -177,45 +177,44 @@ describe('withoutPlaceholders', () => {
     assert.deepEqual(await run({ integrity, resolved: URL.replace('registry.npmjs.org', 'npm.example.com') }), { malware: true, calls: 0 });
   });
 
-  it('needs a hash when the project may install it from another registry', async () => {
-    assert.deepEqual(await run({}), { malware: false, calls: 1 });
-    assert.deepEqual(await run({}, true), { malware: true, calls: 0 });
-    assert.deepEqual(await run({ integrity }, true), { malware: false, calls: 1 }, 'the same bytes, wherever they come from');
+  it('needs a hash, which ties what is read to what gets installed', async () => {
+    assert.deepEqual(await run({}), { malware: true, calls: 0 });
+    assert.deepEqual(await run({ integrity }), { malware: false, calls: 1 }, 'the same bytes, wherever they come from');
   });
 
   it('needs every copy to pass', async () => {
     const good = { integrity, resolved: URL };
     const other = sri(Buffer.from('other'));
-    assert.equal((await run(good, true, [good])).malware, false);
+    assert.equal((await run(good, [good])).malware, false);
     const bad: Array<[string, Partial<PlaceholderCopy>]> = [
       ['another hash', { ...good, integrity: other }],
       ['another registry', { ...good, resolved: URL.replace('registry.npmjs.org', 'npm.example.com') }],
-      ['no hash, and perhaps another registry', { resolved: URL }],
+      ['no hash', { resolved: URL }],
       ['git', { source: 'git', resolved: 'git+ssh://git@github.com/x/fs.git' }],
       ['a folder', { source: 'file', resolved: 'file:fs' }],
       ['inside another package', { bundled: true }],
     ];
     for (const [label, copy] of bad) {
-      assert.equal((await run(good, true, [copy])).malware, true, label);
-      assert.equal((await run(copy, true, [good])).malware, true, `${label}, first`);
+      assert.equal((await run(good, [copy])).malware, true, label);
+      assert.equal((await run(copy, [good])).malware, true, `${label}, first`);
     }
   });
 
   it('compares every hash of an integrity, and refuses one it cannot compare', async () => {
     const sha1 = `sha1-${createHash('sha1').update(EMPTY).digest('base64')}`;
     const other = sri(Buffer.from('other'));
-    assert.equal((await run({ integrity: `${sha1} ${integrity}` }, true)).malware, false);
+    assert.equal((await run({ integrity: `${sha1} ${integrity}` })).malware, false);
     for (const i of [`${sha1} ${other}`, `${sha1} ${other}?x`, `${integrity}?x`, `${sha1} md5-AAAA`, `${sha1} sha512-`]) {
-      assert.equal((await run({ integrity: i }, true)).malware, true, i);
+      assert.equal((await run({ integrity: i })).malware, true, i);
     }
   });
 });
 
 describe('a placeholder in a yarn.lock, which records no hash of the tarball', () => {
   const lock = `__metadata:\n  version: 8\n  cacheKey: 10\n\n"fs@npm:${VERSION}":\n  version: ${VERSION}\n  resolution: "fs@npm:${VERSION}"\n  checksum: 10/${'a'.repeat(128)}\n  languageName: node\n  linkType: hard\n`;
-  const run = async (files: Record<string, string>, env = {}) => {
+  const run = async () => {
     const dir = await tempDir();
-    for (const [name, text] of Object.entries({ 'yarn.lock': lock, 'package.json': `{"dependencies":{"fs":"${VERSION}"}}`, ...files })) await writeFile(join(dir, name), text);
+    for (const [name, text] of Object.entries({ 'yarn.lock': lock, 'package.json': `{"dependencies":{"fs":"${VERSION}"}}` })) await writeFile(join(dir, name), text);
     const net = fakeFetch((c) => {
       if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
       if (c.url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
@@ -223,20 +222,13 @@ describe('a placeholder in a yarn.lock, which records no hash of the tarball', (
       if (c.url === `${NPM}/fs`) return { body: { time: { [VERSION]: '2016-08-23T17:56:58Z' }, versions: { [VERSION]: { name: 'fs', version: VERSION, dist: {} } } } };
       return c.url.endsWith('.tgz') ? { bytes: EMPTY } : { status: 404 };
     });
-    const common = { lockfile: join(dir, 'yarn.lock'), failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env, now: () => new Date('2026-12-20T12:00:00Z'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
+    const common = { lockfile: join(dir, 'yarn.lock'), failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
     const scanned = (await scan(common)).findings.some((f) => f.malicious);
     assert.equal((await inspect({ ...common, spec: `fs@${VERSION}` })).finding?.malicious ?? false, scanned, 'inspect and scan agree');
     return scanned ? 'malware' : 'placeholder';
   };
 
-  it('is one only when the project installs from the npm registry', async () => {
-    assert.equal(await run({}), 'placeholder');
-    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "https://registry.yarnpkg.com"\n' }), 'placeholder');
-    assert.equal(await run({ '.yarnrc.yml': 'npmScopes:\n  corp:\n    npmRegistryServer: "https://npm.corp.example"\n' }), 'placeholder', 'only @corp goes elsewhere');
-    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "https://npm.corp.example"\n' }), 'malware');
-    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "${CORP}"\n' }), 'malware', 'a setting that cannot be read');
-    assert.equal(await run({ '.npmrc': 'registry=https://npm.corp.example/\n' }), 'malware');
-    assert.equal(await run({}, { npm_config_registry: 'https://npm.corp.example/' }), 'malware');
-    assert.equal(await run({}, { YARN_NPM_REGISTRY_SERVER: 'https://npm.corp.example/' }), 'malware');
+  it('stays malware: settings outside the project may name another registry', async () => {
+    assert.equal(await run(), 'malware');
   });
 });

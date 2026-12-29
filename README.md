@@ -198,11 +198,9 @@ and always fails, except with `--fail-on none`.
 
 OSV may list every version of a name as malware, npm's empty placeholder
 (`fs@0.0.1-security`) included. deepwatch reads the tarball of such a version, and when it is
-npm's own and holds no code, a warning replaces the malware finding. With `--no-content` or
-`--offline`, or from any registry but npm's own, it stays malware. A Yarn 2+ lockfile records no
-hash of the tarball, so there it also stays malware when `.npmrc`, `.yarnrc.yml` or the
-environment name another registry. Known limit: a registry set in `bunfig.toml` or
-`pnpm-workspace.yaml` is not read. Every copy in the lockfile has to pass.
+npm's own and holds no code, a warning replaces the malware finding. Every copy in the
+lockfile has to come from npm's registry and have the hash of that tarball. It stays malware
+with `--no-content` or `--offline`, and in a Yarn 2+ lockfile, which records no such hash.
 
 ## Hijack signals
 
