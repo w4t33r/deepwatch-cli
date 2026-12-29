@@ -327,3 +327,12 @@ function stripComment(text: string): string {
 function isSeqItem(text: string): boolean {
   return text === '-' || text.startsWith('- ');
 }
+
+/**
+ * What to say about a settings file that parseYaml refused: only where. Its message quotes the
+ * line, and settings such as .yarnrc.yml can hold tokens.
+ */
+export function whereUnreadable(err: unknown): string {
+  const line = /: line (\d+): /.exec((err as Error).message)?.[1];
+  return `${line === undefined ? '' : `line ${line}: `}YAML that deepwatch does not read`;
+}

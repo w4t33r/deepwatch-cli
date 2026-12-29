@@ -6,7 +6,7 @@ import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { DirectEntry, Entry, LockfileData } from './collect.ts';
 import { isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
-import { parseYaml } from './yaml.ts';
+import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -409,7 +409,8 @@ async function readSettings(file: string, warnings: string[]): Promise<Record<st
     return isObject(doc) ? doc : {};
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      warnings.push(`cannot read ${file}: ${(err as Error).message}; URLs in its overrides and catalogs are not known`);
+      const why = err instanceof InputError ? whereUnreadable(err) : (err as Error).message;
+      warnings.push(`cannot read ${file}: ${why}; URLs in its overrides and catalogs are not known`);
     }
     return {};
   }
