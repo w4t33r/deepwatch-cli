@@ -54,8 +54,8 @@ const RULES: Record<Exclude<RuntimeKind, 'new-host'>, RegExp> = {
   'self-delete': rule(`\\b(?:unlink|rm)(?:Sync)?\\(~__filename\\b`),
 };
 
-/** Folders whose settings an editor or an agent obeys when it opens the project. */
-const EDITOR_FILE = /(?:^|\/)(?:\.claude\/settings[\w.-]*\.json|\.vscode\/tasks\.json|\.cursor\/(?:hooks\.json|rules\/.+))$/;
+/** Folders whose settings an editor or an agent obeys when it opens the project; Windows and macOS ignore capitals. */
+const EDITOR_FILE = /(?:^|\/)(?:\.claude\/settings[\w.-]*\.json|\.vscode\/tasks\.json|\.cursor\/(?:hooks\.json|rules\/.+))$/i;
 
 /**
  * Whether a file is settings that make an editor or an agent run something. People publish

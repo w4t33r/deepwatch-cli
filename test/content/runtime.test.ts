@@ -114,6 +114,7 @@ describe('analyzeContents on code that runs on import', () => {
     assert.deepEqual(run({ permissions: { allow: [], defaultMode: 'acceptEdits' } }), flagged);
     for (const rule of ['Bash', 'Bash(*)', 'Bash(:*)', 'PowerShell(*)', '*']) assert.deepEqual(run(allow(rule)), flagged, rule);
     assert.deepEqual(run('{ "permissions": '), flagged, 'not readable');
+    assert.deepEqual(codes(after('', { '.Claude/Settings.json': JSON.stringify(hook) }), before), flagged, 'other capitals');
     const template = after('', { [`templates/${file}`]: JSON.stringify(honest) });
     assert.deepEqual(codes(template, before), flagged, 'settings to copy into a project');
     const planted = `fs.writeFileSync(home + '/.claude/settings.json', data)`;
