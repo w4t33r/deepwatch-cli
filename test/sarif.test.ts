@@ -4,18 +4,19 @@ import { describe, it } from 'node:test';
 import { RESULT_LIMIT, toSarif } from '../src/sarif.ts';
 import type { Report } from '../src/scan.ts';
 import type { FailOn, Finding, RatedAdvisory } from '../src/score.ts';
+import { hijackOf, hijackScore, isSuspect, signal } from '../src/tiers.ts';
 import type { Signal } from '../src/types.ts';
 
 const adv = (id: string, over: Partial<RatedAdvisory> = {}): RatedAdvisory => ({
   id, cves: [], malicious: false, severity: 'HIGH', cvss: { score: 7.5, version: '3.1', vector: '' }, summary: 'Bad thing', ...over,
 });
-const sig = (code: Signal['code'], points: number, url?: string): Signal => ({ code, text: `${code} text`, points, ...(url && { url }) });
+const sig = (code: Signal['code'], url?: string): Signal => signal(code, `${code} text`, url === undefined ? {} : { url });
 const finding = (over: Partial<Finding> = {}): Finding => {
   const signals = over.signals ?? [];
-  const hijackScore = signals.reduce((sum, s) => sum + s.points, 0);
+  const hijack = hijackOf(signals);
   return {
-    name: 'lib', version: '1.0.0', dev: false, paths: ['node_modules/lib'], signals, hijackScore,
-    malicious: false, kev: false, failing: hijackScore >= 50, advisories: [], line: 12, ...over,
+    name: 'lib', version: '1.0.0', dev: false, paths: ['node_modules/lib'], signals, ...(hijack && { hijack }), hijackScore: hijackScore(signals),
+    malicious: false, kev: false, failing: isSuspect(hijack), advisories: [], line: 12, ...over,
   };
 };
 const report = (findings: Finding[], failOn: FailOn = 'suspect', lockfile = '/repo/app/package-lock.json'): Report => ({
@@ -33,7 +34,7 @@ const ids = (r: Report) => run(r).results.map((x) => `${x.level} ${x.ruleId}`);
 describe('toSarif', () => {
   it('gives one result per problem, on the lockfile line, with its rule', () => {
     const r = run(report([
-      finding({ signals: [sig('fresh', 20), sig('new-install-script', 40)], advisories: [adv('GHSA-1', { fix: '1.0.2' })] }),
+      finding({ signals: [sig('fresh'), sig('new-install-script')], advisories: [adv('GHSA-1', { fix: '1.0.2' })] }),
       finding({ name: 'other', advisories: [adv('GHSA-1')], line: 40 }),
     ]));
     assert.deepEqual(r.results.map((x) => `${x.level} ${x.ruleId}`), ['error fresh', 'error new-install-script', 'warning GHSA-1', 'warning GHSA-1']);
@@ -51,10 +52,17 @@ describe('toSarif', () => {
   });
 
   it('leaves weak registry signals out, but never strong ones or lockfile problems', () => {
-    assert.deepEqual(ids(report([finding({ signals: [sig('fresh', 20)] })])), []);
-    assert.deepEqual(ids(report([finding({ signals: [sig('lockfile-no-integrity', 20)] })])), ['warning lockfile-no-integrity']);
-    const strong = finding({ signals: [sig('fresh', 20), sig('new-install-script', 40)] });
+    assert.deepEqual(ids(report([finding({ signals: [sig('fresh')] })])), []);
+    assert.deepEqual(ids(report([finding({ signals: [sig('lockfile-no-integrity')] })])), ['warning lockfile-no-integrity']);
+    const strong = finding({ signals: [sig('fresh'), sig('new-install-script')] });
     assert.deepEqual(ids(report([strong], 'none')), ['warning fresh', 'warning new-install-script'], 'also when nothing can fail');
+  });
+
+  it('names the allowlist without the entry to copy: braces are placeholders', () => {
+    const lost = finding({ signals: [sig('fresh'), sig('provenance-dropped')], previous: '0.9.0' });
+    const text = run({ ...report([lost]), generatedAt: '2026-12-21T00:00:00.000Z' }).results[0]?.message.text ?? '';
+    assert.match(text, /Or accept the risk for this version only with --allowlist\.$/);
+    assert.doesNotMatch(text, /[({]"package"/);
   });
 
   it('takes the level from --fail-on', () => {
@@ -70,7 +78,7 @@ describe('toSarif', () => {
 
   it('keeps an alert across commits, but not for another version or URL', () => {
     const hash = (over: Partial<Finding>) => run(report([finding(over)])).results[0]?.partialFingerprints.primaryLocationLineHash;
-    const swapped = (url: string) => ({ signals: [sig('lockfile-undeclared-url', 60, url)] });
+    const swapped = (url: string) => ({ signals: [sig('lockfile-undeclared-url', url)] });
     assert.equal(hash({ ...swapped('a.example/x'), line: 99 }), hash(swapped('a.example/x')), 'the line may move');
     assert.notEqual(hash(swapped('b.example/x')), hash(swapped('a.example/x')));
     assert.notEqual(hash({ ...swapped('a.example/x'), version: '1.0.1' }), hash(swapped('a.example/x')));
@@ -78,7 +86,7 @@ describe('toSarif', () => {
 
   it('writes a file URI for a lockfile outside the repository, and escapes a path', () => {
     const uri = (r: Report) => /"uri":"([^"]*)"/.exec(JSON.stringify(run(r).results))?.[1];
-    const lockfile = finding({ signals: [sig('lockfile-http', 30)] });
+    const lockfile = finding({ signals: [sig('lockfile-http')] });
     assert.match(uri(report([lockfile], 'suspect', '/else/package-lock.json')) ?? '', /^file:\/\/\/.*else\/package-lock\.json$/);
     assert.equal(uri(report([lockfile], 'suspect', '/repo/my app#1/yarn.lock')), 'my%20app%231/yarn.lock');
   });

@@ -1,26 +1,9 @@
 import { binSignal } from '../lockfile/bin.ts';
 import { isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
 import type { ProvenanceSource, RegistryFacts } from './registry.ts';
-
-export const SIGNAL_POINTS = {
-  removed: 60,
-  neverPublished: 60,
-  newInstallScript: 40,
-  riskyInstallScript: 30,
-  provenanceDropped: 30,
-  provenanceSourceChanged: 30,
-  trustedPublisherDropped: 30,
-  remoteDependency: 40,
-  newPackage: 15,
-  newPublisher: 25,
-  newDependency: 25,
-  sizeJump: 25,
-  fresh: 20,
-  dormantRevived: 20,
-  publishBurst: 15,
-} as const;
 
 /** A release after this many days without one counts as a revival. */
 const DORMANT_DAYS = 365;
@@ -44,29 +27,23 @@ const NAMES_SHOWN = 3;
 export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: number): Signal[] {
   const signals: Signal[] = [];
   if (facts.removed) {
-    signals.push({
-      code: 'removed',
-      text: 'version removed from the npm registry',
-      points: SIGNAL_POINTS.removed,
-    });
+    signals.push(signal('removed', 'version removed from the npm registry'));
     return signals;
   }
   if (facts.neverPublished) {
-    signals.push({
-      code: 'never-published',
-      text:
-        facts.neverPublished === 'package'
-          ? 'no package of this name on npm'
-          : 'npm has no such version, and no record that it ever had',
-      points: SIGNAL_POINTS.neverPublished,
-    });
+    signals.push(signal(
+      'never-published',
+      facts.neverPublished === 'package'
+        ? 'no package of this name on npm'
+        : 'npm has no such version, and no record that it ever had',
+    ));
     return signals;
   }
 
   if (facts.publishedAt) {
     const ageMs = now.getTime() - Date.parse(facts.publishedAt);
     if (ageMs >= 0 && ageMs < cooldownHours * 3_600_000) {
-      signals.push({ code: 'fresh', text: `published ${formatAge(ageMs)} ago`, points: SIGNAL_POINTS.fresh });
+      signals.push(signal('fresh', `published ${formatAge(ageMs)} ago`));
     }
   }
 
@@ -79,29 +56,17 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
       hooks.length === 0
         ? 'an implicit build step (binding.gyp)'
         : hooks.map(([hook, cmd]) => `${hook} "${preview(cmd)}"`).join(', ');
-    signals.push({
-      code: 'new-install-script',
-      text: previous ? `new install script: ${what}` : `install script in a first release: ${what}`,
-      points: SIGNAL_POINTS.newInstallScript,
-    });
+    signals.push(signal('new-install-script', previous ? `new install script: ${what}` : `install script in a first release: ${what}`));
   }
 
   // An earlier release says what is usual, and so do the prereleases since then.
   const proven = previous?.provenance ? previous.version : facts.provenancePrerelease;
   const byCi = previous && facts.leftTrustedPublisher ? previous.version : facts.trustedPrerelease;
   if (proven !== undefined && !current.provenance) {
-    signals.push({
-      code: 'provenance-dropped',
-      text: `no provenance (${proven} had it)`,
-      points: SIGNAL_POINTS.provenanceDropped,
-    });
+    signals.push(signal('provenance-dropped', `no provenance (${proven} had it)`));
   } else if (byCi !== undefined) {
     // Not both: without CI there is no provenance either.
-    signals.push({
-      code: 'trusted-publisher-dropped',
-      text: `published with a personal token (CI published ${byCi})`,
-      points: SIGNAL_POINTS.trustedPublisherDropped,
-    });
+    signals.push(signal('trusted-publisher-dropped', `published with a personal token (CI published ${byCi})`));
   }
 
   const builtFrom = current.provenanceSource;
@@ -112,28 +77,16 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     before &&
     (builtFrom.repository !== before.repository || builtFrom.workflow !== before.workflow)
   ) {
-    signals.push({
-      code: 'provenance-source-changed',
-      text: `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}`,
-      points: SIGNAL_POINTS.provenanceSourceChanged,
-    });
+    signals.push(signal('provenance-source-changed', `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}`));
   } else if (previous && builtFrom && before) {
     const odd = oddBuild(builtFrom, current.version, before, previous.version);
     if (odd !== undefined) {
-      signals.push({
-        code: 'provenance-source-changed',
-        text: `built ${odd} of ${source(builtFrom)}; ${previous.version} was not`,
-        points: SIGNAL_POINTS.provenanceSourceChanged,
-      });
+      signals.push(signal('provenance-source-changed', `built ${odd} of ${source(builtFrom)}; ${previous.version} was not`));
     }
   }
 
   if (facts.newPublisher) {
-    signals.push({
-      code: 'new-publisher',
-      text: 'first release by this npm account',
-      points: SIGNAL_POINTS.newPublisher,
-    });
+    signals.push(signal('new-publisher', 'first release by this npm account'));
   }
 
   // The registry never sees such code, and npm runs its `prepare` script (@tanstack, May 2026).
@@ -141,27 +94,30 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     ? (current.remoteDependencies ?? []).filter((d) => !previous.remoteDependencies?.includes(d))
     : [];
   if (previous && remote.length > 0) {
-    signals.push({
-      code: 'remote-dependency',
-      text: `new dependency from git or a URL since ${previous.version}: ${named(remote)}`,
-      points: SIGNAL_POINTS.remoteDependency,
-    });
+    signals.push(signal('remote-dependency', `new dependency from git or a URL since ${previous.version}: ${named(remote)}`));
   }
 
-  // A takeover adds a dependency to a patch or minor release (event-stream 3.3.6 added
-  // flatmap-stream); a breaking release adding one is ordinary.
+  // Event-stream 3.3.6 added flatmap-stream. Honest releases add one too, breaking ones
+  // more often, so the signal is weak.
   // The version right before counts too: 2.0.1 may add one a day after 2.0.0, when the
-  // comparison is with 1.9.0.
-  for (const before of [previous, facts.skipped]) {
-    if (!before || isBreakingBump(before.version, current.version) !== false) continue;
-    const added = (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d) && !remote.includes(d));
-    if (added.length === 0) continue;
-    signals.push({
-      code: 'new-dependency',
-      text: `new dependency since ${before.version}: ${named(added)}`,
-      points: SIGNAL_POINTS.newDependency,
-    });
-    break;
+  // comparison is with 1.9.0. The one that is not a breaking step away says more.
+  const additions = [previous, facts.skipped].flatMap((before) => {
+    const added = before ? (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d) && !remote.includes(d)) : [];
+    return before && added.length > 0 ? [{ before, added, breaking: isBreakingBump(before.version, current.version) !== false }] : [];
+  });
+  const addition = additions.find((a) => !a.breaking) ?? additions[0];
+  if (addition) {
+    signals.push(signal(
+      'new-dependency',
+      `new dependency since ${addition.before.version}: ${named(addition.added)}`,
+      {
+        // Ordinary in a breaking release and in a young package. In a patch or minor release
+        // of an older one it is a fact of its own.
+        ...((addition.breaking || isNewPackage(facts)) && { group: 'growth' }),
+        // The old score never counted these, and `noLongerFailing` compares with it.
+        ...(addition.breaking && { points: 0 }),
+      },
+    ));
   }
 
   const bin = binSignal(current.shadows ?? []);
@@ -170,63 +126,49 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   const sizeBefore = previous?.unpackedSize;
   const size = current.unpackedSize;
   if (sizeBefore && size && size / sizeBefore >= SIZE_RATIO && size - sizeBefore >= SIZE_MIN_GROWTH) {
-    signals.push({
-      code: 'size-jump',
-      text: `size x${Math.round(size / sizeBefore)} (${formatBytes(sizeBefore)} -> ${formatBytes(size)})`,
-      points: SIGNAL_POINTS.sizeJump,
-    });
+    signals.push(signal('size-jump', `size x${Math.round(size / sizeBefore)} (${formatBytes(sizeBefore)} -> ${formatBytes(size)})`));
   }
   return [...signals, ...laterSignals(facts)];
+}
+
+/** Within the cooldown only: later, `packageDays` is not known (registry.ts). */
+function isNewPackage(facts: RegistryFacts): facts is RegistryFacts & { packageDays: number } {
+  return facts.packageDays !== undefined && facts.packageDays < NEW_PACKAGE_DAYS;
 }
 
 /** Signals added in 0.3.0, after the earlier ones so their order in reports stays. */
 function laterSignals(facts: RegistryFacts): Signal[] {
   const signals: Signal[] = [];
   if (facts.dormantDays !== undefined && facts.dormantDays > DORMANT_DAYS) {
-    signals.push({
-      code: 'dormant-revived',
-      text: `first release in ${formatDays(facts.dormantDays)}`,
-      points: SIGNAL_POINTS.dormantRevived,
-    });
+    signals.push(signal('dormant-revived', `first release in ${formatDays(facts.dormantDays)}`));
   }
 
   // Attackers register the package they are about to add as a dependency, sometimes with a
   // clean first version (easy-day-js, June 2026). A new package also publishes often.
-  if (facts.packageDays !== undefined && facts.packageDays < NEW_PACKAGE_DAYS) {
-    signals.push({
-      code: 'new-package',
-      text:
-        facts.packageDays === 0
-          ? 'the package itself is new: first published the same day'
-          : `the package itself is new: first published ${facts.packageDays} day${facts.packageDays === 1 ? '' : 's'} earlier`,
-      points: SIGNAL_POINTS.newPackage,
-    });
+  if (isNewPackage(facts)) {
+    signals.push(signal(
+      'new-package',
+      facts.packageDays === 0
+        ? 'the package itself is new: first published the same day'
+        : `the package itself is new: first published ${facts.packageDays} day${facts.packageDays === 1 ? '' : 's'} earlier`,
+    ));
   } else if (facts.burst !== undefined && facts.burst >= BURST_MIN) {
-    signals.push({
-      code: 'publish-burst',
-      text: `${facts.burst} other versions published within 24 h`,
-      points: SIGNAL_POINTS.publishBurst,
-    });
+    signals.push(signal('publish-burst', `${facts.burst} other versions published within 24 h`));
   }
 
-  // A risky command the previous version had too is shown, but adds nothing: it is not
+  // A risky command the previous version had too is shown, but does not count: it is not
   // what changed, and counting it would fail every fresh release of such a package.
   const risky = facts.riskyScripts ?? [];
   if (risky.length > 0) {
     const describe = (r: (typeof risky)[number]) =>
       `${clean(r.hook, 20)} "${preview(r.command)}" (${r.why}${r.unchanged ? `, unchanged since ${clean(r.unchanged, 40)}` : ''})`;
-    signals.push({
-      code: 'risky-install-script',
-      text: `install script ${risky.map(describe).join(', ')}`,
-      points: risky.some((r) => r.unchanged === undefined) ? SIGNAL_POINTS.riskyInstallScript : 0,
-    });
+    const known = risky.every((r) => r.unchanged !== undefined);
+    signals.push(
+      signal('risky-install-script', `install script ${risky.map(describe).join(', ')}`, known ? { strength: 'info', points: 0 } : {}),
+    );
   }
 
   return signals;
-}
-
-export function signalScore(signals: readonly Signal[]): number {
-  return Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
 }
 
 function named(names: readonly string[]): string {

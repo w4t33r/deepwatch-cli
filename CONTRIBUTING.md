@@ -40,7 +40,7 @@ this repository's own lockfile with deepwatch before installing anything.
 | `src/advisories/`, `src/intel/` | OSV, CVSS; CISA KEV and EPSS |
 | `src/registry/` | hijack signals from npm metadata, typosquats, dependency confusion |
 | `src/content/` | what suspicious tarballs contain |
-| `src/score.ts`, `src/actions.ts` | what fails a scan, and the advice for it |
+| `src/tiers.ts`, `src/score.ts`, `src/actions.ts` | what fails a scan, and the advice for it |
 | `src/terminal.ts`, `src/github.ts`, `src/sarif.ts`, `src/report.ts` | the outputs |
 
 [CLAUDE.md](CLAUDE.md) describes the architecture in detail, with the reasons behind it. It is
@@ -66,8 +66,11 @@ A rule that flags honest releases is worse than no rule: people turn the tool of
 1. Name the attack it is for, best with a public analysis.
 2. Try it on popular packages, the latest version against the one before it, and write in the
    pull request how many you tried and how many it flagged.
-3. Add the signal code to `SignalCode` (`src/types.ts`), its points next to the check, and its
-   title to `RULES` (`src/sarif.ts`). Codes are public: never rename one.
+3. Add the signal code to `SignalCode` (`src/types.ts`), its strength to `TIERS` (`src/tiers.ts`),
+   and its title to `RULES` (`src/sarif.ts`); leaving one out is a type error. It is strong only if
+   honest releases almost never show it, sufficient only if it is code that also has to fail alone,
+   and weak otherwise, in the group of what it is about.
+   Codes are public: never rename one.
 4. Make it run in both `scan` and `inspect`.
 5. If it changes what a cache holds, raise the `CACHE_VERSION` of that cache.
 6. Update the tables in `README.md`.

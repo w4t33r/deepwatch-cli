@@ -17,7 +17,8 @@ import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
+import { buildFindings, bySeriousness, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
+import { hijackRank } from './tiers.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -152,7 +153,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   ]);
   warnings.push(...facts.warnings, ...confusion.warnings);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
-  const targets: Array<ContentTarget & { points: number }> = [];
+  const targets: Array<ContentTarget & { rank: number[] }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(settle(f, osv.byPackage.has(id)), now(), cooldownHours);
     // The lockfile may have told already that it installs a command over a known one.
@@ -161,7 +162,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     if (fresh.length > 0) signals.set(id, [...known, ...fresh]);
     const pkg = byId.get(id);
     if (pkg && wantsContentCheck(f, found)) {
-      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
+      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, rank: hijackRank(found) });
     }
   }
 
@@ -181,7 +182,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   if (opts.content !== false && targets.length > 0) {
     step(`Reading ${targets.length} suspicious tarball(s)`);
     // The most suspicious first, so a limit leaves out the least.
-    targets.sort((a, b) => b.points - a.points || (a.pkg.name < b.pkg.name ? -1 : 1));
+    targets.sort((a, b) => bySeriousness(a.rank, b.rank) || (a.pkg.name < b.pkg.name ? -1 : 1));
     const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
     warnings.push(...contents.warnings);
     contentChecked = contents.checked.length;
@@ -207,7 +208,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const failingAtFirst = findings.filter((f) => f.failing);
   if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
-  warnings.push(...unjudged(findings, opts.failOn));
+  warnings.push(...unjudged(findings, opts.failOn), ...noLongerFailing(findings, opts.failOn));
   const lines = new LineFinder(text);
   // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
   const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
