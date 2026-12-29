@@ -52,6 +52,18 @@ const report = (findings: Finding[], lockfile = 'package-lock.json'): Report => 
   findings,
 });
 
+describe('the advice for malware', () => {
+  it('states that machines are compromised only when an advisory says it is malware', () => {
+    const steps = (f: Finding) => planActions(report([f]))[0]?.steps.join(' ') ?? '';
+    const removed = withSignals([signal('removed', 60)]);
+    const known = { ...removed, malicious: true, advisories: [advisory({ malicious: true })] };
+    assert.match(steps(known), /installed it is compromised: rotate/);
+    // Still "do not install" and still a reason to rotate, but not a fact.
+    assert.doesNotMatch(steps(removed), /is compromised/);
+    assert.match(steps(removed), /^Do not install it\..*the author may have withdrawn it.*as compromised, and rotate/);
+  });
+});
+
 describe('actionKind', () => {
   it('puts malware first: a malware advisory, or a version npm removed', () => {
     assert.equal(actionKind(finding({ malicious: true, kev: true })), 'malware');
@@ -124,7 +136,7 @@ describe('planActions', () => {
       'Hold it back: pin 1.0.0 (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.',
       'See what changed: npm diff --diff=pkg@1.0.0 --diff=pkg@1.0.1',
       'Look into it: deepwatch inspect pkg@1.0.1',
-      'If it was installed, its install script ran: rotate the tokens and keys it could read.',
+      'If it turns out to be malicious and was installed with install scripts on, rotate the tokens and keys it could read.',
     ]);
     const [b] = planActions(report([withSignals([signal('new-publisher', 25), signal('new-dependency', 25)])]));
     assert.deepEqual(b?.steps, [

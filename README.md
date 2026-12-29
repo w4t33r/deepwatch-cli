@@ -8,7 +8,7 @@ Checks your lockfile **before** you install: what to fix first, and which packag
 it was just hijacked. For npm, pnpm, Yarn and Bun.
 
 ```sh
-npx deepwatch-cli@0.5.0 scan
+npx deepwatch-cli@0.5.2 scan
 ```
 
 Vulnerability scanners know what someone has already reported. A package taken over an hour
@@ -42,7 +42,7 @@ deepwatch is young (0.x): the report format may still change between minor versi
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.5.0 scan          # run once, without installing
+npx deepwatch-cli@0.5.2 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -50,7 +50,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.5.0`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.5.2`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -65,7 +65,7 @@ deepwatch --version
 ```
 
 ```
-deepwatch 0.5.0  package-lock.json
+deepwatch 0.5.2  package-lock.json
 
   ✔ Lockfile    6 packages, no sign of tampering
   ✖ Advisories  4 packages with known problems: 2 with malware
@@ -76,7 +76,7 @@ Does not block  2 packages, most serious first
   minimist@1.2.5  vulnerability, CVSS 9.8 CRITICAL, EPSS 4.6%, fixed in 1.2.6
   lodash@4.17.20  4 vulnerabilities, up to CVSS 8.1 HIGH and EPSS 21%, fixed in 4.18.0
 
-✖ MALWARE  2 packages: known malicious code, or a version npm removed
+✖ MALWARE  2 packages: known malicious code, or a version taken off npm
 
   flatmap-stream@0.1.1 (dev)
     where  package-lock.json:16, comes in through event-stream@3.3.6
@@ -153,7 +153,7 @@ with exit code `2` rather than risk a package going unread.
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
-| `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
+| `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` and `.yarnrc.yml` settings; repeatable |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
 | `--verbose` | list every finding, with its advisories and signals |
 | `--json <file>` | full report; `-` prints it to stdout |
@@ -411,26 +411,30 @@ The JSON report gives every signal a stable `code`, such as `lockfile-url-mismat
 
 Configured registries are npmjs and yarnpkg; the `registry` and `@scope:registry`
 settings of the `.npmrc` next to the lockfile and of the user config npm reads
-(`$npm_config_userconfig`, which npm and npx set); `$npm_config_registry`; and every
-`--registry <url>`. On npmjs and yarnpkg a tarball path must be exactly
+(`$npm_config_userconfig`, which npm and npx set); for a `yarn.lock`, `npmRegistryServer`
+in the `.yarnrc.yml` next to it, also under `npmScopes`; `$npm_config_registry`; and every
+`--registry <url>`. A registry that only a file of the project names is trusted with a
+warning, because a change to the lockfile can change that file as well; `--registry <url>`
+confirms it. On npmjs and yarnpkg a tarball path must be exactly
 `<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.
 
-What the project asks for comes from the lockfile's root and workspaces (npm, pnpm, Bun,
-Yarn 2+) and from the `package.json` next to the lockfile, its `workspaces`, `overrides`
-and `resolutions`: a frozen install checks those against `package.json`. It does not
-check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git repository or
-a tarball that an edited entry points to, and every one of them, npm 12, pnpm 12 and
-Yarn 4 included, installs another package under the name of the one asked for. The
-dependency specs that a dependency's entry claims are only written in the lockfile, so
-they are not trusted: a registry package that depends on a plain URL is flagged too,
+What the project asks for comes from the `package.json` next to the lockfile and those of
+its workspaces, with their `overrides` and `resolutions`, and from the overrides and
+catalogs in `pnpm-workspace.yaml` and `.yarnrc.yml`. A lockfile repeats these specs, but
+not every package manager compares the two, so the copy counts only when there is no
+`package.json` next to the lockfile. Nor do they check that the entry matches: npm 11,
+pnpm 9, Yarn 1 and Bun install a git repository or a tarball that an edited entry points
+to, and every one of them, npm 12, pnpm 12 and Yarn 4 included, installs another package
+under the name of the one asked for. The dependency specs that a dependency's entry
+claims are only written in the lockfile, so they are not trusted: a registry package that depends on a plain URL is flagged too,
 which is also how some malware fetches its payload from outside the registry.
 
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
 source and of the name apply to it. Yarn 1 records no roots, but there the tarball URL must
 name the package. A git repository is compared by host and path, not by commit, and local
-folders are not checked: their files are in the repository. Text from the lockfile, the
+folders are only named in a warning: their files are in the repository. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
 ## Typosquatting
@@ -482,8 +486,8 @@ to the private registry in `.npmrc` closes that gap. These findings alone do not
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.5.0 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.5.0 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.5.2 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.5.2 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -499,7 +503,7 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.5.0 scan --json report.json
+- run: npx deepwatch-cli@0.5.2 scan --json report.json
 - run: npm ci
 ```
 
@@ -532,7 +536,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - run: npx deepwatch-cli@0.5.0 scan --sarif deepwatch.sarif
+  - run: npx deepwatch-cli@0.5.2 scan --sarif deepwatch.sarif
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''
     with:
@@ -565,6 +569,37 @@ KEV and EPSS (about 8 MB) are re-downloaded after 24 hours. A download is checke
 it replaces the cache; if it fails, the old cache is used and the report says so.
 KEV/EPSS are loaded only when an advisory has a CVE, so a clean lockfile needs no cache
 at all.
+
+## What leaves your machine
+
+deepwatch has no server of its own and sends no telemetry. A scan asks these services:
+
+| Who | What it learns | Why |
+| --- | --- | --- |
+| [OSV](https://osv.dev) (`api.osv.dev`) | the name and version of **every** registry package in the lockfile, dev dependencies and packages from a private registry included, on every scan; then the ids of the advisories found | known vulnerabilities and malware |
+| The registry each package was resolved from | the names and versions of its own packages: a `HEAD` request per tarball, at most once a day for versions older than the cooldown, and metadata for recent ones | removed versions, hijack signals |
+| The same registry | which versions looked suspicious: deepwatch downloads the tarball and the previous version's, unless you pass `--no-content` | package contents |
+| npmjs, about packages from a private registry | the name and version, and if npmjs does not have that version, the name again. A version that npmjs has too is not asked about again, unless `.npmrc` sends its scope to the private registry | dependency confusion |
+| CISA (or its GitHub mirror) and the EPSS host | nothing about your project: the same complete files for everyone, and only when an advisory has a CVE | exploited vulnerabilities, exploit probability |
+
+- pnpm, Yarn 2+ and Bun lockfiles usually do not say which registry a package came from, so
+  npmjs is asked about it, private packages included.
+- `registry.yarnpkg.com` is an alias of npmjs: deepwatch asks npmjs instead.
+- Not sent: the lockfile itself, its path, the name of your project, and the credentials in
+  `.npmrc`. deepwatch reads only registry addresses from that file.
+- Dependencies from git, a folder or a plain URL are not looked up anywhere. A lockfile URL
+  that is not what it should be (see [Lockfile checks](#lockfile-checks)) is never requested,
+  but OSV is still asked about that name and version.
+- `deepwatch inspect` asks the same services about its one package, and always reads that
+  package's full metadata. `deepwatch update` only downloads the KEV and EPSS files.
+
+**`--offline` does not stop the requests about your packages.** It takes KEV and EPSS from
+the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV and
+the registries are still asked.
+
+**`--osv-url <url>`** sends all OSV requests to your own mirror instead, and nothing to
+`api.osv.dev`. The mirror has to answer `POST /v1/querybatch` and `GET /v1/vulns/{id}` the way
+OSV does. No option turns off the questions to npmjs about packages from a private registry.
 
 ## Versions and releases
 

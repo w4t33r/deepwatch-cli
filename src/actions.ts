@@ -19,7 +19,7 @@ export const ACTION_LABELS: Record<ActionKind, string> = {
 
 /** What each kind means, for a reader who has not seen the README. */
 export const ACTION_MEANING: Record<ActionKind, string> = {
-  malware: 'known malicious code, or a version npm removed',
+  malware: 'known malicious code, or a version taken off npm',
   tampered: 'the lockfile fetches something the project did not ask for',
   hijack: 'looks like a takeover, no advisory confirms it yet',
   missing: 'npm never had it: a typing mistake, or a lockfile merged or edited wrongly',
@@ -110,7 +110,10 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
           f.fix
             ? `Do not install it. Upgrade to ${clean(f.fix, 40)}, or ${parents ? `drop ${parents}, which pulls it in` : 'drop the package that depends on it'}.`
             : `Do not install it. Remove it: ${parents ? `upgrade or drop ${parents}, which pulls it in` : isDirect(f) ? 'take it out of package.json' : 'upgrade or drop the package that depends on it'}.`,
-          'Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.',
+          // Most removed versions were malware, but authors withdraw broken releases too.
+          f.malicious
+            ? 'Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.'
+            : 'npm removes malware this way, but no advisory says so here: the author may have withdrawn it. Until you know, treat a machine or CI runner that installed it as compromised, and rotate the tokens and keys it could read.',
         ],
       };
     case 'tampered': {
@@ -144,7 +147,7 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
           ...(diff ? [`See what changed: ${diff}`] : []),
           `Look into it: ${look}`,
           ...(registrySignals.some((s) => s.code === 'new-install-script')
-            ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
+            ? ['If it turns out to be malicious and was installed with install scripts on, rotate the tokens and keys it could read.']
             : []),
         ],
       };
