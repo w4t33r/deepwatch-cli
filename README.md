@@ -309,7 +309,7 @@ only counts what no file of the previous version did:
 - sends requests to a domain that the previous version did not mention, when the address
   is written in the call (`fetch("https://...")`);
 - writes editor or AI agent settings that run commands, or ships such a file (a
-  `.claude/settings.local.json` with nothing but a list of permissions is not one);
+  `.claude/settings.local.json` in the package's own folder with nothing but a list of permissions is not one);
 - deletes itself.
 
 A first release has nothing to compare with, so only decoded code, those addresses and

@@ -60,11 +60,12 @@ const EDITOR_FILE = /(?:^|\/)(?:\.claude\/settings[\w.-]*\.json|\.vscode\/tasks\
 /**
  * Whether a file is settings that make an editor or an agent run something. People publish
  * their own `.claude/settings.local.json` by mistake: a list of permissions they gave
- * starts nothing. Whatever else is in there counts, and so does what cannot be read.
+ * starts nothing. Only in the package's own folder: settings elsewhere in it may be a template
+ * for the user's project. Whatever else is in there counts, and so does what cannot be read.
  */
 function runsCommands(file: string, data: Uint8Array | undefined): boolean {
   if (data === undefined || !EDITOR_FILE.test(file)) return false;
-  return !/(?:^|\/)\.claude\/[^/]+$/.test(file) || !onlyPermissions(readText(data));
+  return !/^\.claude\/[^/]+$/.test(file) || !onlyPermissions(readText(data));
 }
 
 /** `{ "permissions": { "allow": [...], "deny": [...], "ask": [...] } }` that does not allow every command. */
