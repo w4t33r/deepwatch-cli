@@ -49,7 +49,7 @@ export const USAGE = `Usage:
                                         current folder)
   deepwatch inspect <name@version> [options]
                                         look into one package: its registry history,
-                                        advisories and hijack score
+                                        advisories and hijack signals
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
   deepwatch --version                   print the version
 
@@ -57,7 +57,8 @@ Options for scan:
   --fail-on <policy>   exit 1 when a finding meets it:
                          malware   malware only
                          kev       malware or a KEV vulnerability
-                         suspect   kev, or hijack signals worth 50+ points (default)
+                         suspect   kev, or signs of a takeover or a tampered
+                                   lockfile that are enough together (default)
                          cvss:7    suspect, or a vulnerability with CVSS 7 or more
                          epss:0.1  suspect, or one with an EPSS probability of 10%
                                    or more

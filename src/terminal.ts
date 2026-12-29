@@ -2,10 +2,11 @@ import { basename, isAbsolute, relative } from 'node:path';
 
 import { ACTION_LABELS, ACTION_MEANING, planActions, type Action, type ActionKind } from './actions.ts';
 import { paint, type Paint } from './color.ts';
-import { allowedText, cvssText, formatSignals, percent, ratingText } from './report.ts';
+import { allowedText, cvssText, formatSignals, percent, ratingText, signalText } from './report.ts';
 import type { Report } from './scan.ts';
-import { limitOf, remaining, SUSPECT_THRESHOLD, type FailOn, type Finding } from './score.ts';
+import { limitOf, remaining, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
+import { hijackText, isSuspect } from './tiers.ts';
 
 /**
  * What a person reads after a scan. A terminal leaves the end of the output on screen, so
@@ -130,7 +131,7 @@ function others(report: Report, c: Paint, width: number, verbose: boolean): stri
 
 /** `4 vulnerabilities, up to CVSS 8.1 HIGH and EPSS 2.3%, fixed in 4.18.0`. */
 function problem(f: Finding): string {
-  const parts = f.signals.length > 0 ? [`${f.signals.map((s) => s.text).join('; ')} (hijack score ${f.hijackScore})`] : [];
+  const parts = f.signals.length > 0 ? [`${f.signals.map((s) => s.text).join('; ')}${isSuspect(f.hijack) ? ' (enough for --fail-on suspect)' : ''}`] : [];
   const n = f.advisories.length;
   if (n > 0) {
     const worst = SEVERITIES.find((s) => f.advisories.some((a) => a.severity === s));
@@ -148,10 +149,10 @@ function problem(f: Finding): string {
   return parts.join('; ');
 }
 
-/** The parts of a hijack score, and the rating of each advisory, for --verbose. */
+/** The strength of each signal, and the rating of each advisory, for --verbose. */
 function details(f: Finding): string[] {
   return [
-    ...(f.signals.length > 0 ? [`hijack score ${f.hijackScore}: ${formatSignals(f.signals)}`] : []),
+    ...(f.signals.length > 0 ? [`${f.hijack ? `${hijackText(f.hijack, f.signals)}: ` : ''}${formatSignals(f.signals)}`] : []),
     ...f.advisories.map((a) => `${a.id}: ${ratingText(a)}${a.fix ? `, fixed in ${a.fix}` : ''}`),
   ];
 }
@@ -187,10 +188,10 @@ interface ActionStyle {
 /**
  * One blocking package: what it is, where it comes from, why it blocks and what to do.
  *
- *   plain-crypto-js@4.2.1  hijack score 60
+ *   plain-crypto-js@4.2.1  a strong signal and another one
  *     where  package-lock.json:21, comes in through axios@1.14.1
- *     why    published 3 h ago +20
- *            new install script: postinstall "node setup.js" +40
+ *     why    published 3 h ago [timing]
+ *            new install script: postinstall "node setup.js" [strong]
  *     do     Hold it back: pin 4.2.0 until it is checked.
  *            See what changed:
  *              npm diff --diff=plain-crypto-js@4.2.0 --diff=plain-crypto-js@4.2.1
@@ -200,12 +201,10 @@ export function renderAction(a: Action, style: ActionStyle): string[] {
   const f = a.finding;
   const at = style.lockfile !== undefined && f.line !== undefined ? `${linePath(style.lockfile)}:${f.line}` : a.at;
   const where = [...(at === '-' ? [] : [at]), ...(a.via ? [a.via] : [])].join(', ');
-  // Signals add up to the hijack score, so show each part.
+  // The strengths say why it fails, so show each.
   const bySignals = a.kind === 'hijack' || a.kind === 'tampered';
-  const added = new Map(
-    bySignals ? f.signals.map((s) => [clean(s.text), s.points] as const) : [],
-  );
-  const why = a.why.map((w) => (added.has(w) ? `${w} +${added.get(w)}` : w));
+  const strengths = new Map(bySignals ? f.signals.map((s) => [clean(s.text), clean(signalText(s))] as const) : []);
+  const why = a.why.map((w) => strengths.get(w) ?? w);
   const steps = a.steps.filter((s) => !style.shared?.includes(s));
   const block = (label: string, items: readonly string[]) =>
     items.flatMap((item, i) => {
@@ -214,7 +213,7 @@ export function renderAction(a: Action, style: ActionStyle): string[] {
       return lines;
     });
   return [
-    `  ${c.bold(a.pkg)}${bySignals ? `  hijack score ${f.hijackScore}` : ''}`,
+    `  ${c.bold(a.pkg)}${bySignals && f.hijack ? `  ${hijackText(f.hijack, f.signals)}` : ''}`,
     ...block('where', where ? [where] : []),
     ...block('why', why),
     ...block('all', style.verbose ? details(f).map((d) => clean(d)) : []),
@@ -226,7 +225,7 @@ export function renderAction(a: Action, style: ActionStyle): string[] {
 const POLICIES: Record<'malware' | 'kev' | 'suspect' | 'none', string> = {
   malware: 'blocks malware only',
   kev: 'blocks malware and exploited vulnerabilities',
-  suspect: `blocks malware, exploited vulnerabilities and likely takeovers (${SUSPECT_THRESHOLD}+)`,
+  suspect: 'blocks malware, exploited vulnerabilities and likely takeovers',
   none: 'never blocks',
 };
 

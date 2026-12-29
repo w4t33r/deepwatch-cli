@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { DirectEntry, Entry, LockfileData } from './collect.ts';
 import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
@@ -13,15 +14,6 @@ import { parseYaml, whereUnreadable } from './yaml.ts';
  * what the project asked for. A pull request can change a `resolved` URL in a lockfile
  * that nobody reads; these checks look at every copy of every package, offline.
  */
-
-export const LOCKFILE_POINTS = {
-  urlMismatch: 60,
-  foreignHost: 60,
-  undeclaredUrl: 60,
-  nameMismatch: 60,
-  http: 30,
-  noIntegrity: 20,
-} as const;
 
 /** npmjs and its Yarn 1 alias. Their tarball URLs always have the standard shape. */
 export const DEFAULT_REGISTRIES: readonly string[] = [
@@ -136,7 +128,7 @@ function replaced(
     const wanted = realName(name, spec);
     if (!entry || !isRegistrySpec(spec) || entry.name === wanted || aliases.has(entry.name)) return [];
     const text = `lockfile installs ${clean(entry.name, 60)} where ${clean(wanted, 60)} is asked for`;
-    return [{ entry, signal: signal('lockfile-name-mismatch', text, LOCKFILE_POINTS.nameMismatch) }];
+    return [{ entry, signal: signal('lockfile-name-mismatch', text) }];
   });
 }
 
@@ -158,7 +150,7 @@ function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
   // As the lockfile writes it, without scheme and commit, to find the line and its history.
   const written = resolved.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, '').replace(/#.*$/, '');
   const text = `${what} no project package.json asks for: ${clean(written, 90)}`;
-  return signal('lockfile-undeclared-url', text, LOCKFILE_POINTS.undeclaredUrl, written);
+  return signal('lockfile-undeclared-url', text, { url: written });
 }
 
 function entrySignals(
@@ -170,7 +162,7 @@ function entrySignals(
   const found: Signal[] = [];
   const later: Signal[] = [];
   if (e.source === 'registry' && recordsIntegrity && e.integrity === undefined && !e.bundled) {
-    later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile', LOCKFILE_POINTS.noIntegrity));
+    later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile'));
   }
   if (e.resolved === undefined) return later;
   // A URL is judged as one even where the lockfile also names a folder: it is what gets fetched.
@@ -183,20 +175,20 @@ function entrySignals(
   const key = `${url.host}${url.pathname}`;
   const base = bases.find((b) => key.startsWith(b.key));
   if (url.protocol === 'http:' && !base?.http) {
-    found.push(signal('lockfile-http', 'lockfile URL uses plain http', LOCKFILE_POINTS.http, key));
+    found.push(signal('lockfile-http', 'lockfile URL uses plain http', { url: key }));
   }
   const shown = clean(`${url.host}${url.pathname}`, 90);
   if (declared.urls.has(key)) {
     // The project asked for this URL itself.
   } else if (base === undefined && e.source === 'registry') {
     const text = `lockfile URL on ${url.host}, not a configured registry`;
-    found.unshift(signal('lockfile-foreign-host', text, LOCKFILE_POINTS.foreignHost, key));
+    found.unshift(signal('lockfile-foreign-host', text, { url: key }));
   } else if (base === undefined) {
     const text = `URL tarball no project package.json asks for: ${shown}`;
-    found.unshift(signal('lockfile-undeclared-url', text, LOCKFILE_POINTS.undeclaredUrl, key));
+    found.unshift(signal('lockfile-undeclared-url', text, { url: key }));
   } else if (!namesPackage(key.slice(base.key.length), e.name, e.version, base.strict)) {
     const text = `lockfile URL is for another package or version: ${shown}`;
-    found.unshift(signal('lockfile-url-mismatch', text, LOCKFILE_POINTS.urlMismatch, key));
+    found.unshift(signal('lockfile-url-mismatch', text, { url: key }));
   }
   return [...found, ...later];
 }
@@ -580,10 +572,6 @@ function nestedStrings(value: unknown): string[] {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function signal(code: SignalCode, text: string, points: number, url?: string): Signal {
-  return url === undefined ? { code, text, points } : { code, text, points, url };
 }
 
 /** An http(s) URL, or undefined. */

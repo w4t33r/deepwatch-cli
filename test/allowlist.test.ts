@@ -8,6 +8,7 @@ import { renderCsv, summaryLine } from '../src/report.ts';
 import { renderReport } from '../src/terminal.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding, RatedAdvisory } from '../src/score.ts';
+import { hijackOf, hijackScore, signal } from '../src/tiers.ts';
 import type { Signal } from '../src/types.ts';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -18,17 +19,18 @@ const adv = (id: string, over: Partial<RatedAdvisory> = {}): RatedAdvisory => ({
   ...over,
 });
 const kev = { kev: { dateAdded: '2026-01-01', knownRansomware: false } } as Partial<RatedAdvisory>;
-const sig = (code: Signal['code'], points: number, url?: string): Signal => ({ code, text: code, points, ...(url && { url }) });
+const sig = (code: Signal['code'], url?: string): Signal => signal(code, code, url === undefined ? {} : { url });
 
 function finding(advisories: RatedAdvisory[], signals: Signal[] = []): Finding {
-  const hijackScore = signals.reduce((sum, s) => sum + s.points, 0);
+  const hijack = hijackOf(signals);
   return {
     name: 'lib',
     version: '1.0.0',
     dev: false,
     paths: ['node_modules/lib'],
     signals,
-    hijackScore,
+    ...(hijack && { hijack }),
+    hijackScore: hijackScore(signals),
     malicious: advisories.some((a) => a.malicious),
     kev: advisories.some((a) => a.kev !== undefined),
     failing: true,
@@ -115,8 +117,8 @@ describe('applyAllowlist', () => {
     assert.equal(f.failing, false, 'two entries add up');
   });
 
-  it('judges the points that are left, and the advisories for a cvss policy', () => {
-    const signals = () => [sig('fresh', 20), sig('new-install-script', 40)];
+  it('judges the signals that are left, and the advisories for a cvss policy', () => {
+    const signals = () => [sig('fresh'), sig('new-install-script')];
     const f = finding([], signals());
     applyAllowlist([f], [entry(['new-install-script'])], 'suspect', NOW);
     assert.equal(f.failing, false);
@@ -140,7 +142,7 @@ describe('applyAllowlist', () => {
   });
 
   it('never allows malware or a version npm removed', () => {
-    const f = finding([adv('MAL-1', { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed', 60), sig('never-published', 60)]);
+    const f = finding([adv('MAL-1', { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed'), sig('never-published')]);
     const warnings = applyAllowlist([f], [entry(['MAL-1', 'CVE-2026-9', 'removed', 'never-published'])], 'suspect', NOW);
     assert.equal(f.failing, true);
     assert.equal(f.allowed, undefined);
@@ -148,7 +150,7 @@ describe('applyAllowlist', () => {
   });
 
   it('allows a lockfile URL only as that URL', () => {
-    const swapped = () => finding([], [sig('lockfile-undeclared-url', 60, 'git@github.com/evil/lib.git')]);
+    const swapped = () => finding([], [sig('lockfile-undeclared-url', 'git@github.com/evil/lib.git')]);
     for (const url of [undefined, 'git@github.com/acme/lib.git']) {
       const f = swapped();
       const [warning] = applyAllowlist([f], [entry(['lockfile-undeclared-url'], url ? { url } : {})], 'suspect', NOW);
@@ -167,5 +169,33 @@ describe('applyAllowlist', () => {
       'allowlist: lib@1.0.0: GHSA-9 matches nothing now: remove it from the allowlist',
     ]);
     assert.equal(f.failing, true);
+  });
+
+  it('accepts lost provenance for one version, and judges other signals by themselves', () => {
+    const entryFor = (over: Partial<AllowEntry> = {}) => entry(['provenance-dropped'], { reason: 'published by hand, asked the maintainer', ...over });
+    const lost = () => finding([], [sig('fresh'), sig('provenance-dropped')]);
+    const failing = (f: Finding, entries: AllowEntry[]) => {
+      applyAllowlist([f], entries, 'suspect', NOW);
+      return f.failing;
+    };
+    const f = lost();
+    assert.equal(failing(f, [entryFor()]), false);
+    assert.deepEqual(f.signals.map((s) => s.code), ['fresh', 'provenance-dropped'], 'it stays in the report');
+    assert.match(renderReport(report(f)), /Does not block [^]*allowed until 2027-01-31 \(published by hand, asked the maintainer\): provenance-dropped\n/);
+
+    assert.equal(failing(lost(), []), true);
+    assert.equal(failing(lost(), [entryFor({ expires: '2026-12-19' })]), true, 'expired');
+    assert.equal(failing(lost(), [entryFor({ package: 'lib@1.0.1' })]), true, 'another version');
+    assert.equal(failing(finding([], [sig('fresh'), sig('provenance-dropped'), sig('new-install-script')]), [entryFor()]), true, 'a second strong signal');
+  });
+
+  it('accepts a content signal, and only that one', () => {
+    const f = finding([], [sig('risky-build-file')]);
+    applyAllowlist([f], [entry(['risky-build-file'])], 'suspect', NOW);
+    assert.equal(f.failing, false);
+    assert.match(renderReport(report(f)), /allowed until 2027-01-31 \(not reachable\): risky-build-file/);
+    const two = finding([], [sig('risky-build-file'), sig('obfuscated-code')]);
+    applyAllowlist([two], [entry(['risky-build-file'])], 'suspect', NOW);
+    assert.equal(two.failing, true);
   });
 });

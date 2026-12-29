@@ -1,8 +1,9 @@
 import { isUrlSignal } from './lockfile/tamper.ts';
 import { ratingText } from './report.ts';
 import type { Report } from './scan.ts';
-import { meetsLimit, remaining, SUSPECT_THRESHOLD, type Finding, type RatedAdvisory } from './score.ts';
+import { meetsLimit, remaining, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
+import { hijackOf, isSuspect } from './tiers.ts';
 import type { Signal } from './types.ts';
 
 /** What a failing finding is, most serious first: the order of the action block. */
@@ -42,6 +43,8 @@ export interface Action {
   steps: string[];
   /** The commands some steps end with, to show them on a line of their own. */
   commands: string[];
+  /** The allowlist entry that a step ends with, also in `commands`; its reason is left empty. */
+  allowEntry?: string;
   /** What it is about, without the parts the allowlist accepts. */
   finding: Finding;
 }
@@ -50,6 +53,8 @@ const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'missing'
 const SUMMARY_MAX = 80;
 /** Advisories described for one vulnerable package; the rest are counted. */
 const SHOWN_MAX = 3;
+/** How long a suggested allowlist entry holds. */
+const ALLOW_DAYS = 7;
 
 /** One action per failing finding, most serious kind first, then as in the report. */
 export function planActions(report: Report): Action[] {
@@ -62,23 +67,26 @@ export function planActions(report: Report): Action[] {
 /**
  * Why a finding fails, in the order that decides what to do first: malware (an advisory, or
  * npm removed the version), a lockfile URL that is not what it should be, a version npm never
- * had (there is no release to compare or pin), a likely takeover, a KEV vulnerability, signals that only add up together, and then a vulnerability.
+ * had (there is no release to compare or pin), a likely takeover, a KEV vulnerability, lockfile
+ * and registry signals that are only enough together, and then a vulnerability.
  */
 export function actionKind(finding: Finding): ActionKind {
   const f = remaining(finding);
   if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
   if (f.signals.some(isUrlSignal)) return 'tampered';
   if (f.signals.some((s) => s.code === 'never-published')) return 'missing';
-  const lockfile = points(f.signals.filter(isLockfileSignal));
-  const registry = points(f.signals.filter((s) => !isLockfileSignal(s)));
-  if (registry >= SUSPECT_THRESHOLD) return 'hijack';
+  const registry = f.signals.filter((s) => !isLockfileSignal(s));
+  if (isSuspect(hijackOf(registry))) return 'hijack';
   if (f.kev) return 'kev';
-  if (f.hijackScore >= SUSPECT_THRESHOLD || f.advisories.length === 0) return lockfile >= registry ? 'tampered' : 'hijack';
+  if (isSuspect(f.hijack) || f.advisories.length === 0) {
+    // What is left of the lockfile signals here is weak: a strong registry signal says more.
+    return registry.length === f.signals.length || registry.some((s) => s.strength === 'strong') ? 'hijack' : 'tampered';
+  }
   return 'advisory';
 }
 
 /** What to do about one finding (as if it failed) of a report: allowed parts left out. */
-export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, 'lockfile' | 'failOn'>): Action {
+export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: Pick<Report, 'lockfile' | 'failOn' | 'generatedAt'>): Action {
   const f = remaining(finding);
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
@@ -98,6 +106,9 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
       ? `Upgrade to ${clean(fix, 40)}${note}: upgrade ${parents} to a release that pulls it in, or force it with npm overrides, Yarn resolutions or pnpm.overrides.`
       : `Upgrade to ${clean(fix, 40)}.`;
   const registrySignals = f.signals.filter((s) => !isLockfileSignal(s));
+  /** The signals of one side, and those of the other that it takes to fail. */
+  const evidence = (own: (s: Signal) => boolean) =>
+    f.signals.filter((s) => own(s) || (isSuspect(f.hijack) && f.hijack?.because.includes(s.code))).map((s) => clean(s.text));
   switch (kind) {
     case 'malware':
       return {
@@ -124,7 +135,7 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
       return {
         ...base,
         commands: [log],
-        why: signals.map((s) => clean(s.text)),
+        why: evidence(isLockfileSignal),
         steps: [
           'Do not install from this lockfile: the entry fetches something the project did not ask for.',
           `Find the change: ${log}`,
@@ -136,10 +147,34 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
       const prev = f.previous;
       const diff = prev && `npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`;
       const look = `deepwatch inspect ${shellQuote(id)}`;
+      const why = evidence((s) => !isLockfileSignal(s));
+      if (prev && decides(f, 'provenance-dropped')) {
+        const entry = allowEntry(id, 'provenance-dropped', generatedAt);
+        const passes = f.signals.every((s) => s.code === 'provenance-dropped' || s.strength === 'timing' || s.strength === 'info');
+        const keep = `Until then keep ${clean(prev, 40)} (npm overrides, Yarn resolutions, pnpm.overrides).`;
+        return {
+          ...base,
+          commands: [...(diff ? [diff] : []), look, entry],
+          allowEntry: entry,
+          why: [
+            ...why,
+            `What is known: CI built and published ${clean(prev, 40)} with provenance, and this version has none.`,
+            'What is not: a maintainer may have published it by hand, or somebody has a stolen token. The registry does not tell which.',
+          ],
+          steps: [
+            passes
+              ? `Wait: it no longer blocks once the release is older than the cooldown, if nothing else turns up. ${keep}`
+              : `Wait until the release is older than the cooldown: a stolen token is often noticed by then. ${keep}`,
+            ...(diff ? [`See what changed: ${diff}`] : []),
+            `Look into it: ${look}`,
+            `Or accept the risk for this version only: add this to the "allow" list of your --allowlist file, with your reason: ${entry}`,
+          ],
+        };
+      }
       return {
         ...base,
         commands: [...(diff ? [diff] : []), look],
-        why: registrySignals.map((s) => clean(s.text)),
+        why,
         steps: [
           prev
             ? `Hold it back: pin ${clean(prev, 40)} (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.`
@@ -228,8 +263,15 @@ function isLockfileSignal(s: Pick<Signal, 'code'>): boolean {
   return s.code.startsWith('lockfile-');
 }
 
-function points(signals: readonly Signal[]): number {
-  return signals.reduce((sum, s) => sum + s.points, 0);
+/** Whether the signals of a finding would not be enough without this one. */
+function decides(f: Finding, code: Signal['code']): boolean {
+  return f.signals.some((s) => s.code === code) && !isSuspect(hijackOf(f.signals.filter((s) => s.code !== code)));
+}
+
+/** An `--allowlist` entry to copy. An empty reason is refused there, so that somebody writes one. */
+function allowEntry(id: string, code: Signal['code'], from: string): string {
+  const expires = new Date(Date.parse(from) + ALLOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+  return JSON.stringify({ package: clean(id), ids: [code], reason: '', expires });
 }
 
 /** A URL that can go into a suggested shell command as is: no quotes, spaces or `$`. */
