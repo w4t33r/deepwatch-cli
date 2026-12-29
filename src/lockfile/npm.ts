@@ -1,7 +1,8 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
-import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
+import { isExactVersion } from './spec.ts';
 
 /** The fields of a `packages` entry that deepwatch reads. */
 interface NpmLockEntry {
@@ -77,7 +78,11 @@ export function readNpmLockfile(text: string): LockfileData {
       throw new InputError(`package-lock.json: entry "${path}" has no version`);
     }
     const resolved = typeof entry.resolved === 'string' ? entry.resolved : undefined;
-    const integrity = typeof entry.integrity === 'string' ? entry.integrity : undefined;
+    const integrity = readIntegrity(entry.integrity, `package-lock.json: entry "${path}"`);
+    // Without `resolved`, npm fetches `name@version`, and a URL, a range or a tag there is a spec as well.
+    if (resolved === undefined && !isExactVersion(entry.version)) {
+      throw new InputError(`package-lock.json: entry "${path}" has "${entry.version}" for a version`);
+    }
     const bin = binCommands(name, entry.bin);
     out.add({
       name,
