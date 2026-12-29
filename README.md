@@ -206,6 +206,9 @@ a version within the cooldown is compared with the last one that came out at lea
 cooldown before it (with the version right before, if there is none), and `npm diff` and
 the version to pin name that one too. Past the cooldown it is the version right before:
 telling when each one came out takes the full packument, which is only read within it.
+A release is always compared with an earlier release, and with a prerelease only when
+there is no other: nightly builds often come from another workflow. Only a dropped provenance or
+trusted publisher is also looked for in the prereleases between the two (`2.0.0-rc.2` for `2.0.0`).
 
 | Signal | Strength |
 | --- | --- |
@@ -309,7 +312,7 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | conclusive |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network, or to both read the host or user name and use the network | sufficient |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
 | Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
 | A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
