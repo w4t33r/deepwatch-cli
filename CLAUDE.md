@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 deepwatch (npm package `deepwatch-cli`, command `deepwatch`) scans a lockfile **before** install. It reads the lockfile and registry metadata, and never installs or runs a dependency; only for suspicious versions does it download tarballs to read their contents in memory. It rates known vulnerabilities by public standards (CVSS, EPSS, CISA KEV), adds registry hijack signals up to an explainable 0-100 hijack score, then exits 0 (pass), 1 (a finding meets `--fail-on`) or 2 (error, no verdict). `README.md` is the user-facing spec for options, scoring tables and lockfile support.
 
-Three commands: `scan [lockfile]`, `inspect <name@version>` (one version's registry history with no age limits, scored and exited like a scan) and `update` (refresh the KEV/EPSS cache).
+Three commands: `scan [lockfile or folder]` (default: the current folder), `inspect <name@version>` (one version's registry history with no age limits, scored and exited like a scan) and `update` (refresh the KEV/EPSS cache).
 
 ## Commands
 
 Requires Node 24+. On an older Node, `npm test` fails with `Could not find 'test/**/*.test.ts'`. Switch in the same command, since shell state does not carry over between commands: `nvm use 24 >/dev/null && npm run check`.
 
 ```sh
-npm ci                     # dev deps only (typescript, @types/node); .npmrc turns install scripts off and saves exact versions
+npm ci                     # dev deps only; .npmrc turns install scripts off and saves exact versions
 node src/cli.ts scan       # run from source: Node strips the types, no build step
 npm run check              # tsc type check, then all tests
 npm test                   # tests only (node:test)
@@ -19,6 +19,7 @@ node --test test/lockfile/npm.test.ts                          # one file
 node --test --test-name-pattern="aliases" "test/**/*.test.ts"  # tests matching a name
 npm run build              # tsc -p tsconfig.build.json: src/ -> dist/
 npm run check-pack         # after build: the npm pack contents match the allowlist in scripts/check-pack.js
+npm run gen:popular        # regenerate src/registry/popular.ts from npm-high-impact
 ```
 
 CI (`.github/workflows/ci.yml`) runs, in order: a check that `CHANGELOG.md` has a `## [X.Y.Z]` section for the `package.json` version, `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`.
@@ -85,7 +86,6 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `terminal.ts` (text) and `rep
 - Text from outside (lockfile, registry, OSV) goes through `clean()` (`src/text.ts`) before it is printed: it strips control, zero-width and bidi characters. Treat the lockfile as possibly hostile too.
 - Each `Signal` carries a stable `code` (`SignalCode` in `types.ts`). The report and tools key off it, so don't rename codes. The `lockfile-` prefix has meaning: it decides the summary counts (`scan.ts`) and the action kind (`actions.ts`). A new code also goes into `URL_CODES` (`lockfile/tamper.ts`) if it is about a URL that must not be fetched, or `CONTENT_CODES` (`inspect.ts`) if it comes from the content check.
 - When changing points, policies, options or the report shape, update the matching tables in `README.md` (Options, Vulnerability ratings, Hijack signals, Package contents, Lockfile checks, Typosquatting, Dependency confusion) and `USAGE` in `main.ts`, and add an entry under `[Unreleased]` in `CHANGELOG.md`. Before 1.0, only a minor version may change the hijack points, the report format or `--fail-on` policies; a patch version must not.
-
 - The default cache folder is the user's (`cache-dir.ts`), never the scanned repository: cached verdicts are trusted, so a cache committed in a pull request would hide findings.
 
 ## Tests
