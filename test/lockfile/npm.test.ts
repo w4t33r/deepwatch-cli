@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
+import { parseLockfile } from '../../src/lockfile/index.ts';
 import { parseNpmLockfile } from '../../src/lockfile/npm.ts';
 import type { LockedPackage } from '../../src/types.ts';
 
@@ -84,6 +85,21 @@ describe('parseNpmLockfile', () => {
       dependencies: {},
     });
     assert.equal(parseNpmLockfile(v2).length, 1);
+  });
+
+  it('reads lockfileVersion 4 like 3, and warns about patched packages', () => {
+    const entry = { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-x' };
+    const patched = { path: 'patches/a.patch', integrity: 'sha512-y' };
+    const read = (lockfileVersion: number, a: object) =>
+      parseLockfile('package-lock.json', JSON.stringify({ lockfileVersion, packages: { '': { dependencies: { a: '1.0.0' } }, 'node_modules/a': a } }));
+    assert.deepEqual(read(4, entry).packages, read(3, entry).packages);
+    assert.deepEqual(read(4, entry).warnings, []);
+    const got = read(4, { ...entry, patched });
+    assert.deepEqual(got.packages, read(3, entry).packages, 'still checked as what the registry has');
+    assert.match(got.warnings.join(), /1 package\(s\) are changed by a patch .*: a@1\.0\.0 \(patches\/a\.patch\)/);
+    // A record in an older lockfile, or a broken one, is not passed over either.
+    assert.equal(read(3, { ...entry, patched }).warnings.length, 1);
+    assert.equal(read(4, { ...entry, patched: true }).warnings.length, 1);
   });
 
   describe('rejects bad input with InputError', () => {

@@ -44,6 +44,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - Code that runs on import is also checked for hidden names: a host or a module name put
   together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
   sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
+- `package-lock.json` with `lockfileVersion` 4, which npm 12 writes for a project with patches or
+  manifest extensions. A warning names the patched packages: the patch files are not checked.
 - `install-capability-added` also covers an install script that newly both reads the host or user
   name and uses the network. One that already did, like an install counter, is not flagged.
 - JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes

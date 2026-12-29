@@ -62,6 +62,8 @@ export interface LockfileData {
   installed?: (folder: string, name: string) => string | undefined;
   /** Folders installed as packages (npm `link` entries, workspaces included): name and folder. */
   links: Array<{ name: string; folder: string }>;
+  /** Packages that the project changes with a patch file, as `name@version (file)` (npm). */
+  patched?: string[];
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }

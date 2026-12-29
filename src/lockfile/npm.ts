@@ -17,6 +17,7 @@ interface NpmLockEntry {
   hasInstallScript?: unknown;
   inBundle?: unknown;
   bin?: unknown;
+  patched?: unknown;
 }
 
 const NODE_MODULES = 'node_modules/';
@@ -24,7 +25,10 @@ const NODE_MODULES = 'node_modules/';
 const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 
 /**
- * Parse an npm `package-lock.json` (lockfileVersion 2 or 3) into unique name@version entries.
+ * Parse an npm `package-lock.json` (lockfileVersion 2, 3 or 4) into unique name@version entries.
+ *
+ * npm 12 writes 4 for a project with patches or manifest extensions. It is 3 with a `patched`
+ * record on an entry; what an extension adds to a package stands in its entry as usual.
  *
  * Skipped: the root project (key ""), workspace folders (keys outside node_modules) and
  * `link: true` entries, which are symlinks to those folders. They are local code, not
@@ -47,9 +51,9 @@ export function readNpmLockfile(text: string): LockfileData {
   }
 
   const version = lock['lockfileVersion'];
-  if (version !== 2 && version !== 3) {
+  if (version !== 2 && version !== 3 && version !== 4) {
     throw new InputError(
-      `package-lock.json: lockfileVersion ${String(version)} is not supported (need 2 or 3; regenerate it with npm 7 or newer)`,
+      `package-lock.json: lockfileVersion ${String(version)} is not supported (need 2, 3 or 4; regenerate it with npm 7 or newer)`,
     );
   }
   const packages = lock['packages'];
@@ -59,6 +63,7 @@ export function readNpmLockfile(text: string): LockfileData {
 
   const out = new PackageCollector();
   out.graph(npmGraph(packages, out));
+  const patched = new Set<string>();
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
       throw new InputError(`package-lock.json: entry "${path}" is not an object`);
@@ -87,6 +92,10 @@ export function readNpmLockfile(text: string): LockfileData {
     if (resolved === undefined && !isExactVersion(entry.version)) {
       throw new InputError(`package-lock.json: entry "${path}" has "${entry.version}" for a version`);
     }
+    if (entry.patched !== undefined) {
+      const file = isObject(entry.patched) && typeof entry.patched['path'] === 'string' ? entry.patched['path'] : 'no file named';
+      patched.add(`${name}@${entry.version} (${file})`);
+    }
     const bin = binCommands(name, entry.bin);
     out.add({
       name,
@@ -102,7 +111,7 @@ export function readNpmLockfile(text: string): LockfileData {
       ...(bin.length > 0 && { bin }),
     });
   }
-  return { ...out.data(), installed: (folder, name) => installedPath(packages, folder, name) };
+  return { ...out.data(), patched: [...patched].sort(), installed: (folder, name) => installedPath(packages, folder, name) };
 }
 
 /** Where Node finds `name` from `from`: `node_modules/<name>` there, then in each folder above. */
