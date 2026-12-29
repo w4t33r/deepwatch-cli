@@ -1,8 +1,9 @@
 import { InputError } from '../errors.ts';
+import { clean } from '../text.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
-import { isGitSpec, isRegistrySpec, realName, splitNameSpec } from './spec.ts';
+import { isExactVersion, isFolderSpec, isGitSpec, isRegistrySpec, realName, splitNameSpec, tarballPath, webUrl } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
 /**
@@ -47,8 +48,11 @@ function parseClassic(text: string): LockfileData {
     const version = entry.fields.get('version');
     if (!parsed || !version) throw new InputError(`yarn.lock: line ${entry.line}: entry without name or version`);
     const name = realName(parsed.name, parsed.spec);
-    const resolved = entry.fields.get('resolved');
-    if (resolved === undefined && entry.specs.some((s) => isRegistrySpec(splitNameSpec(s)?.spec ?? ':'))) {
+    // Yarn takes an empty one for none.
+    const resolved = entry.fields.get('resolved') || undefined;
+    const specs = entry.specs.map((s) => splitNameSpec(s)?.spec ?? ':');
+    const isAsked = specs.some(isRegistrySpec);
+    if (resolved === undefined && isAsked) {
       // Yarn 1 then asks the registry for the newest version in the range, whatever `version` says.
       throw new InputError(`yarn.lock: line ${entry.line}: "${first}" has no "resolved": Yarn would not install version ${version}`);
     }
@@ -58,15 +62,23 @@ function parseClassic(text: string): LockfileData {
       if (spec) out.directEntry(spec.name, spec.spec, path);
     }
     const integrity = readIntegrity(entry.fields.get('integrity'), `yarn.lock: line ${entry.line}: "${first}"`);
+    // With an offline mirror, older Yarn 1 records the file there instead of a URL. Without the
+    // mirror it asks the registry for that path, so any other name may be another package.
+    const isFile = resolved !== undefined && /^[^/:]+$/.test(resolved);
+    const isMirrored = isFile && resolved.replace(/#[0-9a-f]*$/, '') === `${name.replace('/', '-')}-${version}.tgz`;
+    // Without a URL, the spec says where it comes from.
+    const outside = specs.find((s) => !isRegistrySpec(s) && !isFolderSpec(s));
+    const isPlain = isFile && /^[\w@.+~-]+(?:#[0-9a-f]*)?$/.test(resolved);
+    const isBySpec = resolved === undefined || (isPlain && !isAsked);
+    const location = isBySpec ? outside : resolved;
     out.add({
       name,
       version,
-      source: classicSource(parsed.spec, resolved, name, version),
+      source: isFile && isAsked ? 'registry' : classicSource((isBySpec && outside) || parsed.spec, resolved, name, version),
       path,
       dev: false,
       optional: false,
-      // With an offline mirror, Yarn 1 records a bare file name: the mirror is its own config.
-      ...(resolved && !/^[^/:]+$/.test(resolved) && { resolved }),
+      ...(location !== undefined && !(isMirrored && isAsked) && { resolved: location }),
       ...(integrity && { integrity }),
     });
   }
@@ -97,7 +109,7 @@ function* classicEntries(text: string): Generator<ClassicEntry> {
     // Yarn reads more spellings than it writes (`resolved: "..."`): a line in one of them is
     // an error here, or a field would go unread.
     const m = CLASSIC_FIELD.exec(raw);
-    if (!m) throw new InputError(`yarn.lock: line ${i + 1}: cannot read "${raw.trim().slice(0, 60)}"`);
+    if (!m) throw new InputError(`yarn.lock: line ${i + 1}: cannot read "${clean(raw, 60)}"`);
     const [, indent, name, value] = m as unknown as [string, string, string, string | undefined];
     if (indent.length === 2) {
       section = value === undefined ? name : undefined;
@@ -139,7 +151,11 @@ function splitSpecs(header: string, line: number): string[] {
 }
 
 function unquote(value: string, line: number): string {
-  if (!value.startsWith('"')) return value;
+  if (!value.startsWith('"')) {
+    // Yarn reads these as a boolean or a number, and quotes a string that starts like one.
+    if (/^(?:true|false|\d)/.test(value)) throw new InputError(`yarn.lock: line ${line}: cannot read "${clean(value, 60)}"`);
+    return value;
+  }
   try {
     return JSON.parse(value) as string;
   } catch {
@@ -149,9 +165,10 @@ function unquote(value: string, line: number): string {
 
 function classicSource(spec: string, resolved: string | undefined, name: string, version: string): PackageSource {
   if (isGitSpec(spec) || (resolved && /^https:\/\/codeload\.github\.com\//.test(resolved))) return 'git';
-  if (resolved?.startsWith('file:')) return 'file';
+  // A file of any name is unpacked as a tarball: only one that looks like it is judged as such.
+  if (resolved?.startsWith('file:')) return tarballPath(resolved) === undefined ? 'remote' : 'file';
   // A header lists several specs: with a URL, the first one does not decide.
-  if ((spec.startsWith('file:') || spec.startsWith('link:')) && !/^https?:/i.test(resolved ?? '')) return 'file';
+  if ((spec.startsWith('file:') || spec.startsWith('link:')) && webUrl(resolved ?? '') === undefined) return 'file';
   if (resolved === undefined) return 'registry';
   if (isGitSpec(resolved)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);
@@ -253,6 +270,10 @@ function berryLocator({ name, spec }: { name: string; spec: string }, resolution
     const [version, ...params] = spec.slice('npm:'.length).split('::');
     const [url, ...more] = new URLSearchParams(params.join('&')).getAll('__archiveUrl');
     if (more.length > 0) throw new InputError(`yarn.lock: two URLs in "${resolution}"`);
+    // Yarn trims it, and a URL loses a tab: what is installed would not be what is looked up.
+    if (!isExactVersion(version as string)) {
+      throw new InputError(`yarn.lock: "${name}" has "${clean(version as string, 60)}" for a version, which is not exact`);
+    }
     return { source: 'registry', name, version: version as string, ...(url !== undefined && { url }) };
   }
   if (spec.startsWith('patch:')) {

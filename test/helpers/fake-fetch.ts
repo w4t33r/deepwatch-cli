@@ -6,6 +6,8 @@ export interface Call {
   body: unknown;
   /** The request's accept header, if any. */
   accept?: string;
+  /** The request's range header, if any. */
+  range?: string;
 }
 
 /** `body` is sent as JSON, `raw` as text, `bytes` as is. */
@@ -32,8 +34,10 @@ export function fakeFetch(handler: (call: Call) => Reply): { fetch: FetchFn; cal
       method: init?.method ?? 'GET',
       body: text === undefined ? undefined : JSON.parse(text),
     };
-    const accept = new Headers(init?.headers).get('accept');
+    const headers = new Headers(init?.headers);
+    const [accept, range] = [headers.get('accept'), headers.get('range')];
     if (accept !== null) call.accept = accept;
+    if (range !== null) call.range = range;
     calls.push(call);
     const reply = handler(call);
     if (reply instanceof Error) throw reply;

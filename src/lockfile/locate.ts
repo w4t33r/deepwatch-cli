@@ -1,3 +1,5 @@
+import { withoutCredentials } from '../text.ts';
+
 /**
  * Line numbers in a lockfile, best effort, for annotations on a pull request's diff.
  * Parsers read JSON and YAML without positions, so this searches the text instead.
@@ -8,7 +10,8 @@ export class LineFinder {
   readonly #packages: number;
 
   constructor(text: string) {
-    this.#lines = text.split(/\r?\n/);
+    // As the URLs of the findings are.
+    this.#lines = text.split(/\r?\n/).map(withoutCredentials);
     this.#packages = Math.max(0, this.#lines.findIndex((l) => /^\s*"?packages"?\s*:/.test(l)));
   }
 

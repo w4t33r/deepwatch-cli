@@ -25,6 +25,14 @@ const NAMES_SHOWN = 3;
  * No discount for dev dependencies: CI installs them and runs their scripts.
  */
 export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: number): Signal[] {
+  const [first, ...rest] = signalsOf(facts, now, cooldownHours);
+  if (first === undefined) return [];
+  if (facts.nameOnly === undefined) return [first, ...rest];
+  const why = `compared as a first release, ${clean(facts.nameOnly, 40)} only reserves the name`;
+  return [{ ...first, text: `${first.text} (${why})` }, ...rest];
+}
+
+function signalsOf(facts: RegistryFacts, now: Date, cooldownHours: number): Signal[] {
   const signals: Signal[] = [];
   if (facts.removed) {
     signals.push(signal('removed', 'version removed from the npm registry'));
@@ -50,13 +58,19 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   const { current, previous } = facts;
   if (!current) return [...signals, ...laterSignals(facts)];
 
-  if (current.hasInstallScript && !previous?.hasInstallScript) {
+  const added = !previous?.hasInstallScript;
+  if (current.hasInstallScript && (added || facts.unsettled)) {
     const hooks = Object.entries(facts.newScripts ?? {});
     const what =
       hooks.length === 0
         ? 'an implicit build step (binding.gyp)'
         : hooks.map(([hook, cmd]) => `${hook} "${preview(cmd)}"`).join(', ');
-    signals.push(signal('new-install-script', previous ? `new install script: ${what}` : `install script in a first release: ${what}`));
+    const text = !previous
+      ? 'install script in a first release'
+      : added
+        ? 'new install script'
+        : `install script, and only versions as recent as ${previous.version} to compare with`;
+    signals.push(signal('new-install-script', `${text}: ${what}`));
   }
 
   // An earlier release says what is usual, and so do the prereleases since then.
@@ -158,7 +172,7 @@ function laterSignals(facts: RegistryFacts): Signal[] {
   if (risky.length > 0) {
     const describe = (r: (typeof risky)[number]) =>
       `${clean(r.hook, 20)} "${preview(r.command)}" (${r.why}${r.unchanged ? `, unchanged since ${clean(r.unchanged, 40)}` : ''})`;
-    const known = risky.every((r) => r.unchanged !== undefined);
+    const known = !facts.unsettled && risky.every((r) => r.unchanged !== undefined);
     signals.push(
       signal('risky-install-script', `install script ${risky.map(describe).join(', ')}`, known ? { strength: 'info', points: 0 } : {}),
     );

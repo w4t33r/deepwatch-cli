@@ -27,12 +27,14 @@ export type SignalCode =
   | 'disguised-file'
   | 'new-binary'
   | 'content-integrity-mismatch'
+  | 'ambiguous-archive'
   | 'public-name-clash'
   | 'typosquat'
   | 'lockfile-url-mismatch'
   | 'lockfile-foreign-host'
   | 'lockfile-undeclared-url'
   | 'lockfile-name-mismatch'
+  | 'lockfile-hash-conflict'
   | 'lockfile-http'
   | 'lockfile-no-integrity';
 

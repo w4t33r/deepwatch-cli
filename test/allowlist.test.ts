@@ -189,6 +189,18 @@ describe('applyAllowlist', () => {
     assert.equal(failing(finding([], [sig('fresh'), sig('provenance-dropped'), sig('new-install-script')]), [entryFor()]), true, 'a second strong signal');
   });
 
+  it('accepts an ambiguous archive for one exact version, and nothing else about it', () => {
+    const only = finding([], [sig('ambiguous-archive')]);
+    assert.deepEqual(applyAllowlist([only], [entry(['ambiguous-archive'])], 'suspect', NOW), []);
+    assert.equal(only.failing, false);
+    const more = finding([], [sig('ambiguous-archive'), sig('install-capability-added')]);
+    applyAllowlist([more], [entry(['ambiguous-archive'])], 'suspect', NOW);
+    assert.equal(more.failing, true);
+    const other = finding([], [sig('ambiguous-archive')]);
+    assert.equal(applyAllowlist([other], [entry(['ambiguous-archive'], { package: 'lib@1.0.1' })], 'suspect', NOW).length, 1);
+    assert.equal(other.failing, true);
+  });
+
   it('accepts a content signal, and only that one', () => {
     const f = finding([], [sig('risky-build-file')]);
     applyAllowlist([f], [entry(['risky-build-file'])], 'suspect', NOW);

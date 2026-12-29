@@ -1,0 +1,117 @@
+import { folderOf, isProgram, MAX_PATTERNS, packageTargets, readText, Resolver, TOO_MANY_NAMES, type Contents } from './modules.ts';
+
+/**
+ * Which files of a package run when it is loaded. Every `.js`, `.cjs` and `.mjs` file is
+ * taken for code, whoever loads it. Node runs a file under any other name as well, once an
+ * entry point or a `require` names it: those are followed here.
+ */
+export interface LoadedCode {
+  /** Files that Node runs though their name does not say so. */
+  files: ReadonlySet<string>;
+  /** Files in a folder of tests or examples that other code of the package, or its package.json, loads. */
+  usedTests: ReadonlySet<string>;
+  /** What could not be followed, safe to print. */
+  unread: string[];
+  /** A limit was hit, so more files than these may run. */
+  isCutShort: boolean;
+}
+
+export const CODE = /\.(?:c|m)?js$/;
+/**
+ * Parsed or linked, never run as JavaScript; and types, which nothing loads. For Node, a file
+ * that is only called `.json` has no extension, and it runs it.
+ */
+const NOT_RUN = /[^/]\.(?:json|node|d\.[cm]?ts)$/;
+/** Tests and examples: hidden and new addresses are ordinary there, as long as nothing loads them. */
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures|examples?)\/|\.(?:test|spec)\.\w+$/;
+/** Files of other names followed per version. */
+const MAX_FILES = 2000;
+
+const known = new WeakMap<Contents, LoadedCode>();
+
+export function loadedCode(contents: Contents): LoadedCode {
+  let code = known.get(contents);
+  if (!code) known.set(contents, (code = contents.all?.loaded ? everyFile(contents.files) : follow(contents.files)));
+  return code;
+}
+
+/** Whether `path` is a file of `contents` that runs as JavaScript. */
+export function isCode(contents: Contents, path: string): boolean {
+  return CODE.test(path) || loadedCode(contents).files.has(path);
+}
+
+/** Whether `path` is a test or an example that nothing else in the package loads. */
+export function isOnlyTest(contents: Contents, path: string): boolean {
+  return TEST_FILE.test(path) && !loadedCode(contents).usedTests.has(path);
+}
+
+function everyFile(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
+  const found = [...files].filter(([path, data]) => !CODE.test(path) && !NOT_RUN.test(path) && !isProgram(data));
+  return { files: new Set(found.map(([path]) => path)), usedTests: new Set(files.keys()), unread: [], isCutShort: false };
+}
+
+function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
+  const names = new Resolver(files);
+  const found = new Set<string>();
+  const unread = new Set<string>();
+  const patterns = new Set<string>();
+  const usedTests = new Set<string>();
+  const testLoads = new Map<string, ReadonlySet<string>>();
+  const add = (path: string | undefined) => {
+    if (path === undefined || CODE.test(path) || NOT_RUN.test(path) || !files.has(path)) return;
+    // A program that `bin` names: `new-binary` is about those.
+    if (isProgram(files.get(path))) return;
+    if (found.size < MAX_FILES) found.add(path);
+    else if (!found.has(path)) unread.add(`it loads more than ${MAX_FILES} files that are not named .js`);
+  };
+
+  const read = (path: string, data: Uint8Array) => {
+    const loads = names.loadedBy(readText(data), folderOf(path));
+    if (TEST_FILE.test(path)) testLoads.set(path, loads);
+    for (const f of loads) {
+      add(f);
+      if (!TEST_FILE.test(path) && TEST_FILE.test(f)) usedTests.add(f);
+    }
+  };
+  const entry = (path: string | undefined) => {
+    add(path);
+    if (path !== undefined && TEST_FILE.test(path)) usedTests.add(path);
+  };
+
+  for (const [path, data] of files) {
+    if (CODE.test(path)) {
+      read(path, data);
+    } else if (path === 'package.json' || path.endsWith('/package.json')) {
+      const doc = names.manifest(path);
+      if (!doc) continue;
+      // Below the root: a folder that is loaded by its name, or a bundled dependency.
+      const dir = folderOf(path);
+      const bins = typeof doc['bin'] === 'string' ? [doc['bin']] : Object.values(doc['bin'] ?? {});
+      // One that is not in the package cannot run: Node takes index.js then, which is read anyway.
+      for (const name of [doc['main'], ...bins]) if (typeof name === 'string') entry(names.resolve(dir, name));
+      for (const target of [...packageTargets(doc['exports']), ...packageTargets(doc['imports'])]) {
+        const full = names.join(dir, target);
+        if (full === undefined) break;
+        if (!full.includes('*')) entry(full);
+        else if (patterns.size < MAX_PATTERNS) patterns.add(full);
+        else unread.add(`its package.json has more than ${MAX_PATTERNS} targets with *`);
+      }
+    }
+  }
+  if (patterns.size > 0) for (const path of matching(names, patterns)) add(path);
+  // A set also visits what is added while it is walked.
+  for (const path of found) read(path, files.get(path) as Uint8Array);
+  for (const path of usedTests) for (const f of testLoads.get(path) ?? []) if (TEST_FILE.test(f)) usedTests.add(f);
+  if (names.spent) unread.add(TOO_MANY_NAMES);
+  return { files: found, usedTests, unread: [...unread], isCutShort: unread.size > 0 };
+}
+
+/** Files that a `*` target of `exports` can lead to: with the extension it has, or with none. */
+function* matching(names: Resolver, patterns: ReadonlySet<string>): Generator<string> {
+  const parts = [...patterns].map((p) => [p.slice(0, p.indexOf('*')), p.slice(p.lastIndexOf('*') + 1)] as [string, string]);
+  for (const path of names.files.keys()) {
+    if (CODE.test(path) || NOT_RUN.test(path)) continue;
+    const bare = !/[^/]\.[^/]*$/.test(path);
+    if (parts.some(([start, end]) => names.step(Math.min(start.length, path.length)) && (end === '' ? bare : path.endsWith(end)) && path.startsWith(start))) yield path;
+  }
+}

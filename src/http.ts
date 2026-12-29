@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { NotJsonError, ServiceError } from './errors.ts';
+import { LongAnswerError, NotJsonError, ServiceError } from './errors.ts';
+import { withoutCredentials } from './text.ts';
 
 export type FetchFn = typeof fetch;
 
@@ -13,6 +14,11 @@ export interface HttpOptions {
   attempts?: number;
   /** Delay before the second attempt; doubles each time. */
   backoffMs?: number;
+}
+
+/** A URL for a message: its query may hold a token. */
+export function shown(url: string): string {
+  return withoutCredentials(url).replace(/\?.*$/s, '');
 }
 
 /** The longest wait a server can ask for with Retry-After. */
@@ -59,7 +65,7 @@ async function fetchBody<T>(
       lastStatus = undefined;
     }
   }
-  throw new ServiceError(`${url}: ${lastError}`, lastStatus);
+  throw new ServiceError(`${shown(url)}: ${lastError.replaceAll(url, shown(url))}`, lastStatus);
 }
 
 /** `Retry-After` in seconds or as a date, in milliseconds from now; 0 without a usable one. */
@@ -82,12 +88,12 @@ export function fetchJson(
   if (!headers.has('accept')) headers.set('accept', 'application/json');
   return fetchBody(url, { ...init, headers }, opts, async (res) => {
     const body = await readUpTo(res, MAX_JSON_BYTES);
-    if (body === undefined) throw new ServiceError(`${url}: the response is larger than ${MAX_JSON_BYTES} bytes`);
+    if (body === undefined) throw new LongAnswerError(`${shown(url)}: the response is larger than ${MAX_JSON_BYTES} bytes`);
     const text = new TextDecoder().decode(body);
     try {
       return JSON.parse(text) as unknown;
     } catch (err) {
-      throw new NotJsonError(`${url}: response is not valid JSON: ${(err as Error).message}`);
+      throw new NotJsonError(`${shown(url)}: response is not valid JSON: ${(err as Error).message}`);
     }
   });
 }
@@ -107,12 +113,28 @@ export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: numbe
       const announced = Number(res.headers.get('content-length'));
       if (announced > maxBytes) {
         await res.body?.cancel();
-        throw new TooLargeError(`${url}: ${announced} bytes, more than ${maxBytes}`);
+        throw new TooLargeError(`${shown(url)}: ${announced} bytes, more than ${maxBytes}`);
       }
     }
     const body = await readUpTo(res, maxBytes);
-    if (body === undefined) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
+    if (body === undefined) throw new TooLargeError(`${shown(url)}: more than ${maxBytes} bytes`);
     return body;
+  });
+}
+
+/**
+ * The size of a file in bytes, from a request for its first byte (npm's `HEAD` gives no
+ * length). Undefined when the server does not tell.
+ */
+export function fetchSize(url: string, opts: HttpOptions = {}): Promise<number | undefined> {
+  return fetchBody(url, { headers: { range: 'bytes=0-0' } }, opts, async (res) => {
+    const total =
+      res.status === 206
+        ? /^bytes \d+-\d+\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1]
+        : res.headers.get('content-length');
+    // A server that ignores the range sends the whole file: not read.
+    await res.body?.cancel().catch(() => {});
+    return total == null || !/^\d+$/.test(total) ? undefined : Number(total);
   });
 }
 

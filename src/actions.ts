@@ -2,7 +2,7 @@ import { isUrlSignal } from './lockfile/tamper.ts';
 import { advisoryUrl, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
 import { meetsLimit, remaining, type Finding, type RatedAdvisory } from './score.ts';
-import { clean } from './text.ts';
+import { clean, shellQuote } from './text.ts';
 import { hijackOf, isSuspect } from './tiers.ts';
 import type { Signal } from './types.ts';
 
@@ -73,7 +73,7 @@ export function planActions(report: Report): Action[] {
 export function actionKind(finding: Finding): ActionKind {
   const f = remaining(finding);
   if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
-  if (f.signals.some(isUrlSignal)) return 'tampered';
+  if (f.signals.some((s) => isUrlSignal(s) || (isLockfileSignal(s) && s.strength === 'conclusive'))) return 'tampered';
   if (f.signals.some((s) => s.code === 'never-published')) return 'missing';
   const registry = f.signals.filter((s) => !isLockfileSignal(s));
   if (isSuspect(hijackOf(registry))) return 'hijack';
@@ -307,9 +307,3 @@ function allowEntry(id: string, code: Signal['code'], from: string): string {
 
 /** A URL that can go into a suggested shell command as is: no quotes, spaces or `$`. */
 const SAFE_URL = /^[A-Za-z0-9._~:/@%+-]+$/;
-
-/** Quote one argument for a POSIX shell; names and paths come from outside. */
-export function shellQuote(arg: string): string {
-  const text = clean(arg);
-  return /^[A-Za-z0-9._~:/@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
-}

@@ -1,17 +1,15 @@
 import { clean } from '../text.ts';
+import { withoutComments } from './comments.ts';
 import { MAX_GYP, readGyp } from './gyp.ts';
+import { folderOf, isObject, isProgram, joinPath, MAX_TEXT, readJson, readText, Resolver, STARTS_PROCESSES, TOO_MANY_NAMES, type Contents } from './modules.ts';
+
+export type { Contents };
 
 /**
  * The code a package runs when it is installed: what its install hooks name, and the
  * package's own files that code loads or starts, all the way down. Read as text, never
  * run. What cannot be followed is reported, so an unread hook never looks like a clean one.
  */
-
-/** One version's files, from readTgz. */
-export interface Contents {
-  version: string;
-  files: ReadonlyMap<string, Uint8Array>;
-}
 
 export interface Manifest {
   /** `preinstall`, `install` and `postinstall`. */
@@ -29,6 +27,8 @@ export interface Source {
   name: string;
   text: string;
   shell: boolean;
+  /** Only Node runs it, and nothing at install starts other programs, so it is surely JavaScript. */
+  node: boolean;
 }
 
 export interface InstallCode {
@@ -37,13 +37,15 @@ export interface InstallCode {
   unread: string[];
   /** Build files that look like a payload, with the reason (see gyp.ts). */
   riskyBuild: Array<{ file: string; why: string }>;
+  /** A limit was hit, so more files than these may run. */
+  isCutShort: boolean;
 }
 
 /** What one part of a command runs. `dir` is where a `cd` before it went, if anywhere. */
 export interface Target {
   file?: string;
   /** What runs the file; absent when it is started directly (`./setup`). */
-  runner?: 'node' | 'shell' | 'other';
+  runner?: 'node' | 'bun' | 'shell' | 'other';
   inline?: string;
   /** A script of the same package.json. */
   script?: string;
@@ -53,17 +55,22 @@ export interface Target {
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
 /** Files followed per version. */
 const MAX_FILES = 2000;
-/** How much of one file is read as text: bundled payloads run to megabytes. */
-const MAX_TEXT = 32 * 1024 * 1024;
 const JS = /\.(?:c|m)?js$/;
+/** Files that a program named next to them runs: `spawn('sh', ['./x.sh'])`, `execSync('python x.py')`. */
+const SCRIPT = /\.(?:(?:c|m)?js|(?:ba|z|da)?sh|py|pl|rb|php|ps1|bat|cmd|vbs)$/i;
+const SHELL_FILE = /\.(?:ba|z|da)?sh$/i;
 const SHELL = /^(?:ba|z|da)?sh$/;
 /** Words before the command itself: `cross-env A=1 node x.js`. */
 const WRAPPERS = new Set(['env', 'cross-env', 'cross-env-shell', 'exec', 'command', 'time', 'sudo', 'nohup']);
 /** Languages deepwatch has no rules for: their scripts are read as text, and named when that is not possible. */
 const OTHER_RUNNERS = /^(?:python[\d.]*|py|perl|ruby|php|deno|tsx|ts-node|osascript|cscript|wscript)$/;
-/** Code that starts other processes: strings naming the package's own scripts are followed too. */
-export const STARTS_PROCESSES = /\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(|\bworker_threads\b/;
-
+/**
+ * Code that can start another program, which may run a file of the package as something
+ * else than JavaScript. A word too many only means that comments are read as code.
+ */
+const STARTS_PROGRAMS = /child_process|spawn|\bexecSync\b|\bexeca\b|\bshelljs\b|\bzx\b|\bprocess\.binding\b/;
+/** Node's option for the conditions of `exports` and `imports`, on a command line or in NODE_OPTIONS. */
+const SETS_CONDITIONS = /(?:^|[\s'"`])-C|conditions/;
 const manifests = new WeakMap<Contents, { manifest: Manifest | undefined }>();
 const codes = new WeakMap<Contents, InstallCode>();
 
@@ -102,36 +109,61 @@ function parseManifest(files: ReadonlyMap<string, Uint8Array>): Manifest | undef
 export function installCode(contents: Contents): InstallCode {
   const known = codes.get(contents);
   if (known) return known;
-  const code = follow(contents.files, readManifest(contents));
+  const manifest = readManifest(contents);
+  const code = contents.all?.install ? everyFile(contents.files, manifest) : follow(contents.files, manifest);
   codes.set(contents, code);
   return code;
 }
 
+/** For a package that installs something: all of it, by what the names say. */
+function everyFile(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | undefined): InstallCode {
+  const installs = manifest !== undefined && (manifest.implicitBuild || Object.keys(manifest.hooks).length > 0);
+  const sources = [...(installs ? files : [])]
+    .filter(([, data]) => !isProgram(data))
+    .map(([path, data]) => ({ name: path, text: readText(data), shell: isShell(path, data), node: false }));
+  return { sources, unread: [], riskyBuild: [], isCutShort: false };
+}
+
 function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | undefined): InstallCode {
+  const names = new Resolver(files);
   const sources: Source[] = [];
   const unread = new Set<string>();
   const riskyBuild: InstallCode['riskyBuild'] = [];
   const seenFiles = new Set<string>();
   const seenScripts = new Set<string>();
   const queue: Array<{ path: string; shell: boolean }> = [];
+  /** Files that something else than Node runs as well: the same text can mean another thing there. */
+  const notNode = new Set<string>();
+  /** What each file loads, which is run by whatever runs the file. */
+  const loadedFrom = new Map<string, Set<string>>();
+  /** Files whose comments were left out: Node alone runs them, as far as is known yet. */
+  let commented: Array<{ path: string; text: string }> = [];
+  /** Something at install can hand any file of the package to another program. */
+  let startsPrograms = false;
+  let isCutShort = false;
 
-  const enqueue = (path: string, shell = false) => {
+  const enqueue = (path: string, shell: boolean, node: boolean) => {
+    if (!node || !JS.test(path)) notNode.add(path);
     if (seenFiles.has(path)) return;
     if (seenFiles.size >= MAX_FILES) {
       unread.add(`its install code loads more than ${MAX_FILES} files`);
+      isCutShort = true;
       return;
     }
     seenFiles.add(path);
     queue.push({ path, shell });
   };
   const loads = (text: string, dir: string) => {
-    for (const path of loadedFiles(files, text, dir)) enqueue(path);
+    const found = names.loadedBy(text, dir);
+    for (const path of found) enqueue(path, false, true);
+    if (STARTS_PROCESSES.test(text)) for (const path of started(names, text, dir)) enqueue(path, isShell(path, files.get(path)), false);
+    return found;
   };
   const runs = (hook: string, command: string) => {
     for (const target of commandTargets(command)) {
       const dir = target.dir ?? '';
       if (target.inline !== undefined) {
-        sources.push({ name: `${hook} (inline)`, text: target.inline, shell: false });
+        sources.push({ name: `${hook} (inline)`, text: target.inline, shell: false, node: false });
         loads(target.inline, dir);
       } else if (target.script !== undefined) {
         // npm runs `pre<name>` and `post<name>` around a script.
@@ -142,14 +174,17 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
           runs(hook, script);
         }
       } else if (target.file !== undefined) {
-        const path = resolveFile(files, dir, target.file);
+        if (target.runner === 'other') startsPrograms = true;
+        const path = names.resolve(dir, target.file);
         const shown = `${hook} runs ${clean(target.file, 80)}`;
         // A dependency's own files: that package is checked by itself.
         if (/(?:^|\/)node_modules\//.test(target.file)) continue;
         if (path === undefined) unread.add(`${shown}, which is not in the package`);
-        else if (executableKind(files.get(path))) unread.add(`${shown}, a compiled program`);
-        else if (target.runner === 'other') enqueue(path);
-        else enqueue(path, target.runner ? target.runner === 'shell' : !JS.test(path) && isShellScript(files.get(path)));
+        else if (isProgram(files.get(path))) unread.add(`${shown}, a compiled program`);
+        if (path === undefined) continue;
+        // What an interpreter is told to run, it runs: a shell goes on after a first line it cannot read.
+        if (target.runner) enqueue(path, target.runner === 'shell', target.runner === 'node');
+        else if (!isProgram(files.get(path))) enqueue(path, !JS.test(path) && isShellScript(files.get(path)), false);
       }
     }
   };
@@ -159,9 +194,14 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       const data = files.get(next.path) as Uint8Array;
       const text = readText(data);
       if (data.length > MAX_TEXT) unread.add(`only the first ${MAX_TEXT / 1024 / 1024} MB of ${clean(next.path, 80)} were read`);
-      sources.push({ name: next.path, text, shell: next.shell });
+      sources.push({ name: next.path, text, shell: next.shell, node: true });
       if (next.shell) for (const line of text.split('\n')) runs(hook, line);
-      else loads(text, folderOf(next.path));
+      else {
+        // A comment that mentions `require('x')` loads nothing.
+        const code = startsPrograms || notNode.has(next.path) ? text : withoutComments(text);
+        if (code !== text) commented.push({ path: next.path, text });
+        loadedFrom.set(next.path, loads(code, folderOf(next.path)));
+      }
     }
   };
 
@@ -190,7 +230,30 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       }
     }
   }
-  return { sources, unread: [...unread], riskyBuild };
+  let setsConditions = Object.values(manifest?.hooks ?? {}).some((command) => SETS_CONDITIONS.test(command));
+  // What is found last can change how the files before it are read, until nothing new is found.
+  for (let again = true, tested = 0; again; ) {
+    const known = [sources.length, notNode.size, commented.length];
+    for (; tested < sources.length; tested++) {
+      const { text } = sources[tested] as Source;
+      startsPrograms ||= STARTS_PROGRAMS.test(text);
+      setsConditions ||= SETS_CONDITIONS.test(text);
+    }
+    // A set also visits what is added while it is walked.
+    for (const path of notNode) for (const f of loadedFrom.get(path) ?? []) notNode.add(f);
+    const isCode = ({ path }: { path: string }) => startsPrograms || notNode.has(path);
+    for (const { path, text } of commented.filter(isCode)) {
+      loadedFrom.set(path, new Set([...(loadedFrom.get(path) ?? []), ...loads(text, folderOf(path))]));
+    }
+    commented = commented.filter((file) => !isCode(file));
+    // Code can tell Node to take the declarations, for itself or for a process it starts.
+    if (setsConditions) for (const path of names.declarations) enqueue(path, false, true);
+    drain('install');
+    again = [sources.length, notNode.size, commented.length].some((n, i) => n !== known[i]);
+  }
+  if (names.spent) unread.add(TOO_MANY_NAMES);
+  for (const source of sources) if (startsPrograms || notNode.has(source.name)) source.node = false;
+  return { sources, unread: [...unread], riskyBuild, isCutShort: isCutShort || names.spent };
 }
 
 /**
@@ -227,7 +290,7 @@ export function commandTargets(command: string, from = ''): Target[] {
       const run = args[0] === 'run' || args[0] === 'run-script';
       const what = run ? args[1] : args[0];
       if (what === undefined) continue;
-      if (name === 'bun' && /\.(?:[cm]?[jt]s)$/.test(what)) add({ file: what, runner: 'node' });
+      if (name === 'bun' && /\.(?:[cm]?[jt]s)$/.test(what)) add({ file: what, runner: 'bun' });
       else if (run || name !== 'npm' || /^(?:test|start|stop|restart)$/.test(what)) add({ script: what });
     } else if (OTHER_RUNNERS.test(name)) {
       const file = words.slice(1).find((w) => /\.\w+$/.test(w) && !w.startsWith('-') && !w.includes('://'));
@@ -260,56 +323,6 @@ function nodeTargets(words: readonly string[]): Target[] {
   return out;
 }
 
-/** The package's own files that `text`, running in or loaded from `dir`, loads or starts. */
-function loadedFiles(files: ReadonlyMap<string, Uint8Array>, text: string, dir: string): Set<string> {
-  const found = new Set<string>();
-  const add = (path: string | undefined) => {
-    if (path !== undefined && !executableKind(files.get(path))) found.add(path);
-  };
-  // No two `\s*` in a row: a file of spaces would take quadratic time.
-  for (const m of text.matchAll(/(?:\brequire\s*\(\s*|\bfrom\s*|\bimport(?:\s*\(\s*|\s*))['"`](\.{1,2}(?:\/[^'"`]*)?)['"`]/g)) {
-    add(resolveFile(files, dir, m[1] as string));
-  }
-  // `spawn('node', [path.join(__dirname, 'worker.js')])`: a script named in a string.
-  if (STARTS_PROCESSES.test(text)) {
-    for (const m of text.matchAll(/['"`]([\w@.][\w@./-]*\.(?:c|m)?js)['"`]/g)) {
-      add(resolveFile(files, dir, m[1] as string) ?? resolveFile(files, '', m[1] as string));
-    }
-  }
-  return found;
-}
-
-/** The file Node would load for `path` from `dir`: as is, with an extension, or a folder's main. */
-function resolveFile(files: ReadonlyMap<string, Uint8Array>, dir: string, path: string): string | undefined {
-  const base = joinPath(dir, path);
-  if (base !== '') {
-    for (const candidate of [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`]) if (files.has(candidate)) return candidate;
-  }
-  const within = base === '' ? '' : `${base}/`;
-  const main = readJson(files.get(`${within}package.json`))?.['main'];
-  const mains = typeof main === 'string' ? [main, `${main}.js`, `${main}/index.js`] : [];
-  for (const candidate of [...mains, 'index.js', 'index.cjs', 'index.mjs']) {
-    const full = joinPath(base, candidate);
-    if (files.has(full)) return full;
-  }
-  return undefined;
-}
-
-/** `dir` + `path` inside the package; `..` never leaves it. */
-function joinPath(dir: string, path: string): string {
-  const out: string[] = [];
-  for (const p of `${dir}/${path}`.split('/')) {
-    if (p === '' || p === '.') continue;
-    if (p === '..') out.pop();
-    else out.push(p);
-  }
-  return out.join('/');
-}
-
-function folderOf(path: string): string {
-  return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-}
-
 function baseName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
 }
@@ -319,37 +332,38 @@ function unquote(word: string): string {
   return word.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, a: string | undefined, b: string | undefined) => a ?? b ?? '');
 }
 
-/** A file as UTF-8 text, whatever it holds: a NUL byte in a comment must not hide a script. */
-export function readText(data: Uint8Array): string {
-  return Buffer.from(data.buffer, data.byteOffset, Math.min(data.length, MAX_TEXT)).toString('utf8');
+function isShell(path: string, data: Uint8Array | undefined): boolean {
+  return SHELL_FILE.test(path) || (!SCRIPT.test(path) && isShellScript(data));
+}
+
+/**
+ * The package's scripts that a string of `text` names, alone or in a command. The name is
+ * taken from the file's folder and from the package's: the code can start it from either.
+ */
+function started(names: Resolver, text: string, dir: string): Set<string> {
+  const words = new Set<string>();
+  for (const m of text.matchAll(/['"`]([^'"`\r\n]{1,300})(?=['"`])/g)) {
+    // `${__dirname}/x.sh`, and `/x.sh` after `__dirname +`.
+    for (const word of (m[1] as string).split(/\$\{[^{}]*\}|[\s;|&()<>=]+/)) {
+      const name = word.replace(/^\/+/, '');
+      if (SCRIPT.test(name) || (name.startsWith('./') && name.length > 2)) words.add(name);
+    }
+  }
+  const found = new Set<string>();
+  for (const word of words) {
+    for (const from of new Set([dir, ''])) {
+      const path = names.join(from, word);
+      const data = path === undefined ? undefined : names.files.get(path);
+      if (!data) continue;
+      // Whatever a script begins with; without the extension of one, only a file that says what runs it.
+      if (SCRIPT.test(word) || readText(data.subarray(0, 2)) === '#!') found.add(path as string);
+    }
+  }
+  return found;
 }
 
 function isShellScript(data: Uint8Array | undefined): boolean {
   if (!data) return false;
   const first = readText(data.subarray(0, 200)).split('\n')[0] as string;
   return !first.startsWith('#!') || !/\bnode\b/.test(first);
-}
-
-export function executableKind(data: Uint8Array | undefined): string | undefined {
-  if (!data || data.length < 4) return undefined;
-  const [a, b, c, d] = data as unknown as [number, number, number, number];
-  if (a === 0x7f && b === 0x45 && c === 0x4c && d === 0x46) return 'ELF';
-  if (a === 0x4d && b === 0x5a) return 'Windows PE';
-  const magic = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
-  if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe].includes(magic)) return 'Mach-O';
-  return undefined;
-}
-
-function readJson(data: Uint8Array | undefined): Record<string, unknown> | undefined {
-  if (!data) return undefined;
-  try {
-    const doc: unknown = JSON.parse(readText(data).replace(/^\uFEFF/, ''));
-    return isObject(doc) ? doc : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

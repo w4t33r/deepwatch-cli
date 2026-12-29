@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
-import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
+import { checkContents, isPlain, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -12,15 +12,18 @@ import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
+import { allowedRegistries } from './lockfile/registries.ts';
 import {
-  allowedRegistries, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
+  calledWarning, copiesWarning, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, onRegistries, projectDeps,
 } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
-import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
+import { checkScopeOwners } from './registry/owner.ts';
+import { checkRegistry, isNamedByNpmjs, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { buildFindings, bySeriousness, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
 import { hijackRank } from './tiers.ts';
+import { withoutCredentials } from './text.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -37,7 +40,7 @@ export interface ScanOptions {
   registries?: string[];
   /** Accepted risk (`--allowlist`): left out of the verdict, kept in the report. */
   allowlist?: readonly AllowEntry[];
-  /** Read the tarballs of suspicious versions (`--no-content` turns it off). Default true. */
+  /** Read the tarballs of recent versions (`--no-content` turns it off). Default true. */
   content?: boolean;
   /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
   env?: Env;
@@ -70,7 +73,7 @@ export interface Report {
     flagged: number;
     /** Packages with a lockfile problem: a URL that is not what it should be, no integrity, ... */
     lockfileIssues: number;
-    /** Packages whose tarball contents were read (suspicious versions only). */
+    /** Packages whose tarball contents were read (recent versions only). */
     contentChecked: number;
     failing: number;
     /** Findings that would fail without the allowlist. */
@@ -89,19 +92,22 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const now = opts.now ?? (() => new Date());
   rejectUnreadable(opts.lockfile);
   const text = await readLockfile(opts.lockfile);
-  const parsed = parseLockfile(opts.lockfile, text);
-  const pkgs = parsed.packages;
-  const warnings: string[] = [...parsed.warnings];
+  const read = parseLockfile(opts.lockfile, text);
+  const warnings: string[] = [...read.warnings];
 
-  const config = await allowedRegistries(opts.lockfile, opts.registries ?? [], opts.env ?? process.env);
+  const config = await allowedRegistries(opts.lockfile, read, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(opts.lockfile, warnings, parsed.folders);
-  const { specs, direct } = projectDeps(parsed, manifest);
-  const signals = lockfileSignals(parsed.entries, specs, config.registries, direct);
+  const manifest = await manifestDeps(opts.lockfile, warnings, read.folders);
+  const { specs, direct, own } = projectDeps(read, manifest);
+  const parsed = onRegistries(read, specs, config.registries);
+  const pkgs = parsed.packages;
+  const signals = lockfileSignals(parsed.entries, specs, config.registries, direct, config.rules, own);
+  const owners = await checkScopeOwners(parsed.entries, config.rules, { ...(opts.http && { http: opts.http }) });
+  for (const [id, found] of owners) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
-      'some lockfile URLs point to registries deepwatch was not told about; if you use one, ' +
-        'pass --registry <url> or set registry in the .npmrc next to the lockfile (Yarn 2+: npmRegistryServer in .yarnrc.yml)',
+      'some packages come from registries deepwatch was not told about; if you use one, pass --registry <url> ' +
+        'or name it in your own npm settings: a file of the project is not enough',
     );
   }
   // Offline, and for versions of any age. pnpm and Yarn 1 do not record the commands:
@@ -124,14 +130,20 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     byId.set(id, p);
     idsByName.set(p.name, [...(idsByName.get(p.name) ?? []), id]);
   }
+  // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
+  const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
   const other = pkgs.filter((p) => p.source !== 'registry');
   if (other.length > 0) {
-    const list = other.map((p) => `${p.name}@${p.version} (${p.source})`).join(', ');
+    const list = other.map((p) => `${withoutCredentials(`${p.name}@${p.version}`)} (${p.source})`).join(', ');
     warnings.push(`${other.length} package(s) not from the registry were not checked: ${list}`);
   }
 
   const folders = folderWarning(parsed, manifest);
   if (folders !== undefined) warnings.push(folders);
+  const copies = copiesWarning(parsed.entries);
+  if (copies !== undefined) warnings.push(copies);
+  const called = calledWarning(parsed.entries);
+  if (called !== undefined) warnings.push(called);
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
@@ -145,6 +157,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       cooldownHours,
       onChecked: (done, total) =>
         step(done < total ? `Checking releases on the registry: ${done} of ${total}` : 'Waiting for advisories (OSV)'),
+      ...(opts.content === false && { content: false }),
       ...(opts.http && { http: opts.http }),
     }),
     checkConfusion(registry.filter(trusted), {
@@ -155,7 +168,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   ]);
   // After the registry check, which tells whether npmjs has a package the lockfile gives no URL for.
   const known = (id: string) => facts.facts.has(id);
-  const npmjs = askableAtNpmjs(registry.filter(trusted), { ...config, known });
+  const npmjs = askableAtNpmjs(registry.filter((p) => trusted(p) || isNamedByNpmjs(p)), { ...config, known });
   const npm = await queryNpmMalware(npmjs.ask, opts.http);
   const listed = addNpmMalware(fromOsv, npm);
   // After both malware sources: either may list a placeholder.
@@ -174,8 +187,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));
     if (fresh.length > 0) signals.set(id, [...known, ...fresh]);
     const pkg = byId.get(id);
-    if (pkg && wantsContentCheck(f, found)) {
-      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, rank: hijackRank(found) });
+    if (pkg && wantsContentCheck(f)) {
+      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, plain: isPlain(f, found), rank: hijackRank(found) });
     }
   }
 
@@ -193,10 +206,22 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   let contentChecked = 0;
   if (opts.content !== false && targets.length > 0) {
-    step(`Reading ${targets.length} suspicious tarball(s)`);
-    // The most suspicious first, so a limit leaves out the least.
+    step(`Reading ${targets.length} recent tarball(s)`);
+    // The most suspicious first, among those as near to the project (takeTurns in check.ts).
     targets.sort((a, b) => bySeriousness(a.rank, b.rank) || (a.pkg.name < b.pkg.name ? -1 : 1));
-    const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
+    const chains = shortestPaths(parsed, targets.map((t) => `${t.pkg.name}@${t.pkg.version}`), extraRoots);
+    for (const t of targets) {
+      const chain = chains.get(`${t.pkg.name}@${t.pkg.version}`);
+      if (!chain) continue;
+      t.distance = chain.length;
+      t.via = chain[0] as string;
+    }
+    const contents = await checkContents(targets, {
+      cacheDir: opts.cacheDir,
+      cooldownHours,
+      onRead: (done, total) => step(`Reading recent tarballs: ${done} of ${total}`),
+      ...(opts.http && { http: opts.http }),
+    });
     warnings.push(...contents.warnings);
     contentChecked = contents.checked.length;
     for (const [id, found] of contents.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
@@ -223,8 +248,6 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
   warnings.push(...unjudged(findings, opts.failOn), ...noLongerFailing(findings, opts.failOn));
   const lines = new LineFinder(text);
-  // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
-  const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
   const via = introducedBy(parsed, extraRoots);
   const paths = shortestPaths(parsed, findings.filter((f) => f.failing).map((f) => `${f.name}@${f.version}`), extraRoots);
   for (const f of findings) {

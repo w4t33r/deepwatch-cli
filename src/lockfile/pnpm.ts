@@ -2,13 +2,15 @@ import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
-import { isExactVersion, splitNameSpec } from './spec.ts';
-import { parseYamlDocuments, type YamlValue } from './yaml.ts';
+import { parseJson } from './json.ts';
+import { fromNextFormat } from './pnpm-next.ts';
+import { isExactVersion, nodeId, splitNameSpec, stripPeers, tarballPath, withoutUserInfo } from './spec.ts';
+import { DOCUMENT_MARKER, parseYamlDocuments, type YamlValue } from './yaml.ts';
 
 type Obj = { [key: string]: YamlValue };
 
 /**
- * Parse `pnpm-lock.yaml`: lockfileVersion 9 (pnpm 9 and later) and 6 (pnpm 8).
+ * Parse `pnpm-lock.yaml`: lockfileVersion 13 (pnpm 12), 9 (pnpm 9 to 11) and 6 (pnpm 8).
  *
  * v9 does not mark dev or optional per package, so both are derived by walking the
  * graph from the importers through `snapshots`. v6 records `dev` and `optional` on each
@@ -19,6 +21,7 @@ type Obj = { [key: string]: YamlValue };
  * pnpm 11 and later may put two documents in the file: first the "env" lockfile with
  * pnpm itself (`packageManagerDependencies`) and `configDependencies`, then the
  * project's. Both are scanned: CI downloads and runs the env packages first of all.
+ * pnpm 12 writes the second one as JSON, in another shape (`pnpm-next.ts`).
  */
 export function parsePnpmLockfile(text: string): LockedPackage[] {
   return readPnpmLockfile(text).packages;
@@ -26,23 +29,46 @@ export function parsePnpmLockfile(text: string): LockedPackage[] {
 
 /** The packages, every copy of each, and the project's dependency specs, from a pnpm lockfile. */
 export function readPnpmLockfile(text: string): LockfileData {
-  const docs = parseYamlDocuments(text, 'pnpm-lock.yaml');
+  const docs = documents(text);
   if (docs.length === 0) throw new InputError('pnpm-lock.yaml is empty');
+  if (docs.length > 2) throw new InputError(`pnpm-lock.yaml: expected at most two documents, found ${docs.length}`);
   const out = new PackageCollector();
-  for (const doc of docs) {
-    if (!isObj(doc)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
-    const version = String(doc['lockfileVersion'] ?? '');
-    const major = Number.parseInt(version, 10);
-    if (major === 9) parseV9(doc, out);
+  for (const read of docs) {
+    if (!isObj(read)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
+    const version = String(read['lockfileVersion'] ?? '');
+    // As pnpm reads it: `13abc` is no version to it.
+    const major = /^\d+(?:\.\d+)?$/.test(version) ? Number.parseInt(version, 10) : undefined;
+    const doc = major === 13 ? fromNextFormat(read) : read;
+    // pnpm would read another section than this parser does.
+    if (major !== 13 && Object.hasOwn(read, 'projects')) {
+      throw new InputError(`pnpm-lock.yaml: unexpected "projects" in lockfileVersion ${version}`);
+    }
+    if (major === 9 || major === 13) parseV9(doc, out);
     else if (major === 6) parseV6(doc, out);
     else {
       throw new InputError(
-        `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x or 9.x; regenerate it with pnpm 8 or newer)`,
+        `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x, 9.x or 13.x; regenerate it with pnpm 8 or newer)`,
       );
     }
     collectSpecs(doc, out);
   }
   return out.data();
+}
+
+/** The documents of the file, each in YAML or JSON. Blank lines keep the line numbers of errors. */
+function documents(text: string): YamlValue[] {
+  const lines = text.split('\n');
+  const docs: YamlValue[] = [];
+  let start = 0;
+  for (let i = 0; i <= lines.length; i++) {
+    if (i < lines.length && !DOCUMENT_MARKER.test(lines[i] as string)) continue;
+    const body = lines.slice(start, i).join('\n');
+    const padded = '\n'.repeat(start) + body;
+    if (body.trimStart().startsWith('{')) docs.push(parseJson(padded, 'pnpm-lock.yaml'));
+    else docs.push(...parseYamlDocuments(padded, 'pnpm-lock.yaml'));
+    start = i + 1;
+  }
+  return docs;
 }
 
 const IMPORTER_FIELDS = [
@@ -189,16 +215,23 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
   const name = typeof info['name'] === 'string' ? info['name'] : fromKey?.name;
   const version = typeof info['version'] === 'string' ? info['version'] : fromKey?.spec;
   if (!name || !version) throw new InputError(`pnpm-lock.yaml: cannot tell name and version of "${key}"`);
+  // `is-odd@work:3.0.1`: from the registry that pnpm-workspace.yaml calls `work`.
+  const prefix = /^(?!(?:runtime|tool|crate):)([^:/]+):\d+\.\d+\.\d+/.exec(fromKey?.spec ?? '')?.[1];
+  if (prefix !== undefined) {
+    throw new InputError(`pnpm-lock.yaml: "${key}" comes from the registry with the prefix "${prefix}" in pnpm-workspace.yaml, which is not supported`);
+  }
   const integrity = readIntegrity(resolution['integrity'], `pnpm-lock.yaml: package "${key}"`);
-  const tarball = typeof resolution['tarball'] === 'string' ? resolution['tarball'] : undefined;
+  // pnpm takes an empty one for none.
+  const tarball = typeof resolution['tarball'] === 'string' && resolution['tarball'] !== '' ? resolution['tarball'] : undefined;
   const type = resolution['type'];
-  if (type !== undefined && (tarball !== undefined || !TYPES.has(String(type)))) {
+  const crate = type === 'crate' && fromKey?.spec.startsWith('crate:') === true;
+  if (type !== undefined && !crate && (tarball !== undefined || !TYPES.has(String(type)))) {
     throw new InputError(`pnpm-lock.yaml: cannot tell what the resolution of "${key}" fetches`);
   }
   const binary = type === 'binary' || type === 'variations';
   // pnpm writes `name` and `version` only where the key has no version (a URL, a folder, a
   // runtime) and the resolution says what to fetch. Otherwise it installs by the key.
-  const located = binary || tarball !== undefined || ['repo', 'directory'].some((f) => typeof resolution[f] === 'string');
+  const located = binary || crate || tarball !== undefined || ['repo', 'directory'].some((f) => typeof resolution[f] === 'string');
   if (!located || (fromKey && !/[:/]/.test(fromKey.spec))) {
     if (!fromKey || !isExactVersion(fromKey.spec)) throw new InputError(`pnpm-lock.yaml: package "${key}" has no exact version`);
     if (name !== fromKey.name || version !== fromKey.spec) {
@@ -206,10 +239,24 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     }
   }
   if (binary) {
-    const urls = binaryUrls(resolution);
-    if (urls.length === 0) throw new InputError(`pnpm-lock.yaml: package "${key}" has no URL to fetch`);
-    const other = urls.find((url) => !(RUNTIME_KEY.test(key) && RUNTIME_URL.test(url)));
-    out.add({ name, version, source: 'remote', path: key, dev, optional, ...(other !== undefined && { resolved: other }) });
+    const other = foreignDownload(resolution, key);
+    out.add({ name, version, source: 'remote', path: key, dev, optional, runtime: other === undefined, ...(other !== undefined && { resolved: other }) });
+    return;
+  }
+  if (crate) {
+    // Built from crates.io, which nothing here asks: fine only where the project wants a crate.
+    out.add({ name, version, source: 'remote', path: key, dev, optional, resolved: fromKey.spec, ...(integrity !== undefined && { integrity }) });
+    return;
+  }
+  // Without a tarball only the `type` makes it a folder or a repository, and an exact version
+  // in the key makes it neither: pnpm takes it from the registry, whatever else stands there.
+  const other = ['tarball', 'gitHosted', 'repo', 'directory', 'type'].filter((f) => resolution[f] !== undefined && resolution[f] !== false);
+  const isTyped = (type === 'git' && typeof resolution['repo'] === 'string') || (type === 'directory' && typeof resolution['directory'] === 'string');
+  const odd = tarball === undefined && other.length > 0 && (!isTyped || (fromKey !== undefined && isExactVersion(fromKey.spec)));
+  if (odd) {
+    const shown = (value: YamlValue | undefined) => JSON.stringify(value, (_, v: unknown) => (typeof v === 'string' ? withoutUserInfo(v) : v));
+    const oddSource = other.map((f) => `${f}: ${shown(resolution[f])}`).join(', ');
+    out.add({ name, version, source: 'registry', path: key, dev, optional, oddSource, ...(integrity !== undefined && { integrity }) });
     return;
   }
   const source = sourceOf(resolution, tarball, name, version);
@@ -229,45 +276,51 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
 /** The `type` of a resolution, where it has one. */
 const TYPES: ReadonlySet<string> = new Set(['git', 'directory', 'binary', 'variations']);
 
-/** `node@runtime:24.0.0`, for `devEngines.runtime`, and where pnpm downloads these from. */
-const RUNTIME_KEY = /^(?:node|deno|bun)@runtime:/;
-const RUNTIME_URL =
-  /^https:\/\/(?:(?:unofficial-builds\.)?nodejs\.org\/download\/|github\.com\/(?:denoland\/deno|oven-sh\/bun)\/releases\/download\/)(?!.*(?:\.\.|%2e|\\))/i;
-
-/** The URLs of a `binary` resolution, or of every platform's in `variations`. */
-function binaryUrls(resolution: Obj): string[] {
-  if (resolution['type'] !== 'variations') return typeof resolution['url'] === 'string' ? [resolution['url']] : [];
-  const variants = Array.isArray(resolution['variants']) ? resolution['variants'] : [];
-  return variants.flatMap((v) => (isObj(v) && isObj(v['resolution']) ? binaryUrls(v['resolution']) : []));
-}
-
 function sourceOf(resolution: Obj, tarball: string | undefined, name: string, version: string): PackageSource {
   if (resolution['gitHosted'] === true || resolution['type'] === 'git' || typeof resolution['repo'] === 'string') {
     return 'git';
   }
   // pnpm fetches the tarball when an entry has both.
   if (tarball === undefined) return typeof resolution['directory'] === 'string' ? 'file' : 'registry';
-  if (tarball.startsWith('file:')) return 'file';
+  // A file of any name is unpacked as a tarball: only one that looks like it is judged as such.
+  if (tarball.startsWith('file:')) return tarballPath(tarball) === undefined ? 'remote' : 'file';
   if (/^https:\/\/codeload\.github\.com\//.test(tarball)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);
   return tarball.endsWith(`/-/${base}-${version}.tgz`) ? 'registry' : 'remote';
 }
 
 /**
- * A dependency reference to a snapshot key: `4.3.4(peer@1.0.0)` -> `name@4.3.4(peer@1.0.0)`,
- * an alias `ms@2.0.0` as is, a URL -> `name@url`; `link:` (workspace) has no node.
+ * Where pnpm downloads the runtimes of `devEngines.runtime` from, by the name in their key
+ * (`node@runtime:24.0.0`, also written `node@tool:24.0.0`).
  */
-function nodeId(name: string, ref: string): string | undefined {
-  if (ref.startsWith('link:')) return undefined;
-  const base = stripPeers(ref);
-  if (/^[a-z][a-z0-9+.-]*:/i.test(base)) return `${name}@${ref}`;
-  return base.includes('@') ? ref : `${name}@${ref}`;
-}
+const RUNTIMES: Record<string, (version: string) => string[]> = {
+  // The channels of prereleases; Alpine's builds are on the second host.
+  node: (v) =>
+    (v.includes('-') ? ['rc', 'nightly', 'test', 'v8-canary'] : ['release']).flatMap((channel) =>
+      ['nodejs.org', 'unofficial-builds.nodejs.org'].map((host) => `https://${host}/download/${channel}/v${v}/`),
+    ),
+  bun: (v) => [`https://github.com/oven-sh/bun/releases/download/bun-v${v}/`],
+  deno: (v) => [`https://github.com/denoland/deno/releases/download/v${v}/`],
+};
+const RUNTIME_KEY = /^(node|deno|bun)@(?:runtime|tool):(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
-/** `debug@4.3.4(supports-color@7.2.0)` -> `debug@4.3.4`. */
-function stripPeers(key: string): string {
-  const at = key.indexOf('(');
-  return at === -1 ? key : key.slice(0, at);
+/**
+ * For a `binary` resolution, or the one of each platform in `variations`: the first URL that
+ * is not the official download of the runtime version in the key, so that the lockfile check
+ * reports it. The key says what pnpm installs; anything but a runtime has no official place.
+ */
+function foreignDownload(resolution: Obj, key: string): string | undefined {
+  const { type, variants } = resolution;
+  const parts = type === 'binary' ? [resolution] : Array.isArray(variants) ? variants.map((v) => isObj(v) && v['resolution']) : [];
+  const urls = parts.flatMap((part) => {
+    const found = isObj(part || null) ? [(part as Obj)['url'], (part as Obj)['tarball']].filter((u) => typeof u === 'string') : [];
+    if (found.length === 0) throw new InputError(`pnpm-lock.yaml: package "${key}" has a download without a URL`);
+    return found;
+  });
+  if (urls.length === 0) throw new InputError(`pnpm-lock.yaml: package "${key}" has no URL to fetch`);
+  const [, name, version] = RUNTIME_KEY.exec(key) ?? [];
+  const official = name && version ? (RUNTIMES[name] as (v: string) => string[])(version) : [];
+  return urls.find((url) => !official.some((base) => URL.canParse(url) && new URL(url).href.startsWith(base)));
 }
 
 function obj(value: YamlValue | undefined, field: string): Obj {

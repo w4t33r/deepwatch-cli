@@ -1,6 +1,22 @@
 import { InputError } from '../errors.ts';
+import { clean } from '../text.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { realName } from './spec.ts';
+import { isPackageName, realName, withoutUserInfo } from './spec.ts';
+
+/** What a file of the project says about where packages come from (`registries.ts` decides). */
+export interface RegistryRule {
+  /** Lower case, e.g. `@corp`; without it, every package that no other rule names. */
+  scope?: string;
+  /** Base URL; undefined for one that cannot be told, such as a variable that is not set. */
+  base?: string;
+  /** The project's file that names it. */
+  file: string;
+  /**
+   * `confirmed`: named outside the project too. `scope`: only this scope may come from it.
+   * `none`: not trusted, whatever comes from it.
+   */
+  trust: 'confirmed' | 'scope' | 'none';
+}
 
 /** `sha512-<base64>`, with or without options (`?...`). */
 const HASH = /^(?:sha512|sha384|sha256|sha1|md5)-[A-Za-z0-9+/]+={0,2}(?:\?\S*)?$/;
@@ -24,6 +40,7 @@ export interface Entry {
   source: PackageSource;
   /** Where the package sits: an install path or the lockfile key. */
   path: string;
+  /** Without the credentials the lockfile may have in it. */
   resolved?: string;
   integrity?: string;
   dev: boolean;
@@ -33,6 +50,18 @@ export interface Entry {
   bundled?: boolean;
   /** Commands it installs, where the format records them (npm, Bun, Yarn 2+). */
   bin?: string[];
+  /**
+   * What the entry says about its source, when no package manager writes that. What it then
+   * installs is a guess, so the entry counts as the registry's and gets a finding.
+   */
+  oddSource?: string;
+  /**
+   * A Node, Deno or Bun from its official site: the only `remote` entry without a `resolved`.
+   * False for a download that stands in the place of one, whatever its address: always a finding.
+   */
+  runtime?: boolean;
+  /** What the lockfile calls it, where its URL names another package or version (`onRegistries`). */
+  called?: { name: string; version: string };
 }
 
 /** What a parser reads from a lockfile. */
@@ -108,7 +137,18 @@ export class PackageCollector {
     this.#graph = graph;
   }
 
-  add(e: Entry): void {
+  add(found: Entry): void {
+    // Nothing is looked up or fetched for a folder of the project, whatever its name.
+    if (found.source !== 'file' && !isPackageName(found.name)) {
+      throw new InputError(`the lockfile has a package with a name that npm does not allow: "${clean(found.name, 60)}"`);
+    }
+    // Only a folder may come from somewhere else without saying where: its files are in the project.
+    const isUnproven = (found.source === 'git' || found.source === 'remote') && !found.resolved && !found.runtime;
+    const e: Entry = {
+      ...found,
+      ...(found.resolved !== undefined && { resolved: withoutUserInfo(found.resolved) }),
+      ...(isUnproven && { source: 'registry', oddSource: `${found.source}, without an address` }),
+    };
     this.#entries.push(e);
     const id = `${e.name}@${e.version}`;
     const seen = this.#byId.get(id);

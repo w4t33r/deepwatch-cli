@@ -1,4 +1,5 @@
 import { InputError } from '../errors.ts';
+import { jsonProblem } from '../text.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
@@ -30,7 +31,7 @@ export function readBunLockfile(text: string): LockfileData {
   try {
     doc = JSON.parse(json);
   } catch (err) {
-    throw new InputError(`bun.lock is not valid JSONC: ${(err as Error).message}`);
+    throw new InputError(`bun.lock is not valid JSONC: ${jsonProblem(err)}`);
   }
   // JSON.parse keeps the last of two equal keys, Bun the first.
   const twice = duplicateKey(json);
@@ -108,7 +109,9 @@ export function readBunLockfile(text: string): LockfileData {
     const r = reach.get(key) ?? { dev: false, optional: false };
     // Empty for npmjs, else the tarball's URL, whatever it ends in.
     const url = typeof tuple[1] === 'string' ? tuple[1] : '';
-    const integrity = readIntegrity(kind === 'registry' ? tuple[3] : undefined, `bun.lock: package "${key}"`);
+    // A tarball by its URL has no second place for one: [id, info, integrity].
+    const hash = kind === 'registry' ? tuple[3] : kind === 'remote' && typeof tuple[2] === 'string' ? tuple[2] : undefined;
+    const integrity = readIntegrity(hash, `bun.lock: package "${key}"`);
     const bin = binCommands(id.name, tupleInfo(tuple)['bin']);
     out.add({
       name: id.name,

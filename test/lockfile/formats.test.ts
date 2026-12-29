@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -21,6 +21,7 @@ const fixture = (name: string) =>
 
 const npm = parseNpmLockfile(fixture('npm-package-lock.json'));
 const formats: Array<[string, LockedPackage[]]> = [
+  ['pnpm 12 (v13)', parsePnpmLockfile(fixture('pnpm-v13.yaml'))],
   ['pnpm 9', parsePnpmLockfile(fixture('pnpm-v9.yaml'))],
   ['pnpm 8 (v6)', parsePnpmLockfile(fixture('pnpm-v6.yaml'))],
   ['yarn 1', parseYarnLockfile(fixture('yarn-v1.lock'))],
@@ -60,6 +61,7 @@ describe('every lockfile format', () => {
       ['npm-package-lock.json', 'package-lock.json'],
       ['pnpm-v6.yaml', 'pnpm-lock.yaml'],
       ['pnpm-v9.yaml', 'pnpm-lock.yaml'],
+      ['pnpm-v13.yaml', 'pnpm-lock.yaml'],
       ['yarn-berry.lock', 'yarn.lock'],
       ['bun.lock', 'bun.lock'],
     ] as const) {
@@ -170,12 +172,21 @@ describe('parsePnpmLockfile', () => {
   });
 
   it('rejects versions it cannot read', () => {
-    assert.throws(() => parsePnpmLockfile("lockfileVersion: 5.4\npackages: {}"), /need 6\.x or 9\.x/);
+    assert.throws(() => parsePnpmLockfile("lockfileVersion: 5.4\npackages: {}"), /need 6\.x, 9\.x or 13\.x/);
     assert.throws(() => parsePnpmLockfile('- a list'), InputError);
     assert.throws(
       () => parsePnpmLockfile("lockfileVersion: '9.0'\npackages: {}\nsnapshots:\n  ghost@1.0.0: {}"),
       /no packages entry/,
     );
+  });
+
+  it('refuses a package from a registry that only pnpm-workspace.yaml names, and says why', () => {
+    const resolutions = ['{integrity: sha512-AAAA}', "{integrity: sha512-AAAA, tarball: 'https://npm.corp.example/a.tgz'}"];
+    for (const resolution of resolutions) {
+      const old = `lockfileVersion: '9.0'\npackages:\n  a@work:1.0.0:\n    resolution: ${resolution}\n    version: 1.0.0\nsnapshots:\n  a@work:1.0.0: {}`;
+      const next = `lockfileVersion: 13\npackages:\n  a@work:1.0.0:\n    resolution: ${resolution}\n    version: 1.0.0`;
+      for (const text of [old, next]) assert.throws(() => parsePnpmLockfile(text), /"a@work:1\.0\.0" comes from the registry with the prefix "work" in pnpm-workspace\.yaml, which is not supported/);
+    }
   });
 });
 
@@ -295,11 +306,9 @@ describe('findLockfile', () => {
     return dir;
   };
 
-  it('finds the one lockfile, preferring npm-shrinkwrap.json and bun.lock', async () => {
+  it('finds the one lockfile, preferring bun.lock to bun.lockb', async () => {
     let dir = await dirWith('package.json', 'pnpm-lock.yaml');
     assert.equal(await findLockfile(dir), join(dir, 'pnpm-lock.yaml'));
-    dir = await dirWith('package-lock.json', 'npm-shrinkwrap.json');
-    assert.equal(await findLockfile(dir), join(dir, 'npm-shrinkwrap.json'));
     dir = await dirWith('bun.lockb', 'bun.lock');
     assert.equal(await findLockfile(dir), join(dir, 'bun.lock'));
   });
@@ -312,10 +321,68 @@ describe('findLockfile', () => {
     await assert.rejects(lockfileAt(await dirWith('package.json')), /no lockfile/);
   });
 
-  it('refuses a package-lock.json that npm ignores for an npm-shrinkwrap.json', async () => {
-    const dir = await dirWith('package-lock.json', 'npm-shrinkwrap.json');
-    await assert.rejects(lockfileAt(join(dir, 'package-lock.json')), /npm installs from .*npm-shrinkwrap\.json/);
-    assert.equal(await lockfileAt(join(dir, 'npm-shrinkwrap.json')), join(dir, 'npm-shrinkwrap.json'));
+  describe('with both npm lockfiles', () => {
+    const LOCK = 'package-lock.json';
+    const SHRINKWRAP = 'npm-shrinkwrap.json';
+    const refusedAnyWay = async (dir: string, why: RegExp, named = [LOCK, SHRINKWRAP]) => {
+      for (const path of [dir, ...named.map((f) => join(dir, f))]) await assert.rejects(lockfileAt(path), why, path);
+    };
+
+    it('refuses them when they differ, whichever is named: npm 11 and 12 take different ones', async () => {
+      const dir = await dirWith(LOCK, SHRINKWRAP);
+      await writeFile(join(dir, LOCK), ' ');
+      await refusedAnyWay(dir, /npm-shrinkwrap\.json and package-lock\.json in .* differ: npm 11 .* npm 12 /);
+    });
+
+    it('goes on when they are the same, or when there is only one', async () => {
+      let dir = await dirWith(LOCK, SHRINKWRAP);
+      assert.equal(await lockfileAt(dir), join(dir, SHRINKWRAP));
+      for (const f of [LOCK, SHRINKWRAP]) assert.equal(await lockfileAt(join(dir, f)), join(dir, f));
+      for (const f of [LOCK, SHRINKWRAP]) {
+        dir = await dirWith(f);
+        assert.equal(await lockfileAt(dir), join(dir, f));
+        assert.equal(await lockfileAt(join(dir, f)), join(dir, f));
+      }
+    });
+
+    it('sees one whose name is written in another case, where the system opens it by either', async (t) => {
+      const dir = await dirWith(LOCK, 'NPM-Shrinkwrap.JSON');
+      if (!(await stat(join(dir, SHRINKWRAP)).catch(() => undefined))) return t.skip('names are case-sensitive here');
+      await writeFile(join(dir, LOCK), ' ');
+      await refusedAnyWay(dir, / differ: /, [LOCK, SHRINKWRAP, 'PACKAGE-LOCK.json', 'NPM-Shrinkwrap.JSON']);
+    });
+
+    it('refuses one that is a folder, and follows a link', async (t) => {
+      const folder = await dirWith(LOCK);
+      await mkdir(join(folder, SHRINKWRAP));
+      await refusedAnyWay(folder, /npm-shrinkwrap\.json is not a file/, [LOCK]);
+      const dir = await dirWith(LOCK, 'other.json');
+      await writeFile(join(dir, 'other.json'), ' ');
+      try {
+        await symlink(join(dir, 'other.json'), join(dir, SHRINKWRAP), 'file');
+      } catch {
+        return t.skip('this user may not make links');
+      }
+      await refusedAnyWay(dir, / differ: /);
+    });
+
+    it('refuses one that cannot be read instead of taking it for missing', async (t) => {
+      const dir = await dirWith(LOCK);
+      // A link to itself: opening it fails, and not because it is not there.
+      try {
+        await symlink(SHRINKWRAP, join(dir, SHRINKWRAP), 'file');
+      } catch {
+        return t.skip('this user may not make links');
+      }
+      await refusedAnyWay(dir, /cannot read .*npm-shrinkwrap\.json/, [LOCK]);
+    });
+
+    it('does not mind them when the lockfile of another package manager is named', async () => {
+      const dir = await dirWith(LOCK, SHRINKWRAP, 'pnpm-lock.yaml');
+      await writeFile(join(dir, LOCK), ' ');
+      assert.equal(await lockfileAt(join(dir, 'pnpm-lock.yaml')), join(dir, 'pnpm-lock.yaml'));
+      await assert.rejects(lockfileAt(dir), /several lockfiles/);
+    });
   });
 
   it('refuses to guess between package managers, or when there is none', async () => {
@@ -436,6 +503,30 @@ describe('entries that package managers read differently than they look', () => 
     for (const order of [copies, Object.fromEntries(Object.entries(copies).reverse())]) {
       const [p] = parseLockfile('package-lock.json', lock(order)).packages;
       assert.deepEqual([p?.source, p?.resolved, p?.integrity, p?.paths.length], ['registry', url, 'sha512-a', 2]);
+    }
+  });
+
+  it('refuses a name that npm does not allow: installers may read it as another one', () => {
+    const berry = (id: string) => `__metadata:\n  version: 8\n\n"a@npm:^1.0.0":\n  version: 1.0.0\n  resolution: ${JSON.stringify(id)}\n`;
+    const parsers: Array<[string, (name: string) => unknown]> = [
+      ['npm path', (n) => parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/${n}`]: { version: '1.0.0' } } }))],
+      ['npm name', (name) => parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { name, version: '1.0.0' } } }))],
+      ['pnpm', (n) => parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  ${JSON.stringify(`${n}@1.0.0`)}:\n    resolution: {integrity: sha512-AA==}\n`)],
+      ['yarn 1', (n) => parseYarnLockfile(`# yarn lockfile v1\n\n${JSON.stringify(`${n}@^1.0.0`)}:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz"\n`)],
+      ['yarn 4', (n) => parseYarnLockfile(berry(`${n}@npm:1.0.0`))],
+      ['bun', (n) => parseBunLockfile(JSON.stringify({ lockfileVersion: 1, workspaces: { '': {} }, packages: { a: [`${n}@1.0.0`, '', {}, 'sha512-AA=='] } }))],
+    ];
+    for (const [format, parse] of parsers) {
+      for (const bad of ['a/', 'a/.', './a', 'b/../a', 'a\\', '%61', 'a%20', 'a?x', 'npm:a', 'a ', 'a\tb', '@s/a/', '@s/../a']) {
+        assert.throws(() => parse(bad), InputError, `${format} ${JSON.stringify(bad)}`);
+      }
+      for (const good of ['a', '@s/a', 'JSONStream', '-', '-a', '_a', 'a.b_c~d', "a!*'"]) parse(good);
+    }
+    parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a(b)': { version: '1.0.0' } } }));
+    const folder = { 'node_modules/my app': { version: '1.0.0', resolved: 'file:my app' } };
+    assert.equal(parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: folder }))[0]?.source, 'file', 'its files are in the project');
+    for (const version of ['1.0.0\t', '\t1.0.0', '1.0.0 ', 'v1.0.0', '^1.0.0', 'latest']) {
+      assert.throws(() => parseYarnLockfile(berry(`a@npm:${version}`)), /which is not exact/, JSON.stringify(version));
     }
   });
 });

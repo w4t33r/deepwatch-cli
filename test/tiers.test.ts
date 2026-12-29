@@ -49,14 +49,15 @@ describe('hijackOf', () => {
   });
 
   it('takes one content signal alone, at any age, but as a suspicion and not a fact', () => {
-    for (const code of ['obfuscated-code', 'runtime-capability-added', 'install-capability-added', 'risky-build-file']) {
+    for (const code of ['obfuscated-code', 'runtime-capability-added', 'install-capability-added', 'risky-build-file', 'disguised-file']) {
       const hijack = hijackOf(signals(code));
       assert.deepEqual(hijack, { level: 'suspect', because: [code] });
       assert.equal(hijack && hijackText(hijack, signals(code)), 'suspicious code, not proven malware');
     }
     assert.equal(fails('new-binary'), false, 'honest packages ship executables');
-    assert.equal(fails('disguised-file'), false, 'honest bundles hold long tables of numbers');
-    assert.equal(fails('disguised-file fresh'), true);
+    const table = signal('disguised-file', 'numbers and an eval', { strength: 'strong' });
+    assert.equal(hijackOf([table])?.level, 'review', 'honest bundles hold long tables of numbers');
+    assert.equal(hijackOf([table, ...signals('fresh')])?.level, 'suspect');
     const less = signal('runtime-capability-added', 'a new address', { strength: 'strong' });
     assert.equal(hijackOf([less])?.level, 'review');
     assert.equal(hijackOf([less, ...signals('fresh')])?.level, 'suspect');
@@ -72,10 +73,35 @@ describe('hijackOf', () => {
     }
   });
 
+  it('does not take growth for a confirmation of a strong signal about the contents', () => {
+    // prisma 8.0.1: a major release with new packages, and code that starts a process.
+    const ordinary = signal('new-dependency', 'x', { group: 'growth' });
+    const code = signal('runtime-capability-added', 'x', { strength: 'strong' });
+    const table = signal('disguised-file', 'x', { strength: 'strong' });
+    assert.deepEqual(hijackOf([ordinary, code]), { level: 'review', because: ['new-dependency', 'runtime-capability-added'] });
+    for (const strong of [code, table]) {
+      assert.equal(hijackOf([ordinary, strong, ...signals('size-jump new-package')])?.level, 'review', strong.code);
+      for (const other of ['fresh', 'new-binary', 'new-publisher', 'new-dependency', 'provenance-dropped']) {
+        assert.equal(isSuspect(hijackOf([strong, ...signals(`size-jump ${other}`)])), true, `${strong.code} ${other}`);
+      }
+    }
+    assert.equal(isSuspect(hijackOf([ordinary, code, table])), true, 'two strong ones');
+    assert.deepEqual(hijackOf([ordinary, code, ...signals('fresh')]), { level: 'suspect', because: ['runtime-capability-added', 'fresh'] });
+    assert.equal(fails('obfuscated-code size-jump'), true, 'needs no confirmation');
+  });
+
+  it('takes growth for a confirmation of any other strong signal, which it does not explain', () => {
+    const ordinary = signal('new-dependency', 'x', { group: 'growth' });
+    for (const strong of ['new-install-script', 'risky-install-script', 'remote-dependency', 'public-name-clash', 'provenance-dropped', 'trusted-publisher-dropped']) {
+      assert.equal(fails(`${strong} size-jump`), true, strong);
+      assert.deepEqual(hijackOf([...signals(strong), ordinary]), { level: 'suspect', because: [strong, 'new-dependency'] });
+    }
+  });
+
   it('only reports a signal that nothing confirms', () => {
     const review = [
       'fresh', 'typosquat', 'fresh typosquat', 'fresh new-dependency', 'fresh new-publisher', 'lockfile-http',
-      'lockfile-no-integrity', 'new-install-script', 'risky-install-script', 'new-binary', 'disguised-file',
+      'lockfile-no-integrity', 'new-install-script', 'risky-install-script', 'new-binary',
       'provenance-dropped', 'public-name-clash',
     ];
     for (const codes of review) assert.equal(hijackOf(signals(codes))?.level, 'review', codes);

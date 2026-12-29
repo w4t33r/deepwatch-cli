@@ -1,10 +1,13 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { holdsNameOnly, mayHoldNameOnly, NAME_ONLY_BYTES } from '../content/name-only.ts';
+import { TarError } from '../content/tar.ts';
 import { InputError, NotJsonError, ServiceError } from '../errors.ts';
-import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
+import { fetchBytes, fetchHead, fetchJson, shown, TooLargeError, type HttpOptions } from '../http.ts';
 import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
-import { isRemoteSpec } from '../lockfile/spec.ts';
+import { isRemoteSpec, webUrl } from '../lockfile/spec.ts';
+import { namesPackage, NPMJS_HOST } from '../lockfile/tamper.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions, isPrerelease } from '../semver.ts';
 import type { LockedPackage } from '../types.ts';
@@ -72,8 +75,20 @@ export interface RegistryFacts {
    * the package has no earlier release.
    */
   previous?: VersionFacts;
+  /**
+   * Nothing settled to compare with: `previous` came out less than a cooldown before this
+   * version, perhaps from the same hands. What a first release is judged by counts as well.
+   */
+  unsettled?: boolean;
   /** The highest version below, when `previous` is an earlier one. */
   skipped?: VersionFacts;
+  /**
+   * An earlier version that only reserves the name (content/name-only.ts). There is no other,
+   * so there is no `previous`: this one is judged as a first release.
+   */
+  nameOnly?: string;
+  /** Whether `previous` only reserves the name could not be read. Not cached. */
+  previousUnread?: boolean;
   /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
   newScripts?: Record<string, string>;
   /** Install hooks whose command looks like a payload (see scripts.ts), new or not. */
@@ -121,6 +136,8 @@ export interface RegistryOptions {
   /** Versions uploaded within this many days are compared with the previous one. Default 30. */
   compareDays?: number;
   concurrency?: number;
+  /** false: no tarball is read, so an empty first version is compared with like any other. */
+  content?: boolean;
   http?: HttpOptions;
 }
 
@@ -133,8 +150,9 @@ export interface RegistryResult {
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
 /**
- * 8: a release is compared with the release before it, not with a prerelease; the ids of the
- * repository a build came from and of its owner.
+ * 8: a version that only reserves the name is not compared with, and a release is compared
+ * with the release before it, not with a prerelease; the ids of the repository a build came
+ * from and of its owner.
  */
 const CACHE_VERSION = 8;
 /** A cached version is asked for again after this long: npm may have removed it since. */
@@ -202,7 +220,7 @@ export async function checkRegistry(
       const tarball = tarballUrl(pkg);
       const cached = cache.entries[tarball];
       try {
-        if (cached && !isFresh(cached.facts)) {
+        if (cached && !isFresh(cached.facts) && (opts.content !== false || cached.facts.nameOnly === undefined)) {
           const since = opts.now.getTime() - Date.parse(cached.checkedAt);
           const recent = since >= 0 && since < RECHECK_MS;
           if (recent || (await isUnchanged(tarball, cached.facts, opts))) {
@@ -220,8 +238,9 @@ export async function checkRegistry(
         }
         const judged = judge(found);
         facts.set(id, judged);
-        // A broken attestation is asked for again: npm may repair it.
-        if (!found.removed && !found.neverPublished && !isFresh(found) && !hasBrokenProvenance(found)) {
+        // A broken attestation is asked for again: npm may repair it. So is a tarball that was not read.
+        const settled = !found.removed && !found.neverPublished && !hasBrokenProvenance(found) && !found.previousUnread;
+        if (settled && !isFresh(found)) {
           cache.entries[tarball] = { checkedAt: opts.now.toISOString(), facts: judged };
         }
       } catch (err) {
@@ -271,23 +290,123 @@ export function settledTimes(
   return before.length === 0 ? time : { ...Object.fromEntries(before), [version]: time[version] };
 }
 
+/** How many earlier versions settledBefore gives: the next ones are for when the first cannot be read. */
+const EARLIER_MAX = 3;
+
 /**
- * The highest version below `version`; with `time`, only among the versions it lists. A
- * release is compared with a release, unless there is none: prereleases come from other
- * workflows (playwright's nightly builds) or hold something else (`0.174.0-win32-x64` of
- * @openai/codex).
+ * The versions to compare the contents of `pkg` with, best first (versionsBelow): those that came
+ * out at least a cooldown earlier (settledTimes), whatever its age now. `RegistryFacts.previous`
+ * is that only within the cooldown; later it is the one right before, maybe of the same takeover.
+ * With nothing settled below, `versions` are the recent ones and `unsettled` is set, as in the facts.
+ * Versions that only reserve the name are left out first (reservedNames), or else `1.0.1` would be
+ * compared with an empty `0.0.0`, for being the only settled one. `nameOnly` names the highest of
+ * them; `unread` is one that may be such, but could not be read: it is compared with after all.
  */
+export async function settledBefore(
+  pkg: Pick<LockedPackage, 'name' | 'version'>,
+  tarball: string,
+  opts: { cooldownHours?: number; http?: HttpOptions } = {},
+): Promise<{ versions: string[]; unsettled: boolean; nameOnly?: string; unread?: string }> {
+  const base = registryBase(pkg.name, tarball);
+  const full = await fetchFull(base, pkg.name, opts);
+  if (!isObject(full) || !isObject(full['versions'])) return { versions: [], unsettled: false };
+  const below = versionsBelow(full['versions'], pkg.version);
+  const cooldownMs = (opts.cooldownHours ?? 72) * HOUR_MS;
+  const time = settledTimes(isObject(full['time']) ? full['time'] : {}, pkg.version, cooldownMs);
+  const choose = (from: string[]): string[] => {
+    const settled = from.filter((v) => Object.hasOwn(time, v));
+    return settled.length > 0 ? settled : from;
+  };
+  let versions = choose(below);
+  // Only when it would be compared with: the tarball need not be read otherwise.
+  const isReached = !mayHoldNameOnly(pkg.version) && versions.slice(0, EARLIER_MAX).some(mayHoldNameOnly);
+  const names = isReached ? await reservedNames(pkg, full['versions'], async () => full, base, opts) : [];
+  if (names) versions = choose(below.filter((v) => !names.includes(v)));
+  const first = versions[0];
+  return {
+    versions: versions.slice(0, EARLIER_MAX),
+    unsettled: versions.some((v) => isRecent(full, v, pkg.version, cooldownMs)),
+    ...(names === undefined && first !== undefined && mayHoldNameOnly(first) && { unread: first }),
+    ...(names?.[0] !== undefined && { nameOnly: names[0] }),
+  };
+}
+
+function fetchFull(base: string, name: string, opts: { http?: HttpOptions }): Promise<unknown> {
+  return fetchJson(`${base}/${encodeName(name)}`, {}, { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http });
+}
+
+/** Whether `before` came out less than `windowMs` before `version`, or after it. A missing publish time counts as recent. */
+function isRecent(full: unknown, before: string, version: string, windowMs: number): boolean {
+  const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
+  return !(Date.parse(String(times[version])) - Date.parse(String(times[before])) >= windowMs);
+}
+
+/**
+ * The versions below `version`, the one to compare with first. A release is compared with a
+ * release, unless there is none: prereleases come from other workflows (playwright's nightly
+ * builds) or hold something else (`0.174.0-win32-x64` of @openai/codex).
+ */
+function versionsBelow(versions: Record<string, unknown>, version: string): string[] {
+  const below = Object.keys(versions)
+    .filter((v) => (compareVersions(v, version) ?? 0) < 0)
+    .sort((a, b) => compareVersions(b, a) ?? 0);
+  if (isPrerelease(version)) return below;
+  return [...below.filter((v) => !isPrerelease(v)), ...below.filter(isPrerelease)];
+}
+
+/** The first of versionsBelow; with `time`, only among the versions it lists. */
 function versionBefore(
   versions: Record<string, unknown>,
   version: string,
   time?: Readonly<Record<string, unknown>>,
 ): VersionFacts | undefined {
-  const below = Object.keys(versions)
-    .filter((v) => (compareVersions(v, version) ?? 0) < 0 && (time === undefined || Object.hasOwn(time, v)))
-    .sort((a, b) => compareVersions(a, b) ?? 0);
-  const releases = isPrerelease(version) ? [] : below.filter((v) => !isPrerelease(v));
-  const before = releases.at(-1) ?? below.at(-1);
+  const before = versionsBelow(versions, version).find((v) => time === undefined || Object.hasOwn(time, v));
   return before === undefined ? undefined : versionFacts(before, versions[before]);
+}
+
+/** Versions `0.0.0…` looked at: a package that has more of them uses them for releases. */
+const MAX_RESERVED = 3;
+
+/**
+ * The versions that only reserve the name, the highest first; undefined when that could not be
+ * read, and they are compared with like any other. The facts (lookup) and the contents
+ * (settledBefore) both go by it. Every other release is higher than `0.0.0`, so this costs the
+ * full packument and a small download only for a package with little else to compare with. One
+ * with provenance does say something: whether that was dropped. So does one from another npm
+ * account: the name may have been taken over, and then all that is new counts.
+ */
+async function reservedNames(
+  pkg: Pick<LockedPackage, 'name' | 'version'>,
+  versions: Record<string, unknown>,
+  loadFull: () => Promise<unknown>,
+  base: string,
+  opts: Pick<RegistryOptions, 'content' | 'http'>,
+): Promise<string[] | undefined> {
+  const below = Object.keys(versions).filter(mayHoldNameOnly).sort((a, b) => compareVersions(b, a) ?? 0);
+  if (below.length > MAX_RESERVED) return [];
+  if (opts.content === false) return undefined;
+  // At any age, unlike elsewhere: the answer must not change when the cooldown ends.
+  let full: unknown;
+  try {
+    full = await loadFull();
+  } catch (err) {
+    if (err instanceof ServiceError) return undefined;
+    throw err;
+  }
+  const file = pkg.name.slice(pkg.name.lastIndexOf('/') + 1);
+  const read = await Promise.all(
+    below.map(async (v) => {
+      if (versionFacts(v, versions[v])?.provenance || !samePublisher(full, pkg.version, v)) return false;
+      try {
+        return holdsNameOnly(await fetchBytes(`${base}/${pkg.name}/-/${file}-${v}.tgz`, opts.http, NAME_ONLY_BYTES));
+      } catch (err) {
+        if (err instanceof TooLargeError || err instanceof TarError) return false;
+        if (err instanceof ServiceError) return undefined;
+        throw err;
+      }
+    }),
+  );
+  return read.includes(undefined) ? undefined : below.filter((_, i) => read[i]);
 }
 
 /**
@@ -357,7 +476,7 @@ export async function lookup(
     return { facts: neverPublished ? { neverPublished } : { removed: true } };
   }
   if (head.status >= 400) {
-    throw new ServiceError(`${tarball}: HTTP ${head.status}`, head.status);
+    throw new ServiceError(`${shown(tarball)}: HTTP ${head.status}`, head.status);
   }
 
   const facts: RegistryFacts = {};
@@ -412,9 +531,20 @@ export async function lookup(
     }
   }
 
-  const last = versionBefore(versions, pkg.version);
-  const previous = (settled && versionBefore(versions, pkg.version, settled)) ?? last;
+  let last = versionBefore(versions, pkg.version);
+  let previous = (settled && versionBefore(versions, pkg.version, settled)) ?? last;
+  if (previous && mayHoldNameOnly(previous.version) && !mayHoldNameOnly(pkg.version)) {
+    const names = await reservedNames(pkg, versions, async () => (docs.full ??= await fetchFull(base, pkg.name, opts)), base, opts);
+    if (names === undefined) facts.previousUnread = true;
+    else if (names.length > 0) {
+      const real = Object.fromEntries(Object.entries(versions).filter(([v]) => !names.includes(v)));
+      last = versionBefore(real, pkg.version);
+      previous = (settled && versionBefore(real, pkg.version, settled)) ?? last;
+      if (!previous) facts.nameOnly = names[0] as string;
+    }
+  }
   if (previous) facts.previous = previous;
+  if (previous && settled && isRecent(docs.full, previous.version, pkg.version, cooldownMs)) facts.unsettled = true;
   if (previous && docs.full !== undefined && leftTrustedPublisher(docs.full, pkg.version, previous.version)) {
     facts.leftTrustedPublisher = true;
   }
@@ -441,7 +571,7 @@ export async function lookup(
 
   if (current.hasInstallScript) {
     docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
-    if (!previous?.hasInstallScript) facts.newScripts = docs.scripts.current;
+    if (!previous?.hasInstallScript || facts.unsettled) facts.newScripts = docs.scripts.current;
     const risky = riskyScripts(docs.scripts.current);
     if (risky.length > 0) {
       // Only a risky command that is new or changed counts: compare with the previous version.
@@ -534,6 +664,7 @@ export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, c
       leftTrustedPublisher: _t,
       trustedPrerelease: _r,
       packageDays: _a,
+      unsettled: _u,
       ...rest
     } = facts;
     return rest;
@@ -584,6 +715,20 @@ export function daysSinceFirstRelease(time: Readonly<Record<string, unknown>>, v
     .map(([, t]) => Date.parse(String(t)))
     .filter((t) => !Number.isNaN(t));
   return Number.isNaN(at) || all.length === 0 ? undefined : Math.max(0, Math.floor((at - Math.min(...all)) / DAY_MS));
+}
+
+/**
+ * Whether one npm account published both versions. False when it cannot tell, and for a trusted
+ * publisher: its name is the same for every package, so it does not say whose workflow it is.
+ */
+function samePublisher(full: unknown, a: string, b: string): boolean {
+  const versions = isObject(full) && isObject(full['versions']) ? full['versions'] : {};
+  const [x, y] = [a, b].map((v) => {
+    const raw = versions[v];
+    const user = isObject(raw) && isObject(raw['_npmUser']) ? raw['_npmUser'] : {};
+    return user['trustedPublisher'] === undefined && typeof user['name'] === 'string' ? user['name'] : undefined;
+  });
+  return x !== undefined && x === y;
 }
 
 /** Whether CI published `previous` as a trusted publisher and somebody's token published `version`. */
@@ -791,8 +936,14 @@ export function shadowsOf(name: string, raw: unknown): string[] {
 }
 
 /** Whether the lockfile recorded where the tarball comes from, rather than us assuming npmjs. */
-function namesRegistry(pkg: Pick<LockedPackage, 'resolved'>): boolean {
-  return pkg.resolved?.startsWith('http') === true;
+export function namesRegistry(pkg: Pick<LockedPackage, 'resolved'>): boolean {
+  return webUrl(pkg.resolved ?? '') !== undefined;
+}
+
+/** Whether the name is the one in an npmjs URL: public, even where that URL should not be there. */
+export function isNamedByNpmjs(p: LockedPackage): boolean {
+  const url = webUrl(p.resolved ?? '');
+  return url !== undefined && NPMJS_HOST.test(url.host) && namesPackage(url.pathname.slice(1), p.name, p.version, true);
 }
 
 /** Whether a registry (npmjs unless `base` says otherwise) knows the package name: 404 on the packument means no. */
@@ -811,16 +962,29 @@ export async function packageExists(name: string, opts: RegistryOptions, base = 
 
 /**
  * The tarball URL from the lockfile, or the npmjs one when the lockfile omits it.
- * registry.yarnpkg.com (Yarn 1) is an alias of npmjs, and its `#sha1` suffix is not
- * part of the URL: both are normalized so one package is checked and cached once.
+ * registry.yarnpkg.com (Yarn 1) is an alias of npmjs (`NPMJS_HOST`), its `#sha1` suffix is not part of the
+ * URL, and one URL can be written in many ways: on npmjs it is always the one built here,
+ * elsewhere a normalized one, so that a package is checked and cached once.
  */
 export function tarballUrl(pkg: Pick<LockedPackage, 'name' | 'version' | 'resolved'>): string {
-  if (namesRegistry(pkg)) {
-    const url = (pkg.resolved as string).replace(/#.*$/, '');
-    return url.replace(/^https?:\/\/registry\.yarnpkg\.com\//, `${NPMJS}/`);
-  }
   const base = pkg.name.slice(pkg.name.lastIndexOf('/') + 1);
-  return `${NPMJS}/${pkg.name}/-/${base}-${pkg.version}.tgz`;
+  const usual = `${NPMJS}/${pkg.name}/-/${base}-${pkg.version}.tgz`;
+  if (!namesRegistry(pkg)) return usual;
+  const url = plainUrl(pkg.resolved as string);
+  if (url === undefined) return pkg.resolved as string;
+  if (!NPMJS_HOST.test(url.host)) return url.href;
+  return namesPackage(url.pathname.slice(1), pkg.name, pkg.version, true) ? usual : `${NPMJS}${url.pathname}${url.search}`;
+}
+
+/** Without its fragment and without escapes that change nothing: `%2D` is `-` to every server, `%2F` is not `/`. */
+function plainUrl(text: string): URL | undefined {
+  const url = webUrl(text);
+  if (url === undefined) return undefined;
+  url.hash = '';
+  return URL.parse(url.href.replace(/%([0-9a-f]{2})/gi, (escape, hex: string) => {
+    const c = String.fromCharCode(Number.parseInt(hex, 16));
+    return /[\w.~-]/.test(c) ? c : escape;
+  })) ?? undefined;
 }
 
 /** `https://host/path/@s/n/-/n-1.0.0.tgz` -> `https://host/path`: ask the same registry. */

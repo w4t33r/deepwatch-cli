@@ -16,7 +16,7 @@ import { toSarif } from './sarif.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
 import { renderReport, type Style } from './terminal.ts';
-import { clean } from './text.ts';
+import { clean, jsonWithoutCommands, withoutCommands, withoutCredentials } from './text.ts';
 import type { Env } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -64,8 +64,9 @@ Options for scan:
                                    or more
                          none      never
   --cooldown <hours>   a release younger than this counts as fresh. Default: 72
-  --registry <url>     a registry lockfile URLs may point to, besides npmjs and
-                       the project's .npmrc or .yarnrc.yml (repeatable)
+  --registry <url>     a registry of yours that packages may come from, besides npmjs
+                       and your own npm settings; needed for one that only a file
+                       of the project names (repeatable)
   --allowlist <file>   accepted risk: findings listed there with a reason and a last
                        day do not fail the scan (malware always does)
   --verbose            list every finding, with its advisories and signals
@@ -74,8 +75,8 @@ Options for scan:
   --sarif <file>       write the findings as SARIF, for GitHub code scanning
   --offline            take KEV and EPSS from the cache only (OSV, npm's
                        advisories and the registry are still queried)
-  --no-content         do not download the tarballs of suspicious versions to
-                       compare their contents (they are never run either way)
+  --no-content         do not download the tarballs of recent versions to
+                       read their contents (they are never run either way)
   --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: deepwatch in the
                        cache folder of the user, such as ~/.cache/deepwatch
   --no-github          in GitHub Actions, no annotations and no step summary
@@ -86,12 +87,24 @@ Options for inspect: --fail-on, --cooldown, --allowlist, --json, --offline,
 --no-content, --cache-dir and --osv-url as for scan, and:
   --lockfile <file>    also show the package's entries in this lockfile, checked
                        for tampering
-  --registry <url>     the registry to ask. Default: https://registry.npmjs.org
+  --registry <url>     the registry to ask (the first, if repeated); each one also
+                       counts as yours. Default: https://registry.npmjs.org
 
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
 `;
 
-export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Promise<number> {
+/** The output inside main: `annotation` is for the `::error ...` lines of github.ts, which a runner has to understand. */
+type Out = Io & { annotation: (line: string) => void };
+
+export async function main(argv: readonly string[], given: Io, deps: Deps = {}): Promise<number> {
+  // Whatever is printed, an error or a key of the lockfile included, goes through here or writeOutput.
+  // What a CI runner would take for a command goes too; only github.ts makes some on purpose.
+  const io: Out = {
+    ...given,
+    stdout: (text) => given.stdout(withoutCommands(withoutCredentials(text))),
+    stderr: (text) => given.stderr(withoutCommands(withoutCredentials(text))),
+    annotation: (line) => given.stderr(`::${withoutCommands(withoutCredentials(line.slice(2)))}\n`),
+  };
   const [command, ...rest] = argv;
   try {
     switch (command) {
@@ -143,7 +156,7 @@ function printUsage(io: Io): number {
   return EXIT.pass;
 }
 
-async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<number> {
+async function runScan(args: readonly string[], io: Out, deps: Deps): Promise<number> {
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
@@ -188,7 +201,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
 
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
-  const json = `${JSON.stringify(report, null, 2)}\n`;
+  const json = publicJson(report);
   if (values.json === '-') {
     io.stdout(json);
     io.stderr(`${summaryLine(report, io.color?.stderr ?? false)}\n`);
@@ -196,11 +209,11 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     io.stdout(renderReport(report, { ...styleOf(io), verbose: values.verbose }));
     if (values.json) await writeOutput(values.json, json);
   }
-  if (values.csv) await writeOutput(values.csv, renderCsv(report));
+  if (values.csv) await writeOutput(values.csv, withoutCommands(renderCsv(report)));
   const env = deps.env ?? process.env;
   if (values.sarif) {
     const { sarif, leftOut } = toSarif(report, env['GITHUB_WORKSPACE'] ?? process.cwd(), process.cwd());
-    await writeOutput(values.sarif, `${JSON.stringify(sarif, null, 2)}\n`);
+    await writeOutput(values.sarif, publicJson(sarif));
     if (leftOut > 0) io.stderr(`${warn} ${leftOut} finding(s) did not fit in the SARIF file: see the JSON report\n`);
   }
   if (values.github ?? env['GITHUB_ACTIONS'] === 'true') await reportToGithub(report, io, env);
@@ -212,14 +225,14 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
  * stdout may hold the JSON report); the summary is appended to $GITHUB_STEP_SUMMARY. A
  * summary that cannot be written is a warning: it changes neither verdict nor exit code.
  */
-async function reportToGithub(report: Report, io: Io, env: Env): Promise<void> {
+async function reportToGithub(report: Report, io: Out, env: Env): Promise<void> {
   const cwd = process.cwd();
   const { lines, leftOut } = annotations(report, env['GITHUB_WORKSPACE'] ?? cwd, cwd);
-  for (const line of lines) io.stderr(`${line}\n`);
+  for (const line of lines) io.annotation(line);
   const file = env['GITHUB_STEP_SUMMARY'];
   if (!file) return;
   try {
-    await appendFile(file, stepSummary(report, leftOut));
+    await appendFile(file, withoutCredentials(stepSummary(report, leftOut)));
   } catch (err) {
     io.stderr(`warning: cannot write the GitHub step summary: ${clean((err as Error).message)}\n`);
   }
@@ -233,7 +246,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     options: {
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
-      registry: { type: 'string' },
+      registry: { type: 'string', multiple: true },
       lockfile: { type: 'string' },
       json: { type: 'string' },
       offline: { type: 'boolean', default: false },
@@ -255,7 +268,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     offline: values.offline,
     content: values.content,
     env: deps.env ?? process.env,
-    ...(values.registry && { registry: values.registry }),
+    ...(values.registry?.[0] !== undefined && { registry: values.registry[0], registries: values.registry }),
     ...(values.lockfile && { lockfile: await lockfileAt(values.lockfile) }),
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
     ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
@@ -266,7 +279,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
   }).finally(() => io.progress?.(undefined));
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of result.warnings) io.stderr(`${warn} ${clean(w)}\n`);
-  const json = `${JSON.stringify(result, null, 2)}\n`;
+  const json = publicJson(result);
   if (values.json === '-') {
     io.stdout(json);
     io.stderr(`${inspectSummary(result, io.color?.stderr ?? false)}\n`);
@@ -332,7 +345,7 @@ async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<n
 
 async function writeOutput(path: string, text: string): Promise<void> {
   try {
-    await writeFile(path, text);
+    await writeFile(path, withoutCredentials(text));
   } catch (err) {
     throw new InputError(`cannot write ${path}: ${(err as Error).message}`);
   }
@@ -341,4 +354,13 @@ async function writeOutput(path: string, text: string): Promise<void> {
 function isUsageError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   return typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS');
+}
+
+/**
+ * Credentials go from each text on its own: in the finished JSON nothing tells where a URL ends.
+ * Commands to a CI runner go from files as well: a later step may print them.
+ */
+function publicJson(value: unknown): string {
+  const json = JSON.stringify(value, (_, v: unknown) => (typeof v === 'string' ? withoutCredentials(v) : v), 2);
+  return `${jsonWithoutCommands(json)}\n`;
 }
