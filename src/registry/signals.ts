@@ -74,17 +74,20 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     });
   }
 
-  if (previous?.provenance && !current.provenance) {
+  // An earlier release says what is usual, and so do the prereleases of this very version.
+  const proven = previous?.provenance ? previous.version : facts.provenancePrerelease;
+  const byCi = previous && facts.leftTrustedPublisher ? previous.version : facts.trustedPrerelease;
+  if (proven !== undefined && !current.provenance) {
     signals.push({
       code: 'provenance-dropped',
-      text: `no provenance (${previous.version} had it)`,
+      text: `no provenance (${proven} had it)`,
       points: SIGNAL_POINTS.provenanceDropped,
     });
-  } else if (previous && facts.leftTrustedPublisher) {
+  } else if (byCi !== undefined) {
     // Not both: without CI there is no provenance either.
     signals.push({
       code: 'trusted-publisher-dropped',
-      text: `published with a personal token (CI published ${previous.version})`,
+      text: `published with a personal token (CI published ${byCi})`,
       points: SIGNAL_POINTS.trustedPublisherDropped,
     });
   }

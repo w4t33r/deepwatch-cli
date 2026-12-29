@@ -6,7 +6,7 @@ import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
 import { isRemoteSpec } from '../lockfile/spec.ts';
 import { mapLimit } from '../pool.ts';
-import { compareVersions } from '../semver.ts';
+import { compareVersions, isPrerelease } from '../semver.ts';
 import type { LockedPackage } from '../types.ts';
 import { riskyScripts, type RiskyScript } from './scripts.ts';
 
@@ -59,7 +59,8 @@ export interface RegistryFacts {
    * The version to compare with; absent for a first release. Within the cooldown: the
    * highest version below that came out at least a cooldown earlier, since a takeover often
    * publishes twice and the second release looks like the first. Otherwise, or when there
-   * is none, the highest version below.
+   * is none, the highest version below. A release is compared with a prerelease only when
+   * the package has no earlier release.
    */
   previous?: VersionFacts;
   /** The highest version below, when `previous` is an earlier one. */
@@ -89,6 +90,13 @@ export interface RegistryFacts {
    * person's token; looked up within the cooldown.
    */
   leftTrustedPublisher?: boolean;
+  /**
+   * A prerelease of this very version (`2.0.0-rc.2` for 2.0.0) that has provenance, when
+   * this version has none. `previous` is then an earlier release and may not tell.
+   */
+  provenancePrerelease?: string;
+  /** The same for CI: it published this prerelease, and a token this version; looked up within the cooldown. */
+  trustedPrerelease?: string;
   /** Days from the package's very first version to this one; looked up within the cooldown. */
   packageDays?: number;
 }
@@ -114,8 +122,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 7: remote dependencies, the branch and event of a build, and commands over known ones. */
-const CACHE_VERSION = 7;
+/** 8: a release is compared with the release before it, not with a prerelease. */
+const CACHE_VERSION = 8;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -249,17 +257,35 @@ export function settledTimes(
   return before.length === 0 ? time : { ...Object.fromEntries(before), [version]: time[version] };
 }
 
-/** The highest version below `version`; with `time`, only among the versions it lists. */
+/**
+ * The highest version below `version`; with `time`, only among the versions it lists. A
+ * release is compared with a release, unless there is none: prereleases come from other
+ * workflows (playwright's nightly builds) or hold something else (`0.174.0-win32-x64` of
+ * @openai/codex).
+ */
 function versionBefore(
   versions: Record<string, unknown>,
   version: string,
   time?: Readonly<Record<string, unknown>>,
 ): VersionFacts | undefined {
-  const before = Object.keys(versions)
+  const below = Object.keys(versions)
     .filter((v) => (compareVersions(v, version) ?? 0) < 0 && (time === undefined || Object.hasOwn(time, v)))
-    .sort((a, b) => compareVersions(a, b) ?? 0)
-    .at(-1);
+    .sort((a, b) => compareVersions(a, b) ?? 0);
+  const releases = isPrerelease(version) ? [] : below.filter((v) => !isPrerelease(v));
+  const before = releases.at(-1) ?? below.at(-1);
   return before === undefined ? undefined : versionFacts(before, versions[before]);
+}
+
+/** The prereleases of `version` itself, the highest first; with `time`, only those it lists. */
+function prereleasesOf(
+  versions: Record<string, unknown>,
+  version: string,
+  time?: Readonly<Record<string, unknown>>,
+): string[] {
+  if (isPrerelease(version)) return [];
+  return Object.keys(versions)
+    .filter((v) => v.startsWith(`${version}-`) && isPrerelease(v) && (time === undefined || Object.hasOwn(time, v)))
+    .sort((a, b) => compareVersions(b, a) ?? 0);
 }
 
 /** Whether the registry still serves the tarball, and it is the upload the facts are about. */
@@ -369,6 +395,11 @@ export async function lookup(
     facts.leftTrustedPublisher = true;
   }
   if (last && last.version !== previous?.version) facts.skipped = last;
+  const candidates = prereleasesOf(versions, pkg.version, settled);
+  const proven = current.provenance ? undefined : candidates.find((v) => versionFacts(v, versions[v])?.provenance);
+  if (proven !== undefined) facts.provenancePrerelease = proven;
+  const byCi = docs.full === undefined ? undefined : candidates.find((v) => leftTrustedPublisher(docs.full, pkg.version, v));
+  if (byCi !== undefined) facts.trustedPrerelease = byCi;
 
   // A scan compares sources only when both versions have provenance; inspect shows each.
   if (deep || (previous?.provenance && current.provenance)) {
@@ -456,6 +487,7 @@ export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, c
       burst: _b,
       dormantDays: _d,
       leftTrustedPublisher: _t,
+      trustedPrerelease: _r,
       packageDays: _a,
       ...rest
     } = facts;
