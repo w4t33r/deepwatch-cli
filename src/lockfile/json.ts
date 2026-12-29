@@ -4,7 +4,8 @@ import type { YamlValue } from './yaml.ts';
 /** Deeper nesting than any lockfile has, and the limit of pnpm's own reader. */
 const MAX_DEPTH = 128;
 
-const STRING = /"(?:[^"\\\u0000-\u001f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+/** Each character fits one place only: a string without an end must not take forever to refuse. */
+const STRING = /"[^"\\\u0000-\u001f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\u0000-\u001f]*)*"/y;
 const LITERAL = /true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const SPACE = /[ \t\r\n]*/y;
 

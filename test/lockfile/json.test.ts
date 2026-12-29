@@ -42,4 +42,11 @@ describe('parseJson', () => {
     assert.equal(parseJson(`"${long}"`), long);
     assert.equal((parseJson(`"${'\\n'.repeat(200_000)}"`) as string).length, 200_000);
   });
+
+  it('refuses a very long string without an end at once', () => {
+    // With a pattern that can split the text in several ways, 40 characters take hours.
+    for (const text of ['"' + 'a'.repeat(100_000), `{"a": "${'a'.repeat(100_000)}\n"}`, '"' + 'a\\n'.repeat(100_000)]) {
+      assert.throws(() => parseJson(text), /expected a string/);
+    }
+  });
 });
