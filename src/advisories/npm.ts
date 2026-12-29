@@ -51,6 +51,19 @@ export function isFromNpmjs(p: LockedPackage, rules: NpmjsRules): boolean {
   return !rules.privateDefault && rules.known(`${p.name}@${p.version}`);
 }
 
+/**
+ * The packages npmjs may be asked about, and a warning for those that come from another
+ * registry: for them this check does not run. A package npmjs does not have is not counted,
+ * the registry check names it.
+ */
+export function askableAtNpmjs<T extends LockedPackage>(pkgs: readonly T[], rules: NpmjsRules): { ask: T[]; warnings: string[] } {
+  const ask = pkgs.filter((p) => isFromNpmjs(p, rules));
+  const elsewhere = pkgs.filter((p) => !isFromNpmjs(p, { ...rules, known: () => true })).length;
+  if (elsewhere === 0) return { ask, warnings: [] };
+  const why = 'the project uses another registry for them (OSV was asked)';
+  return { ask, warnings: [`npm's own malware list was not asked about ${elsewhere} package(s): ${why}`] };
+}
+
 export async function queryNpmMalware(
   pkgs: ReadonlyArray<{ name: string; version: string }>,
   http?: HttpOptions,

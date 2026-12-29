@@ -195,6 +195,9 @@ describe('scan and inspect with npm malware', () => {
     now: () => new Date('2026-12-29T12:00:00Z'),
     http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
   });
+  const NOT_ASKED = /malware list was not asked/;
+  const notAsked = (n: number) =>
+    `npm's own malware list was not asked about ${n} package(s): the project uses another registry for them (OSV was asked)`;
   const asked = (net: ReturnType<typeof fakeFetch>) => net.calls.filter((c) => c.url === BULK).map((c) => c.body);
 
   it('both fail a version only GitHub calls malware, and say who does', async () => {
@@ -224,8 +227,11 @@ describe('scan and inspect with npm malware', () => {
     const lock = npmLock({ 'art-template': NPM, internal: corp, '@corp/x': NPM, evil: 'https://evil.example' });
     const at = await setup('package-lock.json', lock, `@corp:registry=${corp}\n`);
     const net = network(() => ({ body: {} }));
-    await scan({ ...common(net), ...at, registries: [corp] });
+    const report = await scan({ ...common(net), ...at, registries: [corp] });
     assert.deepEqual(asked(net), [{ 'art-template': ['4.13.5'] }]);
+    // Once for the scan, with the count. The tampered one has a finding instead.
+    assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(2)]);
+    assert.deepEqual(report.findings.map((f) => f.name).includes('evil'), true);
     for (const spec of ['internal@4.13.5', '@corp/x@4.13.5', 'evil@4.13.5']) {
       const one = network(() => ({ body: {} }));
       await inspect({ ...common(one), cacheDir: at.cacheDir, spec, lockfile: at.lockfile }).catch(() => undefined);
@@ -243,10 +249,29 @@ describe('scan and inspect with npm malware', () => {
       'snapshots:', '  art-template@4.13.5: {}', '  hidden@1.0.0: {}', '',
     ].join('\n');
     const open = network(() => ({ body: {} }));
-    await scan({ ...common(open), ...(await setup('pnpm-lock.yaml', pnpm)) });
+    const plain = await scan({ ...common(open), ...(await setup('pnpm-lock.yaml', pnpm)) });
+    assert.doesNotMatch(plain.warnings.join('\n'), NOT_ASKED);
     assert.deepEqual(asked(open), [{ 'art-template': ['4.13.5'] }]);
     const closed = network(() => ({ body: {} }));
-    await scan({ ...common(closed), ...(await setup('pnpm-lock.yaml', pnpm, 'registry=https://npm.corp.example/\n')) });
+    const at = await setup('pnpm-lock.yaml', pnpm, 'registry=https://npm.corp.example/\n');
+    const report = await scan({ ...common(closed), ...at });
+    const shown = await inspect({ ...common(closed), cacheDir: at.cacheDir, spec: 'art-template@4.13.5', lockfile: at.lockfile });
     assert.deepEqual(asked(closed), []);
+    assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(2)]);
+    assert.deepEqual(shown.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(1)]);
+  });
+
+  it('inspect --registry: asks npmjs nothing and says so', async () => {
+    const corp = 'https://npm.corp.example';
+    const doc = { time: { '4.13.5': '2024-01-01T00:00:00Z' }, versions: { '4.13.5': { dist: {} } } };
+    const net = fakeFetch((c) => {
+      if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{}] } };
+      if (c.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
+      return c.url === `${corp}/art-template` ? { body: doc } : { status: 404 };
+    });
+    const at = await setup('package-lock.json', npmLock({}));
+    const shown = await inspect({ ...common(net), cacheDir: at.cacheDir, spec: 'art-template@4.13.5', registry: corp });
+    assert.deepEqual(asked(net), []);
+    assert.deepEqual(shown.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(1)]);
   });
 });

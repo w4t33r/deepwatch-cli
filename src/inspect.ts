@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
-import { addNpmMalware, isFromNpmjs, queryNpmMalware } from './advisories/npm.ts';
+import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
 import { paint } from './color.ts';
@@ -173,16 +173,16 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   if ((status === 'removed' || status === 'not-found') && !(await packageExists(name, registryOpts, base))) {
     status = 'unknown-package';
   }
-  // Asked when a scan of this lockfile would ask. --registry alone decides without one.
+  // Asked when a scan of this lockfile would ask, and warned about when it would warn.
   const asked = lock?.pkg ?? pkg;
   const rules = {
     privateScopes: lock?.privateScopes ?? [],
-    privateDefault: lock?.privateDefault ?? false,
+    privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
     known: () => status === 'published' || status === 'removed',
   };
-  const ask = base === NPMJS && !lock?.signals.some(isUrlSignal) && isFromNpmjs(asked, rules);
-  const npm = await queryNpmMalware(ask ? [asked] : [], opts.http);
-  warnings.push(...npm.warnings);
+  const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [asked], rules);
+  const npm = await queryNpmMalware(npmjs.ask, opts.http);
+  warnings.push(...npmjs.warnings, ...npm.warnings);
   const osv = addNpmMalware(fromOsv, npm);
   if (status === 'unknown-package') {
     if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
