@@ -6,6 +6,7 @@ import type { ProvenanceSource, RegistryFacts } from './registry.ts';
 
 export const SIGNAL_POINTS = {
   removed: 60,
+  neverPublished: 60,
   newInstallScript: 40,
   riskyInstallScript: 30,
   provenanceDropped: 30,
@@ -47,6 +48,17 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
       code: 'removed',
       text: 'version removed from the npm registry',
       points: SIGNAL_POINTS.removed,
+    });
+    return signals;
+  }
+  if (facts.neverPublished) {
+    signals.push({
+      code: 'never-published',
+      text:
+        facts.neverPublished === 'package'
+          ? 'no package of this name on npm'
+          : 'npm has no such version, and no record that it ever had',
+      points: SIGNAL_POINTS.neverPublished,
     });
     return signals;
   }

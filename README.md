@@ -111,7 +111,8 @@ ask for is a [lockfile problem](#lockfile-checks).
 Packages that meet `--fail-on` are grouped by kind: `MALWARE` (an advisory, or a version npm
 removed), `LOCKFILE` (an entry that fetches something else; with the `git log` command that
 finds the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
-against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Advice that holds for the whole
+against it), `NOT ON NPM` (npm never had this version or package), `EXPLOITED` (in CISA KEV)
+and `VULNERABLE`. Advice that holds for the whole
 group is given once below it. Commands are on a line of their own and quote what came from
 the lockfile, so they are safe to paste. `where` is the line in the lockfile, and the direct
 dependencies of the project that a package comes in through (or that it is one), from the
@@ -207,6 +208,7 @@ telling when each one came out takes the full packument, which is only read with
 | Signal | Points |
 | --- | --- |
 | The version was removed from the npm registry (npm removes malware) | +60 |
+| npm has no such version and no record that it ever had, or no package of this name: a typing mistake or a badly merged lockfile. A version that OSV knows, or of a package npm replaced with a `-security` placeholder, counts as removed | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
 | An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), or runs or installs a package that is not in the lockfile (`npx`, `pnpm dlx`, `npm install <name>`), new or changed since the previous version | +30 |
 | No provenance, while the previous version had it | +30 |
@@ -256,7 +258,7 @@ for up to a day. Packages are checked on the registry they were resolved from; a
 registry that refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and
 Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
 no package of that name at all (a private package), that is a warning too, and only
-a missing version of a package npmjs knows counts as removed. Only the fields
+a missing version of a package npmjs knows is flagged. Only the fields
 above are kept: dependency names, the provenance repository and workflow, and whether
 the publisher is new, but never maintainer or publisher names and e-mails.
 
@@ -309,7 +311,8 @@ only counts what no file of the previous version did:
   IPFS, tunnels, public blockchain nodes, a bare public IP address, the Bun download;
 - sends requests to a domain that the previous version did not mention, when the address
   is written in the call (`fetch("https://...")`);
-- writes editor or AI agent settings that run commands, or ships such a file;
+- writes editor or AI agent settings that run commands, or ships such a file (a
+  `.claude/settings.local.json` in the package's own folder with nothing but a list of permissions is not one);
 - deletes itself.
 
 A first release has nothing to compare with, so only decoded code, those addresses and
@@ -348,7 +351,7 @@ puts there.
 What is allowed stays in the report, with its rating, reason and date; only the verdict and
 the advice leave it out. An entry that has expired or matches nothing is a warning,
 and a mistake in the file stops the scan with exit code `2`. Malware and versions that npm
-removed cannot be allowed.
+removed or never had cannot be allowed.
 
 The file is never picked up by itself: a repository could otherwise allow its own
 findings. A pull request can still edit a file your CI passes, so have changes to it
