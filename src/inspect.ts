@@ -18,6 +18,7 @@ import {
   lookup,
   nearbyVersions,
   packageExists,
+  settle,
   shadowsOf,
   type PackageDocs,
   type ProvenanceSource,
@@ -166,18 +167,24 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
   warnings.push(...confusion.warnings);
-  const facts = typeof found.facts === 'object' ? found.facts : undefined;
-  let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
+  const facts = typeof found.facts === 'object' ? settle(found.facts, osv.byPackage.has(id)) : undefined;
+  let status: Inspection['registry']['status'] = facts?.removed
+    ? 'removed'
+    : facts && !facts.neverPublished
+      ? 'published'
+      : 'not-found';
   if (found.facts === 'no-access') status = 'no-access';
   if ((status === 'removed' || status === 'not-found') && !(await packageExists(name, registryOpts, base))) {
     status = 'unknown-package';
   }
+  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
+  // A scan only warns about an unknown package when the lockfile names no registry.
+  const judged = facts?.neverPublished === 'package' ? lock?.pkg?.resolved?.startsWith('http') : lock?.pkg !== undefined;
   if (status === 'unknown-package') {
-    if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
+    if (osv.advisories.size === 0 && !(facts && judged)) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
   }
-  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
-  if (status === 'removed' && !lock?.pkg && osv.advisories.size === 0 && neverPublished(version, found.docs)) {
+  if (status === 'not-found' && facts?.neverPublished && !judged) {
     throw new InputError(`${name} has no version ${version}, and ${base} has no record that it ever had`);
   }
   if (status === 'no-access') warnings.push(`${base} refused access to ${name}`);
@@ -197,8 +204,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     warnings.push(...intel.warnings);
   }
 
-  // A name the registry never had was not removed: no registry signal for it.
-  const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
+  const scanned = facts ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
   // At any age, as a scan does from the lockfile.
   const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
@@ -254,18 +260,6 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     failed: finding?.failing ?? false,
     warnings,
   };
-}
-
-/**
- * Whether the registry has no trace of a version it does not have: a typing mistake, not a
- * removal. npm keeps the publish time of a removed version, except when it replaced the whole
- * package with a `-security` placeholder (flatmap-stream): there a missing time proves nothing.
- */
-function neverPublished(version: string, docs: PackageDocs | undefined): boolean {
-  const full = docs?.full;
-  if (!isObject(full) || !isObject(full['time']) || !isObject(full['versions'])) return false;
-  if (Object.keys(full['versions']).some((v) => v.endsWith('-security'))) return false;
-  return full['time'][version] === undefined && full['versions'][version] === undefined;
 }
 
 /** `name@version` with an exact version; anything else is an InputError. */

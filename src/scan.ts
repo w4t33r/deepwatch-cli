@@ -12,7 +12,7 @@ import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduc
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
-import { checkRegistry, tarballUrl } from './registry/registry.ts';
+import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
@@ -149,7 +149,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
-    const found: Signal[] = hijackSignals(f, now(), cooldownHours);
+    const found: Signal[] = hijackSignals(settle(f, osv.byPackage.has(id)), now(), cooldownHours);
     // The lockfile may have told already that it installs a command over a known one.
     const known = signals.get(id) ?? [];
     const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));

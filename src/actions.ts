@@ -6,12 +6,13 @@ import { clean } from './text.ts';
 import type { Signal } from './types.ts';
 
 /** What a failing finding is, most serious first: the order of the action block. */
-export type ActionKind = 'malware' | 'tampered' | 'hijack' | 'kev' | 'advisory';
+export type ActionKind = 'malware' | 'tampered' | 'hijack' | 'missing' | 'kev' | 'advisory';
 
 export const ACTION_LABELS: Record<ActionKind, string> = {
   malware: 'MALWARE',
   tampered: 'LOCKFILE',
   hijack: 'HIJACK?',
+  missing: 'NOT ON NPM',
   kev: 'EXPLOITED',
   advisory: 'VULNERABLE',
 };
@@ -21,6 +22,7 @@ export const ACTION_MEANING: Record<ActionKind, string> = {
   malware: 'known malicious code, or a version npm removed',
   tampered: 'the lockfile fetches something the project did not ask for',
   hijack: 'looks like a takeover, no advisory confirms it yet',
+  missing: 'npm never had it: a typing mistake, or a lockfile merged or edited wrongly',
   kev: 'a vulnerability attackers already use',
   advisory: 'known vulnerabilities',
 };
@@ -44,7 +46,7 @@ export interface Action {
   finding: Finding;
 }
 
-const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'kev', 'advisory'];
+const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'missing', 'kev', 'advisory'];
 const SUMMARY_MAX = 80;
 /** Advisories described for one vulnerable package; the rest are counted. */
 const SHOWN_MAX = 3;
@@ -59,13 +61,14 @@ export function planActions(report: Report): Action[] {
 
 /**
  * Why a finding fails, in the order that decides what to do first: malware (an advisory, or
- * npm removed the version), a lockfile URL that is not what it should be, a likely takeover,
- * a KEV vulnerability, signals that only add up together, and then a vulnerability.
+ * npm removed the version), a lockfile URL that is not what it should be, a version npm never
+ * had (there is no release to compare or pin), a likely takeover, a KEV vulnerability, signals that only add up together, and then a vulnerability.
  */
 export function actionKind(finding: Finding): ActionKind {
   const f = remaining(finding);
   if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
   if (f.signals.some(isUrlSignal)) return 'tampered';
+  if (f.signals.some((s) => s.code === 'never-published')) return 'missing';
   const lockfile = points(f.signals.filter(isLockfileSignal));
   const registry = points(f.signals.filter((s) => !isLockfileSignal(s)));
   if (registry >= SUSPECT_THRESHOLD) return 'hijack';
@@ -143,6 +146,19 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
           ...(registrySignals.some((s) => s.code === 'new-install-script')
             ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
             : []),
+        ],
+      };
+    }
+    case 'missing': {
+      const log = `git log -p -- ${shellQuote(lockfile)}`;
+      return {
+        ...base,
+        commands: [log],
+        why: registrySignals.map((s) => clean(s.text)),
+        steps: [
+          `Do not install it: whoever publishes it first decides what you get. Check the name and the version${parents ? ` that ${parents} asks for` : isDirect(f) ? ' in package.json' : ''}.`,
+          `Find the change: ${log}`,
+          'Then regenerate the lockfile from package.json and review the diff.',
         ],
       };
     }
