@@ -465,7 +465,8 @@ settings of the `.npmrc` next to the lockfile and of the user config npm reads
 in the `.yarnrc.yml` next to it, also under `npmScopes`; `$npm_config_registry`; and every
 `--registry <url>`. A registry that only a file of the project names is trusted with a
 warning, because a change to the lockfile can change that file as well; `--registry <url>`
-confirms it. On npmjs and yarnpkg a tarball path must be exactly
+confirms it. No public mirror is trusted by default: the report prints the option to add, such as
+`--registry https://registry.npmmirror.com`, for a registry that you do use. On npmjs and yarnpkg a tarball path must be exactly
 `<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.

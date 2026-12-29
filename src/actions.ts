@@ -133,6 +133,7 @@ export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: P
       const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
       const log = `git log -p ${search}-- ${shellQuote(lockfile)}`;
       const asker = signals.some((s) => s.code === 'lockfile-undeclared-url') ? claimedParent(f) : undefined;
+      const foreign = foreignRegistry(f);
       return {
         ...base,
         commands: [log],
@@ -146,7 +147,10 @@ export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: P
           ...(asker
             ? [`Compare with the package.json that ${asker} has on the registry. If it asks for this same source and you trust it, accept the finding with --allowlist (package, code and URL).`]
             : []),
-          'Then regenerate the lockfile from package.json and review the diff.',
+          ...(foreign
+            ? [`Only if you know this registry and your project uses it on purpose, trust it: scan with --registry ${foreign}`]
+            : []),
+          `${foreign ? 'Otherwise' : 'Then'} regenerate the lockfile from package.json and review the diff.`,
         ],
       };
     }
@@ -267,6 +271,17 @@ function transitiveParents(f: Finding): string | undefined {
 function claimedParent(f: Finding): string | undefined {
   const parent = f.paths.length === 1 ? f.introducedPath?.at(-2) : undefined;
   return parent === undefined ? undefined : clean(parent, 80);
+}
+
+/**
+ * The registry of a `lockfile-foreign-host` URL, as `--registry` takes it: what comes before
+ * the package's path, or else the host. Always https, so that a plain `http://` still counts.
+ */
+function foreignRegistry(f: Finding): string | undefined {
+  const url = f.signals.find((s) => s.code === 'lockfile-foreign-host')?.url;
+  if (url === undefined || !SAFE_URL.test(url)) return undefined;
+  const at = url.indexOf(`/${f.name}/-/`);
+  return `https://${at > 0 ? url.slice(0, at) : url.split('/', 1)[0]}`;
 }
 
 function viaText(f: Finding): string | undefined {
