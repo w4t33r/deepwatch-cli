@@ -202,12 +202,12 @@ says `malware according to GitHub, not OSV`. In the JSON report, that advisory h
 `"source": "github"`; an advisory without `source` comes from OSV.
 
 Only packages from npmjs are asked about there: not those from another registry, from a scope
-that `.npmrc` sends elsewhere, or with a URL that failed the [lockfile checks](#lockfile-checks).
-A lockfile without URLs (pnpm, Yarn 2+, Bun) does not say where a package comes from, so nothing
-is asked for it when another default registry is configured, or when npmjs does not have it. A
-warning says how many packages were not asked about because they come from another registry. If
-the endpoint fails or answers something unexpected, a warning says for how many packages only
-OSV was checked.
+that `.npmrc` or `.yarnrc.yml` sends elsewhere, or with a URL that failed the [lockfile
+checks](#lockfile-checks). A lockfile without URLs (pnpm, Yarn 2+, Bun) does not say where a
+package comes from, so nothing is asked for it when another default registry is configured,
+when a registry setting cannot be read, or when npmjs does not have it. A warning says how many
+packages were not asked about because they come from another registry. If the endpoint fails or
+answers something unexpected, a warning says for how many packages only OSV was checked.
 
 ## Hijack signals
 
@@ -597,7 +597,7 @@ deepwatch has no server of its own and sends no telemetry. A scan asks these ser
 | The registry each package was resolved from | the names and versions of its own packages: a `HEAD` request per tarball, at most once a day for versions older than the cooldown, and metadata for recent ones | removed versions, hijack signals |
 | The same registry | which versions looked suspicious: deepwatch downloads the tarball and the previous version's, unless you pass `--no-content` | package contents |
 | npmjs, about packages from a private registry | the name and version, and if npmjs does not have that version, the name again. A version that npmjs has too is not asked about again, unless `.npmrc` sends its scope to the private registry | dependency confusion |
-| npmjs, its bulk advisory endpoint | the names and versions of the packages from npmjs, on every scan, up to 1,000 names per request. Never a package from another registry or from a scope that `.npmrc` sends elsewhere | malware that OSV does not list |
+| npmjs, its bulk advisory endpoint | the names and versions of the packages from npmjs, on every scan, up to 1,000 names per request. Never a package from another registry or from a scope that `.npmrc` or `.yarnrc.yml` sends elsewhere | malware that OSV does not list |
 | CISA (or its GitHub mirror) and the EPSS host | nothing about your project: the same complete files for everyone, and only when an advisory has a CVE | exploited vulnerabilities, exploit probability |
 
 - pnpm, Yarn 2+ and Bun lockfiles usually do not say which registry a package came from, so
