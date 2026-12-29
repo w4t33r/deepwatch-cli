@@ -1,5 +1,22 @@
+import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { realName } from './spec.ts';
+
+/** `sha512-<base64>`, with or without options (`?...`). */
+const HASH = /^(?:sha512|sha384|sha256|sha1|md5)-[A-Za-z0-9+/]+={0,2}(?:\?\S*)?$/;
+
+/**
+ * The integrity an entry records, or undefined when it has none. Installers skip a hash they
+ * cannot read, and with no other they install unverified: one that holds nothing to compare
+ * with is an error. `where` names the entry.
+ */
+export function readIntegrity(value: unknown, where: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim().split(/\s+/).some((h) => HASH.test(h))) {
+    throw new InputError(`${where} has an integrity that is no hash`);
+  }
+  return value;
+}
 
 export interface Entry {
   name: string;
@@ -26,18 +43,25 @@ export interface LockfileData {
   entries: Entry[];
   /**
    * Dependency specs of the project itself (root and workspaces: `^1.2.0`, `npm:ms@2.0.0`, a
-   * URL, ...). Specs of dependencies of dependencies are left out: only the lockfile records
-   * them, so whoever edits the lockfile could add one.
+   * URL, ...) as the lockfile repeats them. A frozen install does not always compare them
+   * with package.json, so with one at hand its specs count instead: `projectDeps`. Specs of
+   * dependencies of dependencies are left out: nothing else records them.
    */
   specs: Set<string>;
   /** Names of the project's own dependencies (the real names behind npm aliases). */
   directNames: Set<string>;
   /**
    * What the lockfile installs for each dependency of the project: the name and spec the
-   * project asks for, and the `Entry.path` it gets. Empty for Yarn 1, which
-   * records no roots: there the tarball URL must name the package.
+   * project asks for, and the `Entry.path` it gets. For Yarn, whose entries list the specs
+   * they answer, every spec in the lockfile.
    */
   direct: DirectEntry[];
+  /** The project's own folders in the lockfile, relative to it: `` for the root, `packages/a`. */
+  folders: string[];
+  /** The entry that `name` gets in one of those folders, where the format can tell (npm). */
+  installed?: (folder: string, name: string) => string | undefined;
+  /** Folders installed as packages (npm `link` entries, workspaces included): name and folder. */
+  links: Array<{ name: string; folder: string }>;
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }
@@ -64,7 +88,8 @@ export interface DepGraphData {
 /**
  * Collects lockfile entries into unique name@version packages. Copies of one version
  * are merged: a single prod copy makes it prod, a single required copy makes it
- * required, and any copy with an install script marks it.
+ * required, and any copy with an install script marks it. When copies come from different
+ * sources, the registry's counts: advisories and the registry checks apply to it.
  */
 export class PackageCollector {
   readonly #byId = new Map<string, LockedPackage>();
@@ -72,6 +97,8 @@ export class PackageCollector {
   readonly #specs = new Set<string>();
   readonly #direct = new Set<string>();
   readonly #directEntries: DirectEntry[] = [];
+  readonly #folders = new Set<string>();
+  readonly #links: LockfileData['links'] = [];
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -85,11 +112,19 @@ export class PackageCollector {
     const seen = this.#byId.get(id);
     if (seen) {
       if (!seen.paths.includes(e.path)) seen.paths.push(e.path);
+      if (e.source === 'registry' && seen.source !== 'registry') {
+        // A copy from a folder or git must not keep the registry's copy from being checked.
+        seen.source = e.source;
+        replace(seen, 'resolved', e.resolved);
+        replace(seen, 'integrity', e.integrity);
+      }
       seen.dev &&= e.dev;
       seen.optional &&= e.optional;
       seen.hasInstallScript ||= e.hasInstallScript === true;
-      seen.resolved ??= e.resolved;
-      seen.integrity ??= e.integrity;
+      if (e.source === seen.source) {
+        seen.resolved ??= e.resolved;
+        seen.integrity ??= e.integrity;
+      }
       return;
     }
     const pkg: LockedPackage = {
@@ -115,6 +150,16 @@ export class PackageCollector {
   direct(name: string, spec?: unknown): void {
     if (name === '') return;
     this.#direct.add(typeof spec === 'string' ? realName(name, spec) : name);
+  }
+
+  /** Record a folder of the project itself. */
+  folder(path: string): void {
+    this.#folders.add(path === '.' ? '' : path);
+  }
+
+  /** Record a folder installed as a package. */
+  link(name: string, folder: string): void {
+    this.#links.push({ name, folder });
   }
 
   /** Record which entry a dependency of the project gets. */
@@ -144,9 +189,16 @@ export class PackageCollector {
       specs: new Set(this.#specs),
       directNames: new Set(this.#direct),
       direct: [...this.#directEntries],
+      folders: [...this.#folders],
+      links: [...this.#links],
       ...(this.#graph && { graph: this.#graph }),
     };
   }
+}
+
+function replace(pkg: LockedPackage, field: 'resolved' | 'integrity', value: string | undefined): void {
+  if (value === undefined) delete pkg[field];
+  else pkg[field] = value;
 }
 
 function compare(a: string, b: string): number {

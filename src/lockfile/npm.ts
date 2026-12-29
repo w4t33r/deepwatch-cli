@@ -1,7 +1,8 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
-import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
+import { isExactVersion } from './spec.ts';
 
 /** The fields of a `packages` entry that deepwatch reads. */
 interface NpmLockEntry {
@@ -65,19 +66,27 @@ export function readNpmLockfile(text: string): LockfileData {
     const entry = raw as NpmLockEntry;
     const installedAs = nameFromPath(path);
     if (installedAs === undefined) {
-      // The root and workspace folders: the project's own package.json files. npm ci checks
-      // them against package.json; the specs of dependencies below them it cannot check.
+      // The root and workspace folders: the project's own package.json files, repeated. npm ci
+      // compares the installed versions with package.json, not these specs.
+      out.folder(path);
       for (const field of DEP_FIELDS) out.specsOf(raw[field]);
       continue;
     }
-    if (entry.link === true) continue;
+    if (entry.link === true) {
+      out.link(installedAs, typeof entry.resolved === 'string' ? entry.resolved : '');
+      continue;
+    }
 
     const name = typeof entry.name === 'string' ? entry.name : installedAs;
     if (typeof entry.version !== 'string' || entry.version === '') {
       throw new InputError(`package-lock.json: entry "${path}" has no version`);
     }
     const resolved = typeof entry.resolved === 'string' ? entry.resolved : undefined;
-    const integrity = typeof entry.integrity === 'string' ? entry.integrity : undefined;
+    const integrity = readIntegrity(entry.integrity, `package-lock.json: entry "${path}"`);
+    // Without `resolved`, npm fetches `name@version`, and a URL, a range or a tag there is a spec as well.
+    if (resolved === undefined && !isExactVersion(entry.version)) {
+      throw new InputError(`package-lock.json: entry "${path}" has "${entry.version}" for a version`);
+    }
     const bin = binCommands(name, entry.bin);
     out.add({
       name,
@@ -93,28 +102,30 @@ export function readNpmLockfile(text: string): LockfileData {
       ...(bin.length > 0 && { bin }),
     });
   }
-  return out.data();
+  return { ...out.data(), installed: (folder, name) => installedPath(packages, folder, name) };
+}
+
+/** Where Node finds `name` from `from`: `node_modules/<name>` there, then in each folder above. */
+function installedPath(packages: Record<string, unknown>, from: string, name: string): string | undefined {
+  let dir = from;
+  for (;;) {
+    const candidate = `${dir === '' ? '' : `${dir}/`}${NODE_MODULES}${name}`;
+    if (Object.hasOwn(packages, candidate)) return candidate;
+    if (dir === '') return undefined;
+    const at = dir.lastIndexOf(`/${NODE_MODULES}`);
+    // Up one level: `a/node_modules/b` -> `a`; `node_modules/a` or a workspace folder -> the root.
+    dir = at !== -1 ? dir.slice(0, at) : '';
+  }
 }
 
 /**
- * The graph by install path, resolved the way Node finds a module: `node_modules/<dep>`
- * below the dependent, then below each folder above it. A workspace link points to its
+ * The graph by install path, resolved the way Node finds a module. A workspace link points to its
  * folder; the root's and the workspace folders' dependencies are the roots.
  */
 function npmGraph(packages: Record<string, unknown>, out: PackageCollector): DepGraphData {
   const edges = new Map<string, string[]>();
   const roots: string[] = [];
-  const resolve = (from: string, name: string): string | undefined => {
-    let dir = from;
-    for (;;) {
-      const candidate = `${dir === '' ? '' : `${dir}/`}${NODE_MODULES}${name}`;
-      if (candidate in packages) return candidate;
-      if (dir === '') return undefined;
-      const at = dir.lastIndexOf(`/${NODE_MODULES}`);
-      // Up one level: `a/node_modules/b` -> `a`; `node_modules/a` or a workspace folder -> the root.
-      dir = at !== -1 ? dir.slice(0, at) : '';
-    }
-  };
+  const resolve = (from: string, name: string) => installedPath(packages, from, name);
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) continue;
     if (raw['link'] === true && typeof raw['resolved'] === 'string') {

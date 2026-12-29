@@ -44,7 +44,7 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 6: an executable whose name only got another version number is not new (analyze.ts). */
+/** 6: agent settings that only list permissions, and an executable renamed for its version (analyze.ts), do not count. */
 const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;

@@ -69,9 +69,11 @@ function checks(report: Report, c: Paint): string[] {
     ...(kev > 0 ? [`${kev} exploited in the wild`] : []),
   ];
   const removed = report.findings.filter((f) => f.signals.some((x) => x.code === 'removed')).length;
+  const missing = report.findings.filter((f) => f.signals.some((x) => x.code === 'never-published')).length;
   const taken = planActions(report).filter((a) => a.kind === 'hijack').length;
   const unusual = [
     ...(removed > 0 ? [`${removed} removed by npm`] : []),
+    ...(missing > 0 ? [`${missing} never published`] : []),
     ...(taken > 0 ? [`${taken} likely taken over`] : []),
   ];
   return [
@@ -90,7 +92,7 @@ function checks(report: Report, c: Paint): string[] {
         : 'none known for these versions',
     ),
     line(
-      mark(s.flagged, taken > 0 || failing.some((f) => f.signals.some((x) => x.code === 'removed'))),
+      mark(s.flagged, taken > 0 || failing.some((f) => f.signals.some((x) => x.code === 'removed' || x.code === 'never-published'))),
       'Registry',
       s.flagged > 0
         ? `${count(s.flagged, 'package')} with something unusual${unusual.length > 0 ? `: ${unusual.join(', ')}` : ''}`

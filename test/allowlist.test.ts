@@ -140,11 +140,11 @@ describe('applyAllowlist', () => {
   });
 
   it('never allows malware or a version npm removed', () => {
-    const f = finding([adv('MAL-1', { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed', 60)]);
-    const warnings = applyAllowlist([f], [entry(['MAL-1', 'CVE-2026-9', 'removed'])], 'suspect', NOW);
+    const f = finding([adv('MAL-1', { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed', 60), sig('never-published', 60)]);
+    const warnings = applyAllowlist([f], [entry(['MAL-1', 'CVE-2026-9', 'removed', 'never-published'])], 'suspect', NOW);
     assert.equal(f.failing, true);
     assert.equal(f.allowed, undefined);
-    assert.equal(warnings.filter((w) => w.includes('cannot be allowed')).length, 3);
+    assert.equal(warnings.filter((w) => w.includes('cannot be allowed')).length, 4);
   });
 
   it('allows a lockfile URL only as that URL', () => {
