@@ -1,5 +1,5 @@
 import { glob, readFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
@@ -56,7 +56,8 @@ interface Registry {
  * - a registry-shaped URL on another host: `lockfile-foreign-host`;
  * - any other URL, git repository or local tarball that the project did not ask for:
  *   `lockfile-undeclared-url`;
- * - another package in place of a direct dependency: `lockfile-name-mismatch`;
+ * - another package in place of a direct dependency, or of any one in a yarn.lock:
+ *   `lockfile-name-mismatch`;
  * - plain http: `lockfile-http`;
  * - a registry package without an integrity hash, in a lockfile that records them:
  *   `lockfile-no-integrity` (npm would install it unverified).
@@ -119,8 +120,8 @@ interface Declared {
 /**
  * Direct dependencies whose entry is another package: the project asks for `lodash@^4`,
  * the lockfile installs `evil-pkg` under that name, and frozen installs do not compare the
- * two. Only direct ones: the specs of dependencies are written nowhere but in the lockfile,
- * and their aliases are common (`string-width-cjs`).
+ * two. The specs of dependencies are written nowhere but in the lockfile, and their aliases
+ * are common (`string-width-cjs`): only a yarn.lock names the spec with each entry.
  */
 function replaced(
   entries: readonly Entry[],
@@ -134,7 +135,7 @@ function replaced(
     const entry = byPath.get(to);
     const wanted = realName(name, spec);
     if (!entry || !isRegistrySpec(spec) || entry.name === wanted || aliases.has(entry.name)) return [];
-    const text = `lockfile installs ${clean(entry.name, 60)} for ${clean(wanted, 60)}, which the project asks for`;
+    const text = `lockfile installs ${clean(entry.name, 60)} where ${clean(wanted, 60)} is asked for`;
     return [{ entry, signal: signal('lockfile-name-mismatch', text, LOCKFILE_POINTS.nameMismatch) }];
   });
 }
@@ -172,7 +173,8 @@ function entrySignals(
     later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile', LOCKFILE_POINTS.noIntegrity));
   }
   if (e.resolved === undefined) return later;
-  const url = e.source === 'git' || e.source === 'file' ? undefined : parseUrl(e.resolved);
+  // A URL is judged as one even where the lockfile also names a folder: it is what gets fetched.
+  const url = e.source === 'git' ? undefined : parseUrl(e.resolved);
   if (url === undefined) {
     const undeclared = undeclaredSource(e, declared);
     return undeclared ? [undeclared, ...later] : later;
@@ -385,34 +387,41 @@ export function yarnrcRegistries(text: string, env: Env): ReturnType<typeof npmr
 /** Workspace folders read at most: the patterns come from the repository being checked. */
 const MAX_WORKSPACES = 1000;
 
+export interface ManifestDeps {
+  /** Whether there is a readable package.json next to the lockfile. */
+  found: boolean;
+  specs: string[];
+  /** Real names behind npm aliases. */
+  names: string[];
+  /** `folder` is relative to the lockfile, `` for the root. */
+  pairs: Array<{ folder: string; name: string; spec: string }>;
+  /** Folders that package.json lists as `workspaces`, without those only the lockfile names. */
+  workspaces: string[];
+}
+
 /**
- * Dependency specs and names (real names behind npm aliases) of the package.json next to
- * the lockfile and of its `workspaces`, plus the specs of its overrides and resolutions.
- * Yarn 1 records none of these itself. No package.json gives none; one that cannot be read
- * gives none and a warning.
+ * Dependency specs and names of the package.json next to the lockfile, of its `workspaces`
+ * and of the `folders` the lockfile lists, plus the specs of overrides, resolutions and
+ * catalogs. No package.json gives none; one that cannot be read gives none and a warning.
  */
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
-): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }>; workspaces: string[] }> {
+  folders: readonly string[] = [],
+): Promise<ManifestDeps> {
   const root = dirname(lockfile);
-  const out = {
-    specs: [] as string[],
-    names: [] as string[],
-    pairs: [] as Array<{ name: string; spec: string }>,
-    /** Folders of the project's workspaces, relative to the lockfile. */
-    workspaces: [] as string[],
-  };
+  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [], workspaces: [] };
   const manifest = await readManifest(join(root, 'package.json'), warnings);
   if (!manifest) return out;
-  const manifests = [manifest];
-  for (const file of await workspaceManifests(root, manifest['workspaces'], warnings)) {
-    const workspace = await readManifest(file, warnings);
-    if (!workspace) continue;
-    manifests.push(workspace);
-    out.workspaces.push(relative(root, dirname(file)).replaceAll('\\', '/'));
+  out.found = true;
+  const manifests: Array<[string, Record<string, unknown>]> = [['', manifest]];
+  const { declared, all } = await workspaceFolders(root, manifest['workspaces'], folders, warnings);
+  out.workspaces = declared;
+  for (const folder of all) {
+    const workspace = await readManifest(join(root, folder, 'package.json'), warnings);
+    if (workspace) manifests.push([folder, workspace]);
   }
-  for (const m of manifests) {
+  for (const [folder, m] of manifests) {
     for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
       const deps = m[field];
       if (!isObject(deps)) continue;
@@ -420,15 +429,58 @@ export async function manifestDeps(
         if (typeof spec !== 'string') continue;
         out.specs.push(spec);
         out.names.push(realName(name, spec));
-        out.pairs.push({ name, spec });
+        out.pairs.push({ folder, name, spec });
       }
     }
   }
   const pnpm = manifest['pnpm'];
-  for (const forced of [manifest['overrides'], manifest['resolutions'], isObject(pnpm) ? pnpm['overrides'] : undefined]) {
-    out.specs.push(...nestedStrings(forced));
+  const workspaces = isObject(manifest['workspaces']) ? manifest['workspaces'] : {};
+  const forced = [
+    manifest['overrides'], manifest['resolutions'], isObject(pnpm) ? pnpm['overrides'] : undefined,
+    manifest['catalog'], manifest['catalogs'], workspaces['catalog'], workspaces['catalogs'],
+  ];
+  for (const file of ['pnpm-workspace.yaml', '.yarnrc.yml']) {
+    const settings = await readSettings(join(root, file), warnings);
+    forced.push(settings['overrides'], settings['catalog'], settings['catalogs']);
   }
+  for (const value of forced) out.specs.push(...nestedStrings(value));
   return out;
+}
+
+/**
+ * The project's own specs, and what the lockfile installs for them. From the package.json
+ * files whenever there is one: the lockfile only repeats them, and npm, pnpm and Bun do not
+ * all notice when it says something else or lists folders that do not exist.
+ */
+export function projectDeps(
+  lock: Pick<LockfileData, 'specs' | 'direct' | 'installed'>,
+  manifest: ManifestDeps,
+): { specs: Set<string>; direct: DirectEntry[] } {
+  if (!manifest.found) return { specs: lock.specs, direct: lock.direct };
+  const { installed } = lock;
+  const direct = installed
+    ? manifest.pairs.flatMap(({ folder, name, spec }) => {
+        const to = installed(folder, name);
+        return to === undefined ? [] : [{ name, spec, to }];
+      })
+    : lock.direct;
+  return { specs: new Set(manifest.specs), direct };
+}
+
+/** Settings of pnpm or Yarn that can hold dependency specs; none and a warning if unreadable. */
+async function readSettings(file: string, warnings: string[]): Promise<Record<string, unknown>> {
+  try {
+    const text = await readFile(file, 'utf8');
+    if (!/^(?:overrides|catalogs?):/m.test(text)) return {};
+    const doc: unknown = parseYaml(text, file);
+    return isObject(doc) ? doc : {};
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      const why = err instanceof InputError ? whereUnreadable(err) : (err as Error).message;
+      warnings.push(`cannot read ${file}: ${why}; URLs in its overrides and catalogs are not known`);
+    }
+    return {};
+  }
 }
 
 /**
@@ -454,30 +506,48 @@ async function readManifest(file: string, warnings: string[]): Promise<Record<st
     return isObject(doc) ? doc : undefined;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      warnings.push(`cannot read ${file}: ${(err as Error).message}`);
+      // The message of JSON.parse quotes the file, which may hold a URL with a token.
+      warnings.push(`cannot read ${file}: ${err instanceof SyntaxError ? 'not valid JSON' : (err as Error).message}`);
     }
     return undefined;
   }
 }
 
-/** The package.json files of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1), below `root` only. */
-async function workspaceManifests(root: string, workspaces: unknown, warnings: string[]): Promise<string[]> {
+/**
+ * The folders of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1) and those the
+ * lockfile lists (pnpm keeps the patterns elsewhere), below `root` only.
+ */
+async function workspaceFolders(
+  root: string,
+  workspaces: unknown,
+  listed: readonly string[],
+  warnings: string[],
+): Promise<{ declared: string[]; all: string[] }> {
   const list = isObject(workspaces) ? workspaces['packages'] : workspaces;
+  const below = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..');
   const patterns = (Array.isArray(list) ? list : []).filter(
-    (p): p is string => typeof p === 'string' && !p.startsWith('!') && !isAbsolute(p) && !p.split(/[\\/]/).includes('..'),
+    (p): p is string => typeof p === 'string' && !p.startsWith('!') && below(p),
   );
   const found = new Set<string>();
   const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
   for (const pattern of patterns) {
     for await (const file of glob(`${pattern.replace(/\/+$/, '')}/package.json`, { cwd: root, exclude: skip })) {
-      if (found.size >= MAX_WORKSPACES) {
-        warnings.push(`more than ${MAX_WORKSPACES} workspace folders: the rest were not read`);
-        return [...found];
-      }
-      found.add(join(root, file));
+      if (found.size >= MAX_WORKSPACES) return { declared: [...found], all: tooMany(found, warnings) };
+      found.add(dirname(file).replaceAll('\\', '/'));
     }
   }
-  return [...found].sort();
+  const declared = [...found];
+  for (const folder of listed) {
+    if (folder === '' || !below(folder) || skip(folder)) continue;
+    if (!found.has(folder) && found.size >= MAX_WORKSPACES) return { declared, all: tooMany(found, warnings) };
+    found.add(folder);
+  }
+  return { declared, all: [...found].sort() };
+}
+
+function tooMany(found: ReadonlySet<string>, warnings: string[]): string[] {
+  warnings.push(`more than ${MAX_WORKSPACES} workspace folders: the rest were not read`);
+  return [...found];
 }
 
 /** Every string in nested objects: npm overrides nest by dependent. */

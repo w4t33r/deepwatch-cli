@@ -7,6 +7,19 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Security
+
+- `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
+  read differently than pnpm and Yarn do. Package managers do not write such files.
+- Lockfile entries are read the way the package manager installs them. Several forms that
+  package managers accept but do not write themselves made a scan look at another version or URL
+  than the one installed. They are now checked as installed, or refused (exit 2).
+- With a `package.json` next to the lockfile, only the URLs, git repositories and aliases that
+  the project's `package.json` files, overrides and catalogs name count as asked for. What the
+  lockfile repeats of them is no longer trusted: not every package manager checks it.
+- `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
+  because npm installs from that one.
+
 ### Added
 
 - Warnings for what a scan does not check: folders installed as packages (`file:vendor/x`, npm
@@ -15,6 +28,12 @@ the hijack points, the report format or exit-code policies; a patch version does
   `.yarnrc.yml` lists them. `--registry <url>` confirms one.
 - For a `yarn.lock`, the registries in the `.yarnrc.yml` next to it (`npmRegistryServer`,
   also under `npmScopes`) are configured registries, as those in `.npmrc` are.
+
+### Changed
+
+- `lockfile-name-mismatch` covers every entry of a `yarn.lock`, not only direct dependencies.
+- A package that Yarn 2+ patches is checked under its own name, also when it is installed under
+  another one (`typescript` as a patched `@typescript/typescript6`).
 
 ## [0.5.1] - 2026-12-29
 

@@ -418,14 +418,15 @@ confirms it. On npmjs and yarnpkg a tarball path must be exactly
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.
 
-What the project asks for comes from the lockfile's root and workspaces (npm, pnpm, Bun,
-Yarn 2+) and from the `package.json` next to the lockfile, its `workspaces`, `overrides`
-and `resolutions`: a frozen install checks those against `package.json`. It does not
-check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git repository or
-a tarball that an edited entry points to, and every one of them, npm 12, pnpm 12 and
-Yarn 4 included, installs another package under the name of the one asked for. The
-dependency specs that a dependency's entry claims are only written in the lockfile, so
-they are not trusted: a registry package that depends on a plain URL is flagged too,
+What the project asks for comes from the `package.json` next to the lockfile and those of
+its workspaces, with their `overrides` and `resolutions`, and from the overrides and
+catalogs in `pnpm-workspace.yaml` and `.yarnrc.yml`. A lockfile repeats these specs, but
+not every package manager compares the two, so the copy counts only when there is no
+`package.json` next to the lockfile. Nor do they check that the entry matches: npm 11,
+pnpm 9, Yarn 1 and Bun install a git repository or a tarball that an edited entry points
+to, and every one of them, npm 12, pnpm 12 and Yarn 4 included, installs another package
+under the name of the one asked for. The dependency specs that a dependency's entry
+claims are only written in the lockfile, so they are not trusted: a registry package that depends on a plain URL is flagged too,
 which is also how some malware fetches its payload from outside the registry.
 
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
@@ -566,6 +567,37 @@ KEV and EPSS (about 8 MB) are re-downloaded after 24 hours. A download is checke
 it replaces the cache; if it fails, the old cache is used and the report says so.
 KEV/EPSS are loaded only when an advisory has a CVE, so a clean lockfile needs no cache
 at all.
+
+## What leaves your machine
+
+deepwatch has no server of its own and sends no telemetry. A scan asks these services:
+
+| Who | What it learns | Why |
+| --- | --- | --- |
+| [OSV](https://osv.dev) (`api.osv.dev`) | the name and version of **every** registry package in the lockfile, dev dependencies and packages from a private registry included, on every scan; then the ids of the advisories found | known vulnerabilities and malware |
+| The registry each package was resolved from | the names and versions of its own packages: a `HEAD` request per tarball, at most once a day for versions older than the cooldown, and metadata for recent ones | removed versions, hijack signals |
+| The same registry | which versions looked suspicious: deepwatch downloads the tarball and the previous version's, unless you pass `--no-content` | package contents |
+| npmjs, about packages from a private registry | the name and version, and if npmjs does not have that version, the name again. A version that npmjs has too is not asked about again, unless `.npmrc` sends its scope to the private registry | dependency confusion |
+| CISA (or its GitHub mirror) and the EPSS host | nothing about your project: the same complete files for everyone, and only when an advisory has a CVE | exploited vulnerabilities, exploit probability |
+
+- pnpm, Yarn 2+ and Bun lockfiles usually do not say which registry a package came from, so
+  npmjs is asked about it, private packages included.
+- `registry.yarnpkg.com` is an alias of npmjs: deepwatch asks npmjs instead.
+- Not sent: the lockfile itself, its path, the name of your project, and the credentials in
+  `.npmrc`. deepwatch reads only registry addresses from that file.
+- Dependencies from git, a folder or a plain URL are not looked up anywhere. A lockfile URL
+  that is not what it should be (see [Lockfile checks](#lockfile-checks)) is never requested,
+  but OSV is still asked about that name and version.
+- `deepwatch inspect` asks the same services about its one package, and always reads that
+  package's full metadata. `deepwatch update` only downloads the KEV and EPSS files.
+
+**`--offline` does not stop the requests about your packages.** It takes KEV and EPSS from
+the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV and
+the registries are still asked.
+
+**`--osv-url <url>`** sends all OSV requests to your own mirror instead, and nothing to
+`api.osv.dev`. The mirror has to answer `POST /v1/querybatch` and `GET /v1/vulns/{id}` the way
+OSV does. No option turns off the questions to npmjs about packages from a private registry.
 
 ## Versions and releases
 
