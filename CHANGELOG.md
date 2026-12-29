@@ -13,15 +13,15 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   conclusive (fails alone), sufficient (code that looks like malware: fails alone too), strong
   (fails with any other), weak (fails with a weak one of another kind) or timing (only confirms a
   strong one); the README has the [rule and the tables](README.md#what-fails). On 3,780
-  releases of popular packages this fails 0.90% within an hour of publishing, instead of 2.78%.
+  releases of popular packages this fails 0.8% within an hour of publishing, instead of 2.8%.
 - A release within the cooldown without provenance, when the version before had it, still fails.
   The report now says what is known and what is not, and prints the `--allowlist` entry that
   accepts the risk for that one version; the reason is left for you to write.
 - What the [package contents](README.md#package-contents) show fails without a second signal, also
   after the cooldown: obfuscated code, a payload in `binding.gyp`, install-time code that newly does
   what malware does, and code that on import newly runs decoded code, contacts an address malware
-  uses, deletes itself, or does two suspicious things at once. It is a strong suspicion and not proof, the report says so, and
-  `--allowlist` can accept it. A new executable alone still does not fail.
+  uses, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
+  proof, the report says so, and `--allowlist` can accept it. A new executable alone still does not fail.
 - `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
   one fact, because every young package grows.

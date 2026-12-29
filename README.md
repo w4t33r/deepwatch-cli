@@ -240,12 +240,20 @@ deepwatch, not comparable to CVSS. It goes by what the signals say together, not
 So a new install script fails in a release within the cooldown, and a new dependency fails
 when the publisher is new too. A strong or weak signal that nothing confirms is reported and
 does not fail, and three signs of when a version came out are one fact, not three. So are the
-signs of a young package that grows: it is new, it gets larger, it gets dependencies. Replayed on 3,780 releases
-of 1,505 popular packages as if each was scanned an hour after it was published, 0.90% fail;
-the sum of points that decided before 0.6.0 failed 2.78%. The JSON report has the level of each
-finding as `hijack` (`conclusive`, `suspect` or `review`, and `because`: the signals that decided),
-and each signal has its `strength`. `hijackScore` and `points` are still there, decide nothing
-and go in 0.7.0.
+signs of a young package that grows: it is new, it gets larger, it gets dependencies.
+
+How often that stops an honest release, on real releases judged as if scanned an hour after they
+were published (nobody checked each of them by hand):
+
+| Releases | Fail | With the sum of points before 0.6.0 |
+| --- | --- | --- |
+| 3,780 of popular packages | 0.8% | 2.8% |
+| 1,448 of little-used packages | 2.4% | 5.2% |
+| 1,703 first versions of new packages | 3.9% | 11.9% |
+
+The JSON report has the level of each finding as `hijack` (`conclusive`, `suspect` or `review`,
+and `because`: the signals that decided), and each signal has its `strength`. `hijackScore` and
+`points` are still there, decide nothing and go in 0.7.0.
 
 **Lost provenance** fails in a release within the cooldown. CI built and published the version
 before with provenance, and this one has none: a maintainer may have published it by hand, or
