@@ -228,6 +228,12 @@ export function normalizeBase(url: string): string | undefined {
   return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/*$/, '/')}`;
 }
 
+/** A registry for a message, without its path: some registries take a token there. */
+function hostOnly(base: string): string {
+  const { origin, pathname } = new URL(base);
+  return `${origin}/${pathname === '/' ? '' : '...'}`;
+}
+
 export interface RegistryConfig {
   /** Base URLs, DEFAULT_REGISTRIES first. */
   registries: string[];
@@ -288,10 +294,10 @@ export async function allowedRegistries(
       const base = normalizeBase(url);
       // A variable's value may be a secret: only a value that the file itself spells out is shown.
       const literal = text.includes(url);
-      if (base === undefined) warnings.push(`${file}: registry ${literal ? `"${clean(url, 80)}"` : 'set by a variable'} is not an http(s) URL; ignored`);
+      if (base === undefined) warnings.push(`${file}: a registry is not an http(s) URL; ignored`);
       else if (!own.includes(file)) found.push(base);
       else if (!named.has(base)) {
-        named.set(base, `${literal ? base : 'one set by a variable'} (${basename(file)})`);
+        named.set(base, `${literal ? hostOnly(base) : 'one set by a variable'} (${basename(file)})`);
       }
     }
   }
@@ -299,7 +305,7 @@ export async function allowedRegistries(
   const unconfirmed = [...named].filter(([base]) => !found.includes(base)).map(([, text]) => text);
   if (unconfirmed.length > 0) {
     warnings.push(
-      `trusted as a registry only because a file of the project names it: ${unconfirmed.join(', ')}; ` +
+      `trusted as a registry only because a file of the project names it: ${[...new Set(unconfirmed)].join(', ')}; ` +
         'make sure that it is yours, --registry <url> or your own npm settings confirm it',
     );
   }

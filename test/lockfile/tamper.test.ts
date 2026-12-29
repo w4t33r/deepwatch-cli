@@ -326,8 +326,8 @@ describe('allowedRegistries', () => {
       'https://npm.pkg.github.com/',
       'https://project.example/npm/',
     ]);
-    assert.equal(got.warnings[0], `${join(dir, '.npmrc')}: registry "not a url" is not an http(s) URL; ignored`);
-    assert.match(got.warnings[1] ?? '', /only because a file of the project names it: https:\/\/project\.example\/npm\/ \(\.npmrc\);/);
+    assert.equal(got.warnings[0], `${join(dir, '.npmrc')}: a registry is not an http(s) URL; ignored`);
+    assert.match(got.warnings[1] ?? '', /only because a file of the project names it: https:\/\/project\.example\/\.\.\. \(\.npmrc\);/);
     assert.equal(got.warnings.length, 2);
     assert.deepEqual(got.privateScopes, ['@acme']);
   });
@@ -346,6 +346,13 @@ describe('allowedRegistries', () => {
     const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
     assert.ok(secret.registries.includes('https://secret.example/'));
     assert.match(secret.warnings.join(), /names it: one set by a variable \(\.yarnrc\.yml\);/);
+    for (const url of ['https://r.example/s3cret/npm/', 'https://u:s3cret@r.example/', '//u:s3cret@r.example/']) {
+      await writeFile(join(dir, '.npmrc'), `registry=${url}\n`);
+      const { warnings } = await read('package-lock.json');
+      assert.equal(warnings.length, 1);
+      assert.doesNotMatch(warnings.join(), /s3cret/);
+    }
+    await writeFile(join(dir, '.npmrc'), '');
     assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], warnings: [] }, 'npm does not read it');
     await yarnrc("npmRegistryServer: 'https://registry.npmjs.org'\n");
     assert.deepEqual((await read('yarn.lock')).warnings, []);
