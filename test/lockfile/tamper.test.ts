@@ -341,7 +341,7 @@ describe('allowedRegistries', () => {
     assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://a.example/', 'https://npm.jsr.io/']);
     assert.deepEqual(got.privateScopes, ['@jsr']);
     assert.equal(got.warnings.length, 1);
-    assert.match(got.warnings[0] ?? '', /names it: https:\/\/a\.example\/ \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
+    assert.match(got.warnings[0] ?? '', /names it: one set by a variable \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
     assert.deepEqual((await read('yarn.lock', ['https://a.example', 'https://npm.jsr.io/'])).warnings, [], 'confirmed');
     const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
     assert.ok(secret.registries.includes('https://secret.example/'));
@@ -354,6 +354,23 @@ describe('allowedRegistries', () => {
       const bad = await read('yarn.lock');
       assert.deepEqual(bad.registries, DEFAULT_REGISTRIES);
       assert.match(bad.warnings.join(), warning);
+    }
+  });
+
+  it('never prints the value of a variable', async () => {
+    const dir = await tempDir();
+    const env = { TOK: 's3cret', npm_config_userconfig: join(dir, 'user.npmrc') };
+    const values = ['https://host.example/${TOK}/npm/', 'https://${TOK}.example/', 'https://host.example/?t=${TOK}', 'https://u:${TOK}@host.example/', 'ftp://host.example/${TOK}', '${TOK}'];
+    for (const value of values) {
+      await writeFile(join(dir, '.npmrc'), `@a:registry=${value}\n`);
+      await writeFile(join(dir, 'user.npmrc'), `registry=${value}\n`);
+      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: '${value}'\n`);
+      const { warnings } = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
+      assert.doesNotMatch(warnings.join('\n'), /s3cret/i, value);
+      await writeFile(join(dir, 'user.npmrc'), '');
+      const own = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
+      assert.ok(own.warnings.length > 0, value);
+      assert.doesNotMatch(own.warnings.join('\n'), /s3cret/i, value);
     }
   });
 

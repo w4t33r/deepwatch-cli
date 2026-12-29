@@ -286,11 +286,12 @@ export async function allowedRegistries(
     }
     for (const url of urls) {
       const base = normalizeBase(url);
-      if (base === undefined) warnings.push(`${file}: registry "${clean(url, 80)}" is not an http(s) URL; ignored`);
+      // A variable's value may be a secret: only a value that the file itself spells out is shown.
+      const literal = text.includes(url);
+      if (base === undefined) warnings.push(`${file}: registry ${literal ? `"${clean(url, 80)}"` : 'set by a variable'} is not an http(s) URL; ignored`);
       else if (!own.includes(file)) found.push(base);
       else if (!named.has(base)) {
-        // A variable's value may be a secret: only what the file itself says is shown.
-        named.set(base, `${text.includes(new URL(base).host) ? base : 'one set by a variable'} (${basename(file)})`);
+        named.set(base, `${literal ? base : 'one set by a variable'} (${basename(file)})`);
       }
     }
   }
