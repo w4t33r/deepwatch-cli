@@ -4,6 +4,7 @@ import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
+import { withoutPlaceholders } from './content/placeholder.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -160,12 +161,15 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
   const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
-  const [osv, found, confusion] = await Promise.all([
+  const [known, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
-  warnings.push(...confusion.warnings);
+  // As a scan does.
+  const { osv, warnings: placeholders } =
+    opts.content === false || lock?.signals.some(isUrlSignal) ? { osv: known, warnings: [] } : await withoutPlaceholders(known, [pkg], opts.http);
+  warnings.push(...confusion.warnings, ...placeholders);
   const facts = typeof found.facts === 'object' ? found.facts : undefined;
   let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
   if (found.facts === 'no-access') status = 'no-access';

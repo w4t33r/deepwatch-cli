@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { gzipSync } from 'node:zlib';
+
+import { isEmptyPackage } from '../../src/content/placeholder.ts';
+import { inspect } from '../../src/inspect.ts';
+import { scan } from '../../src/scan.ts';
+import { fakeFetch } from '../helpers/fake-fetch.ts';
+import { header, tar, tgz } from '../helpers/tarball.ts';
+
+const VERSION = '0.0.1-security';
+const NPM = 'https://registry.npmjs.org';
+const URL = `${NPM}/fs/-/fs-${VERSION}.tgz`;
+const README = '# Security holding package\n';
+const manifest = (more: object = {}) => JSON.stringify({ name: 'fs', version: VERSION, repository: 'npm/security-holder', ...more });
+const files = (more: object = {}) => ({ 'package.json': manifest(more), 'README.md': README });
+const EMPTY = tgz(files({ main: 'index.js', scripts: { test: 'exit 1' } }));
+const sri = (bytes: Uint8Array) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+const dirs: string[] = [];
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'deepwatch-placeholder-'));
+  dirs.push(dir);
+  return dir;
+}
+after(async () => {
+  for (const d of dirs) await rm(d, { recursive: true, force: true });
+});
+
+describe('isEmptyPackage', () => {
+  it('accepts a package.json that does nothing and a README', () => {
+    assert.equal(isEmptyPackage(EMPTY, 'fs'), true);
+  });
+
+  it('refuses anything that could run, install or hide something', () => {
+    const plain = tar(files());
+    const entries = plain.subarray(0, plain.length - 1024);
+    const bad: Array<[string, Uint8Array]> = [
+      ['an install script', tgz(files({ scripts: { postinstall: 'node x' } }))],
+      ['a dependency', tgz(files({ dependencies: { a: '1' } }))],
+      ['a command', tgz(files({ bin: 'README.md' }))],
+      ['an unknown field', tgz(files({ gypfile: true }))],
+      ['another name', tgz(files({ name: 'other' }))],
+      ['another version', tgz(files({ version: '1.0.0' }))],
+      ['a code file', tgz({ ...files(), 'index.js': '' })],
+      ['a build file', tgz({ 'package.json': manifest(), 'binding.gyp': '{}' })],
+      ['no README', tgz({ 'package.json': manifest() })],
+      ['no JSON', tgz({ 'package.json': 'x', 'README.md': README })],
+      ['a link', gzipSync(Buffer.concat([entries, header('package/index.js', 0, '2'), Buffer.alloc(1024)]))],
+      ['data after the end', gzipSync(Buffer.concat([plain, header('package/index.js', 0, '0')]))],
+      ['a second gzip member', Buffer.concat([gzipSync(plain), gzipSync(tar({ 'index.js': 'x' }))])],
+    ];
+    for (const [label, bytes] of bad) {
+      let empty = false;
+      try {
+        empty = isEmptyPackage(bytes, 'fs');
+      } catch (err) {
+        assert.equal((err as Error).name, 'TarError', label);
+      }
+      assert.equal(empty, false, label);
+    }
+  });
+});
+
+describe('a placeholder that OSV calls malware', () => {
+  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean } = {}) {
+    const version = over.version ?? VERSION;
+    const net = fakeFetch((c) => {
+      if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
+      if (c.url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
+      if (c.method === 'HEAD') return { status: 200, headers: { 'last-modified': 'Tue, 23 Aug 2016 17:56:58 GMT' } };
+      if (c.url.endsWith('.tgz')) return served ? { bytes: served } : { status: 503 };
+      if (c.url === `${NPM}/fs`) {
+        return { body: { time: { created: '2014-06-02T00:00:00Z', [version]: '2016-08-23T17:56:58Z' }, versions: { [version]: { name: 'fs', version, dist: {} } } } };
+      }
+      return { status: 404 };
+    });
+    const dir = await tempDir();
+    const lockfile = join(dir, 'package-lock.json');
+    const integrity = over.integrity ?? sri(served ?? EMPTY);
+    const entry = { version, resolved: over.resolved ?? URL.replace(VERSION, version), integrity };
+    await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry } }));
+    const common = {
+      lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'),
+      http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, ...(over.content === false && { content: false }),
+    };
+    const report = await scan(common);
+    const single = await inspect({ ...common, spec: `fs@${version}` });
+    const scanned = report.findings.some((f) => f.malicious);
+    assert.equal(single.finding?.malicious ?? false, scanned, 'inspect and scan agree');
+    return { malicious: scanned, failing: report.summary.failing, warnings: report.warnings.join('\n'), calls: net.calls.map((c) => c.url) };
+  }
+
+  it('is not malware once its tarball is known to be empty, and a warning says so', async () => {
+    const got = await both(EMPTY);
+    assert.deepEqual([got.malicious, got.failing], [false, 0]);
+    assert.match(got.warnings, /fs@0\.0\.1-security is an empty placeholder with no code, so MAL-1 is not applied/);
+  });
+
+  it('stays malware when the version number is all it has in common', async () => {
+    const evil = tgz({ ...files({ scripts: { postinstall: 'node x.js' } }), 'x.js': '1' });
+    assert.equal((await both(evil)).malicious, true);
+    assert.equal((await both(EMPTY, { integrity: sri(evil) })).malicious, true, 'the lockfile installs other bytes');
+    assert.equal((await both(undefined)).malicious, true, 'not readable');
+    assert.equal((await both(EMPTY, { content: false })).malicious, true, 'not allowed to read it');
+    assert.equal((await both(EMPTY, { version: '1.0.0' })).malicious, true, 'another version');
+  });
+
+  it('is not fetched from a URL that cannot be trusted', async () => {
+    const resolved = `https://evil.example/fs/-/fs-${VERSION}.tgz`;
+    const got = await both(EMPTY, { resolved });
+    assert.equal(got.malicious, true);
+    assert.ok(!got.calls.includes(resolved));
+  });
+});

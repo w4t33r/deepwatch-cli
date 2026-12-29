@@ -7,6 +7,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
+  reported as malware when OSV lists every version of the name. The tarball is read first: it
+  must hold no code at all. A warning names the package and the advisory.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
