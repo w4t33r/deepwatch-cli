@@ -12,8 +12,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - **The hijack signals decide by their strength, no longer by a sum of points.** Each one is
   conclusive (fails alone), sufficient (code that looks like malware: fails alone too), strong
   (fails with any other), weak (fails with a weak one of another kind) or timing (only confirms a
-  strong one); the README has the [rule and the tables](README.md#what-fails). On 3,780 releases of popular packages this fails
-  0.77% within an hour of publishing, instead of 2.78%.
+  strong one); the README has the [rule and the tables](README.md#what-fails). On 3,780
+  releases of popular packages this fails 0.90% within an hour of publishing, instead of 2.78%.
 - A release within the cooldown without provenance, when the version before had it, still fails.
   The report now says what is known and what is not, and prints the `--allowlist` entry that
   accepts the risk for that one version; the reason is left for you to write.
@@ -21,6 +21,7 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   after the cooldown: obfuscated code, a disguised file, a payload in `binding.gyp`, or code that
   newly does what malware does. It is a strong suspicion and not proof, the report says so, and
   `--allowlist` can accept it. A new executable alone still does not fail.
+- `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - Findings and the versions whose contents are read are ordered by that strength.
 - The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
 

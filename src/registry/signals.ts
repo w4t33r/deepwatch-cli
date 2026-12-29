@@ -94,16 +94,22 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     signals.push(signal('remote-dependency', `new dependency from git or a URL since ${previous.version}: ${named(remote)}`));
   }
 
-  // A takeover adds a dependency to a patch or minor release (event-stream 3.3.6 added
-  // flatmap-stream); a breaking release adding one is ordinary.
+  // Event-stream 3.3.6 added flatmap-stream. Honest releases add one too, breaking ones
+  // more often, so the signal is weak.
   // The version right before counts too: 2.0.1 may add one a day after 2.0.0, when the
-  // comparison is with 1.9.0.
-  for (const before of [previous, facts.skipped]) {
-    if (!before || isBreakingBump(before.version, current.version) !== false) continue;
-    const added = (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d) && !remote.includes(d));
-    if (added.length === 0) continue;
-    signals.push(signal('new-dependency', `new dependency since ${before.version}: ${named(added)}`));
-    break;
+  // comparison is with 1.9.0. The one that is not a breaking step away says more.
+  const additions = [previous, facts.skipped].flatMap((before) => {
+    const added = before ? (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d) && !remote.includes(d)) : [];
+    return before && added.length > 0 ? [{ before, added, breaking: isBreakingBump(before.version, current.version) !== false }] : [];
+  });
+  const addition = additions.find((a) => !a.breaking) ?? additions[0];
+  if (addition) {
+    signals.push(signal(
+      'new-dependency',
+      `new dependency since ${addition.before.version}: ${named(addition.added)}`,
+      // The old score never counted these, and `noLongerFailing` compares with it.
+      addition.breaking ? { points: 0 } : {},
+    ));
   }
 
   const bin = binSignal(current.shadows ?? []);

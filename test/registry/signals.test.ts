@@ -121,13 +121,24 @@ describe('takeover signals from dependencies, publisher and provenance', () => {
     assert.deepEqual(texts(facts), ['new dependency since 3.3.5: flatmap-stream +25']);
   });
 
-  it('lets a breaking release add dependencies', () => {
+  it('flags one in a breaking release too, which the old score did not count', () => {
     const bump = (from: string, to: string) =>
       texts({ current: v({ version: to, dependencies: ['x'] }), previous: v({ version: from }) });
-    assert.deepEqual(bump('1.4.0', '2.0.0'), []);
-    assert.deepEqual(bump('0.1.0', '0.2.0'), []);
+    assert.deepEqual(bump('1.4.0', '2.0.0'), ['new dependency since 1.4.0: x +0']);
+    assert.deepEqual(bump('0.1.0', '0.2.0'), ['new dependency since 0.1.0: x +0']);
     assert.deepEqual(bump('0.1.0', '0.1.1'), ['new dependency since 0.1.0: x +25']);
     assert.deepEqual(texts({ current: v({ dependencies: ['x'] }) }), [], 'a first release has no previous');
+    assert.deepEqual(bump('1.4.0', 'next'), ['new dependency since 1.4.0: x +0'], 'not semver: no reason to stay silent');
+  });
+
+  it('fails a breaking release that adds a dependency and has a new publisher, but not on the dependency alone', () => {
+    const facts: RegistryFacts = {
+      current: v({ version: '2.0.0', dependencies: ['x'] }),
+      previous: v({ version: '1.4.0' }),
+    };
+    const level = (f: RegistryFacts) => hijackOf(hijackSignals(f, NOW, 72))?.level;
+    assert.equal(level(facts), 'review');
+    assert.equal(level({ ...facts, newPublisher: true }), 'suspect');
   });
 
   it('names three new dependencies and counts the rest', () => {

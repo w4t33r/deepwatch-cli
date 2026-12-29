@@ -216,7 +216,7 @@ telling when each one came out takes the full packument, which is only read with
 | Published with a personal token, while CI published the previous version (npm trusted publishing; within the cooldown, and not together with missing provenance) | strong |
 | A new dependency from git or a URL instead of the registry (not counted as a new dependency as well) | strong |
 | The first release by an npm account that published no earlier version (within the cooldown) | weak: publisher |
-| A new dependency in a patch or minor release (a breaking release may add them) | weak: dependency |
+| A new dependency, in a breaking release too | weak: dependency |
 | Unpacked size grew 5x or more, and by at least 100 KB | weak: size |
 | Published less than `--cooldown` hours ago (default 72) | timing |
 | The first release of the package in more than a year (within the cooldown) | timing |
@@ -238,9 +238,9 @@ deepwatch, not comparable to CVSS. It goes by what the signals say together, not
 | timing | when the version was published | never by itself: it only confirms a strong signal |
 
 So a new install script fails in a release within the cooldown, and a new dependency fails
-when the publisher is new too. A strong or weak signal that nothing confirms is reported and does not fail,
-and three signs of when a version came out are one fact, not three. Replayed on 3,780 releases
-of 1,505 popular packages as if each was scanned an hour after it was published, 0.77% fail;
+when the publisher is new too. A strong or weak signal that nothing confirms is reported and
+does not fail, and three signs of when a version came out are one fact, not three. Replayed on 3,780 releases
+of 1,505 popular packages as if each was scanned an hour after it was published, 0.90% fail;
 the sum of points that decided before 0.6.0 failed 2.78%. The JSON report has the level of each
 finding as `hijack` (`conclusive`, `suspect` or `review`, and `because`: the signals that decided),
 and each signal has its `strength`. `hijackScore` and `points` are still there, decide nothing
