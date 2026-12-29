@@ -28,6 +28,7 @@ export const RESULT_LIMIT = 5000;
 /** What each signal means, and its `security-severity` (9+ critical, 7+ high, 4+ medium). */
 const RULES: Record<SignalCode, { title: string; severity: number }> = {
   removed: { title: 'Version removed from the npm registry', severity: 9.5 },
+  'never-published': { title: 'Version that npm never had', severity: 7 },
   fresh: { title: 'Release younger than the cooldown', severity: 4 },
   'new-install-script': { title: 'New install script', severity: 7.5 },
   'provenance-dropped': { title: 'Provenance dropped', severity: 7 },

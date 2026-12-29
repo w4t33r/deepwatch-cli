@@ -12,13 +12,14 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
 import { binSignal } from './lockfile/bin.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
   asScanned,
   lookup,
   nearbyVersions,
   packageExists,
+  settle,
   shadowsOf,
   type PackageDocs,
   type ProvenanceSource,
@@ -167,29 +168,35 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
   warnings.push(...confusion.warnings);
-  const facts = typeof found.facts === 'object' ? found.facts : undefined;
-  let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
+  const raw = typeof found.facts === 'object' ? found.facts : undefined;
+  // Asked when a scan of this lockfile would ask, and warned about when it would warn.
+  const rules = {
+    privateScopes: lock?.privateScopes ?? [],
+    privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
+    known: () => raw !== undefined && raw.neverPublished !== 'package',
+  };
+  const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [lock?.pkg ?? pkg], rules);
+  const npm = await queryNpmMalware(npmjs.ask, opts.http);
+  warnings.push(...npmjs.warnings, ...npm.warnings);
+  const osv = addNpmMalware(fromOsv, npm);
+  const facts = raw && settle(raw, osv.byPackage.has(id));
+  let status: Inspection['registry']['status'] = facts?.removed
+    ? 'removed'
+    : facts && !facts.neverPublished
+      ? 'published'
+      : 'not-found';
   if (found.facts === 'no-access') status = 'no-access';
   if ((status === 'removed' || status === 'not-found') && !(await packageExists(name, registryOpts, base))) {
     status = 'unknown-package';
   }
-  // Asked when a scan of this lockfile would ask, and warned about when it would warn.
-  const asked = lock?.pkg ?? pkg;
-  const rules = {
-    privateScopes: lock?.privateScopes ?? [],
-    privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
-    known: () => status === 'published' || status === 'removed',
-  };
-  const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [asked], rules);
-  const npm = await queryNpmMalware(npmjs.ask, opts.http);
-  warnings.push(...npmjs.warnings, ...npm.warnings);
-  const osv = addNpmMalware(fromOsv, npm);
+  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
+  // A scan only warns about an unknown package when the lockfile names no registry.
+  const judged = facts?.neverPublished === 'package' ? lock?.pkg?.resolved?.startsWith('http') : lock?.pkg !== undefined;
   if (status === 'unknown-package') {
-    if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
+    if (osv.advisories.size === 0 && !(facts && judged)) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
   }
-  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
-  if (status === 'removed' && !lock?.pkg && osv.advisories.size === 0 && neverPublished(version, found.docs)) {
+  if (status === 'not-found' && facts?.neverPublished && !judged) {
     throw new InputError(`${name} has no version ${version}, and ${base} has no record that it ever had`);
   }
   if (status === 'no-access') warnings.push(`${base} refused access to ${name}`);
@@ -209,8 +216,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     warnings.push(...intel.warnings);
   }
 
-  // A name the registry never had was not removed: no registry signal for it.
-  const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
+  const scanned = facts ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
   // At any age, as a scan does from the lockfile.
   const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
@@ -268,18 +274,6 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   };
 }
 
-/**
- * Whether the registry has no trace of a version it does not have: a typing mistake, not a
- * removal. npm keeps the publish time of a removed version, except when it replaced the whole
- * package with a `-security` placeholder (flatmap-stream): there a missing time proves nothing.
- */
-function neverPublished(version: string, docs: PackageDocs | undefined): boolean {
-  const full = docs?.full;
-  if (!isObject(full) || !isObject(full['time']) || !isObject(full['versions'])) return false;
-  if (Object.keys(full['versions']).some((v) => v.endsWith('-security'))) return false;
-  return full['time'][version] === undefined && full['versions'][version] === undefined;
-}
-
 /** `name@version` with an exact version; anything else is an InputError. */
 export function parseSpec(spec: string): { name: string; version: string } {
   const parts = splitNameSpec(spec.trim());
@@ -316,8 +310,8 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   warnings.push(...parsed.warnings);
   const config = await allowedRegistries(path, [], env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(path, warnings);
-  const specs = new Set([...parsed.specs, ...manifest.specs]);
+  const manifest = await manifestDeps(path, warnings, parsed.folders);
+  const { specs, direct } = projectDeps(parsed, manifest);
   const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id);
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
@@ -333,7 +327,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     privateScopes: config.privateScopes,
     privateDefault: config.privateDefault,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
-    signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
+    signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
   };
 }
 

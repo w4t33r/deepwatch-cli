@@ -183,10 +183,26 @@ describe('deepwatch scan', () => {
     });
 
     it('fails on a version removed from the registry', async () => {
-      const removed = (c: Call): Reply | undefined => (c.method === 'HEAD' ? { status: 404 } : undefined);
+      const time = { '1.3.0': '2018-04-09T00:00:00.000Z' };
+      const removed = (c: Call): Reply | undefined => {
+        if (c.method === 'HEAD') return { status: 404 };
+        return c.url === `${NPM}/left-pad` ? { body: { versions: {}, time } } : undefined;
+      };
       const { code, stdout } = await run(['scan', CLEAN], network(removed));
       assert.equal(code, 1);
       assert.match(stdout, /✖ MALWARE [^]*\n  left-pad@1\.3\.0\n[^]*why    version removed from the npm registry\n/);
+    });
+
+    it('fails on a version npm never had, but does not call it malware', async () => {
+      const never = (c: Call): Reply | undefined => {
+        if (c.method === 'HEAD') return { status: 404 };
+        return c.url === `${NPM}/left-pad` ? { body: { versions: { '1.2.0': {} }, time: { '1.2.0': '2018-01-01T00:00:00.000Z' } } } : undefined;
+      };
+      const { code, stdout } = await run(['scan', CLEAN], network(never));
+      assert.equal(code, 1);
+      assert.match(stdout, /\n  ✖ Registry    1 package with something unusual: 1 never published\n/);
+      assert.match(stdout, /✖ NOT ON NPM [^]*\n  left-pad@1\.3\.0\n[^]*why    npm has no such version, and no record that it ever had\n/);
+      assert.doesNotMatch(stdout, /MALWARE|rotate/);
     });
 
     it('exits 2 when the registry is down', async () => {

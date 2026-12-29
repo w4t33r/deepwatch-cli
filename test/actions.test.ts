@@ -52,10 +52,23 @@ const report = (findings: Finding[], lockfile = 'package-lock.json'): Report => 
   findings,
 });
 
+describe('the advice for malware', () => {
+  it('states that machines are compromised only when an advisory says it is malware', () => {
+    const steps = (f: Finding) => planActions(report([f]))[0]?.steps.join(' ') ?? '';
+    const removed = withSignals([signal('removed', 60)]);
+    const known = { ...removed, malicious: true, advisories: [advisory({ malicious: true })] };
+    assert.match(steps(known), /installed it is compromised: rotate/);
+    // Still "do not install" and still a reason to rotate, but not a fact.
+    assert.doesNotMatch(steps(removed), /is compromised/);
+    assert.match(steps(removed), /^Do not install it\..*the author may have withdrawn it.*as compromised, and rotate/);
+  });
+});
+
 describe('actionKind', () => {
   it('puts malware first: a malware advisory, or a version npm removed', () => {
     assert.equal(actionKind(finding({ malicious: true, kev: true })), 'malware');
     assert.equal(actionKind(withSignals([signal('removed', 60)])), 'malware');
+    assert.equal(actionKind(withSignals([signal('never-published', 60)], { malicious: true })), 'malware');
   });
 
   it('then a lockfile URL that is not what it should be', () => {
@@ -123,12 +136,23 @@ describe('planActions', () => {
       'Hold it back: pin 1.0.0 (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.',
       'See what changed: npm diff --diff=pkg@1.0.0 --diff=pkg@1.0.1',
       'Look into it: deepwatch inspect pkg@1.0.1',
-      'If it was installed, its install script ran: rotate the tokens and keys it could read.',
+      'If it turns out to be malicious and was installed with install scripts on, rotate the tokens and keys it could read.',
     ]);
     const [b] = planActions(report([withSignals([signal('new-publisher', 25), signal('new-dependency', 25)])]));
     assert.deepEqual(b?.steps, [
       'Hold it back to the version before it until it is checked.',
       'Look into it: deepwatch inspect pkg@1.0.1',
+    ]);
+  });
+
+  it('says to check the name and version npm never had, not to rotate tokens', () => {
+    const missing = withSignals([signal('never-published', 60), signal('typosquat', 25)], { introducedBy: ['pkg@1.0.1'] });
+    const [a] = planActions(report([missing]));
+    assert.equal(a?.kind, 'missing');
+    assert.deepEqual(a?.steps, [
+      'Do not install it: whoever publishes it first decides what you get. Check the name and the version in package.json.',
+      'Find the change: git log -p -- package-lock.json',
+      'Then regenerate the lockfile from package.json and review the diff.',
     ]);
   });
 
