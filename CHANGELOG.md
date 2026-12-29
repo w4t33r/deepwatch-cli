@@ -107,8 +107,6 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 - `pnpm-lock.yaml` with `lockfileVersion` 13, which pnpm 12 writes only when asked to, is
   still refused (exit 2). Support is planned for 0.6.0.
-- An executable with the version in its name (`lib/sharp-linux-x64-0.35.6.node`) no longer
-  counts as `new-binary` on every release. One that comes next to the old ones still does.
 
 ## [0.5.1] - 2026-12-29
 
