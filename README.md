@@ -197,12 +197,14 @@ Malware is looked up in two places. OSV is asked about every registry package. n
 advisory endpoint, which `npm audit` uses and which serves GitHub's advisories, is asked as
 well, because OSV copies those later and has withdrawn some that GitHub keeps. Only its malware
 is read. A package that only GitHub calls malware fails like any other malware, and the report
-says `malware according to GitHub, not OSV` (`"source": "github"` in the JSON).
+says `malware according to GitHub, not OSV`. In the JSON report, that advisory has
+`"source": "github"`; an advisory without `source` comes from OSV.
 
 Only packages from npmjs are asked about there: not those from another registry, from a scope
 that `.npmrc` sends elsewhere, or with a URL that failed the [lockfile checks](#lockfile-checks).
 A lockfile without URLs (pnpm, Yarn 2+, Bun) does not say where a package comes from, so nothing
-is asked for it when another default registry is configured, or when npmjs does not have it. If
+is asked for it when another default registry is configured, or when npmjs does not have it. A
+warning says how many packages were not asked about because they come from another registry. If
 the endpoint fails or answers something unexpected, a warning says for how many packages only
 OSV was checked.
 
@@ -588,6 +590,7 @@ deepwatch has no server of its own and sends no telemetry. A scan asks these ser
 | The registry each package was resolved from | the names and versions of its own packages: a `HEAD` request per tarball, at most once a day for versions older than the cooldown, and metadata for recent ones | removed versions, hijack signals |
 | The same registry | which versions looked suspicious: deepwatch downloads the tarball and the previous version's, unless you pass `--no-content` | package contents |
 | npmjs, about packages from a private registry | the name and version, and if npmjs does not have that version, the name again. A version that npmjs has too is not asked about again, unless `.npmrc` sends its scope to the private registry | dependency confusion |
+| npmjs, its bulk advisory endpoint | the names and versions of the packages from npmjs, on every scan, up to 1,000 names per request. Never a package from another registry or from a scope that `.npmrc` sends elsewhere | malware that OSV does not list |
 | CISA (or its GitHub mirror) and the EPSS host | nothing about your project: the same complete files for everyone, and only when an advisory has a CVE | exploited vulnerabilities, exploit probability |
 
 - pnpm, Yarn 2+ and Bun lockfiles usually do not say which registry a package came from, so
@@ -597,17 +600,18 @@ deepwatch has no server of its own and sends no telemetry. A scan asks these ser
   `.npmrc`. deepwatch reads only registry addresses from that file.
 - Dependencies from git, a folder or a plain URL are not looked up anywhere. A lockfile URL
   that is not what it should be (see [Lockfile checks](#lockfile-checks)) is never requested,
-  but OSV is still asked about that name and version.
+  but OSV is still asked about that name and version. npm's advisories are not.
 - `deepwatch inspect` asks the same services about its one package, and always reads that
   package's full metadata. `deepwatch update` only downloads the KEV and EPSS files.
 
 **`--offline` does not stop the requests about your packages.** It takes KEV and EPSS from
-the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV and
-the registries are still asked.
+the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV,
+npm's advisories and the registries are still asked.
 
 **`--osv-url <url>`** sends all OSV requests to your own mirror instead, and nothing to
 `api.osv.dev`. The mirror has to answer `POST /v1/querybatch` and `GET /v1/vulns/{id}` the way
-OSV does. No option turns off the questions to npmjs about packages from a private registry.
+OSV does. npm's advisories are still asked, and no option turns off the questions to npmjs about
+packages from a private registry.
 
 ## Versions and releases
 
