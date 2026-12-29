@@ -7,6 +7,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Added
+
+- Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
+  `eval(await res.text())`) or builds code through `Function.constructor` counts as running
+  downloaded code (`runtime-capability-added`, +30, first releases included).
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
