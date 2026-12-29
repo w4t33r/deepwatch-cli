@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { ServiceError } from '../src/errors.ts';
-import { fetchBytes, fetchHead, fetchJson, retryAfter, TooLargeError, type FetchFn } from '../src/http.ts';
+import { fetchBytes, fetchHead, fetchJson, fetchSize, retryAfter, TooLargeError, type FetchFn } from '../src/http.ts';
 import { fakeFetch, type Reply } from './helpers/fake-fetch.ts';
 
 const sequence = (...replies: Reply[]) => {
@@ -146,6 +146,19 @@ describe('fetchHead', () => {
   });
 });
 
+describe('messages about a failed request', () => {
+  it('leave out the query and the credentials of the URL', async () => {
+    const url = 'https://u:s3cret@x.test/a.tgz?token=s3cret';
+    for (const reply of [{ status: 404 }, new TypeError(`bad URL: ${url}`)]) {
+      await assert.rejects(fetchBytes(url, { fetch: sequence(reply).fetch, attempts: 1 }), (err: Error) => {
+        assert.match(err.message, /^https:\/\/x\.test\/a\.tgz: /);
+        assert.doesNotMatch(err.message, /s3cret/);
+        return true;
+      });
+    }
+  });
+});
+
 describe('fetchBytes', () => {
   it('returns the body as bytes', async () => {
     const { fetch } = sequence({ bytes: new Uint8Array([0x1f, 0x8b, 0x08]) });
@@ -159,5 +172,21 @@ describe('fetchBytes', () => {
     const { fetch, calls } = sequence({ status: 502 }, { bytes: new Uint8Array([1]) });
     await fetchBytes('https://x.test/f.gz', { fetch, attempts: 2, backoffMs: 0 });
     assert.equal(calls.length, 2);
+  });
+});
+
+describe('fetchSize', () => {
+  it('asks for one byte and takes the size from the answer', async () => {
+    const { fetch, calls } = sequence(
+      { status: 206, bytes: new Uint8Array(1), headers: { 'content-range': 'bytes 0-0/2097153' } },
+      // Without support for ranges: the whole file, whose length is announced or not.
+      { bytes: new Uint8Array(3), headers: { 'content-length': '3' } },
+      { bytes: new Uint8Array(3) },
+      { status: 206, bytes: new Uint8Array(1), headers: { 'content-range': 'bytes 0-0/*', 'content-length': '1' } },
+    );
+    for (const size of [2097153, 3, undefined, undefined]) {
+      assert.equal(await fetchSize('https://x.test/a.tgz', { fetch }), size);
+    }
+    assert.equal(calls[0]?.range, 'bytes=0-0');
   });
 });

@@ -195,6 +195,7 @@ describe('scan and inspect with npm malware', () => {
     now: () => new Date('2026-12-29T12:00:00Z'),
     http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
   });
+  const CORP = 'https://npm.corp.example';
   const NOT_ASKED = /malware list was not asked/;
   const notAsked = (n: number) =>
     `npm's own malware list was not asked about ${n} package(s): the project uses another registry for them, or registry settings that deepwatch cannot read (OSV was asked)`;
@@ -254,8 +255,8 @@ describe('scan and inspect with npm malware', () => {
     assert.deepEqual(asked(open), [{ 'art-template': ['4.13.5'] }]);
     const closed = network(() => ({ body: {} }));
     const at = await setup('pnpm-lock.yaml', pnpm, 'registry=https://npm.corp.example/\n');
-    const report = await scan({ ...common(closed), ...at });
-    const shown = await inspect({ ...common(closed), cacheDir: at.cacheDir, spec: 'art-template@4.13.5', lockfile: at.lockfile });
+    const report = await scan({ ...common(closed), ...at, registries: [CORP] });
+    const shown = await inspect({ ...common(closed), cacheDir: at.cacheDir, spec: 'art-template@4.13.5', lockfile: at.lockfile, registries: [CORP] });
     assert.deepEqual(asked(closed), []);
     assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(2)]);
     assert.deepEqual(shown.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(1)]);
@@ -275,21 +276,18 @@ describe('scan and inspect with npm malware', () => {
       ['one scope', `npmScopes:\n  acme:\n    ${corp}\n`, ['art-template', '@open/y']],
       ['the default', `${corp}\n`, []],
       ['the default and a scope, the same', `${corp}\nnpmScopes:\n  acme:\n    ${corp}\n`, []],
-      ['a variable that is not set', "npmRegistryServer: '${CORP_REGISTRY}'\n", []],
-      ['not a URL', "npmRegistryServer: 'npm.corp.example'\n", []],
-      ['a file that cannot be read', `${corp}\n\tx: &a 1\n`, []],
     ];
     for (const [what, yarnrc, sent] of cases) {
       const at = await setup('yarn.lock', lock);
       await writeFile(join(dirname(at.lockfile), '.yarnrc.yml'), yarnrc);
       const net = network(() => ({ body: {} }), true);
-      const report = await scan({ ...common(net), ...at });
+      const report = await scan({ ...common(net), ...at, registries: [CORP].slice(yarnrc.includes(CORP) ? 0 : 1) });
       assert.deepEqual(asked(net).flatMap((b) => Object.keys(b as object)).sort(), [...sent].sort(), what);
       const left = names.length - sent.length;
       assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), left > 0 ? [notAsked(left)] : [], what);
       for (const n of names) {
         const one = network(() => ({ body: {} }), true);
-        const shown = await inspect({ ...common(one), cacheDir: at.cacheDir, spec: `${n}@4.13.5`, lockfile: at.lockfile });
+        const shown = await inspect({ ...common(one), cacheDir: at.cacheDir, spec: `${n}@4.13.5`, lockfile: at.lockfile, registries: [CORP].slice(yarnrc.includes(CORP) ? 0 : 1) });
         assert.deepEqual(asked(one), sent.includes(n) ? [{ [n]: ['4.13.5'] }] : [], `inspect, ${what}: ${n}`);
         assert.equal(shown.warnings.some((w) => NOT_ASKED.test(w)), !sent.includes(n), `inspect, ${what}: ${n}`);
       }

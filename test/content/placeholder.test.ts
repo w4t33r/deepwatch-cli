@@ -84,6 +84,8 @@ describe('isEmptyPackage', () => {
       ['no JSON', tgz({ 'package.json': 'x', 'README.md': README })],
       ['a link', gzipSync(Buffer.concat([entries, header('package/index.js', 0, '2'), Buffer.alloc(1024)]))],
       ['data after the end', gzipSync(Buffer.concat([plain, header('package/index.js', 0, '0')]))],
+      ['no compression', plain],
+      ['a header that some readers skip', gzipSync(Buffer.concat([header('package/x', 0, 'Z'), plain]))],
       ['a second gzip member', Buffer.concat([gzipSync(plain), gzipSync(tar({ 'index.js': 'x' }))])],
     ];
     for (const [label, bytes] of bad) {

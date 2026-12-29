@@ -39,11 +39,12 @@ this repository's own lockfile with deepwatch before installing anything.
 | `src/lockfile/` | one parser per format, the dependency graph, tampering checks |
 | `src/advisories/`, `src/intel/` | OSV, npm's malware list, CVSS; CISA KEV and EPSS |
 | `src/registry/` | hijack signals from npm metadata, typosquats, dependency confusion |
-| `src/content/` | what suspicious tarballs contain |
+| `src/content/` | what the tarballs of recent versions contain |
 | `src/tiers.ts`, `src/score.ts`, `src/actions.ts` | what fails a scan, and the advice for it |
 | `src/terminal.ts`, `src/github.ts`, `src/sarif.ts`, `src/report.ts` | the outputs |
 
-[CLAUDE.md](CLAUDE.md) describes the architecture in detail, with the reasons behind it. It is
+[docs/architecture.md](docs/architecture.md) shows the parts and the steps of a scan in diagrams;
+a test compares it with the imports. [CLAUDE.md](CLAUDE.md) describes the architecture in detail, with the reasons behind it. It is
 written for a coding assistant, but it is the best description for people too.
 
 ## Rules
@@ -73,7 +74,8 @@ A rule that flags honest releases is worse than no rule: people turn the tool of
    Codes are public: never rename one.
 4. Make it run in both `scan` and `inspect`.
 5. If it changes what a cache holds, raise the `CACHE_VERSION` of that cache.
-6. Update the tables in `README.md`.
+6. Update the tables in `docs/` (signals in `hijack-signals.md`, checks of the lockfile in
+   `lockfile-checks.md`), and `README.md` if what fails changes.
 
 ## Pull requests
 
@@ -88,7 +90,7 @@ By contributing you agree that your work is under the [MIT license](LICENSE).
 ## Releases (maintainers)
 
 In a pull request, rename `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z] - <date>`, start a new
-empty `[Unreleased]`, set the version, and update the pinned version in `README.md`:
+empty `[Unreleased]`, set the version, and update the pinned version in `README.md` and `docs/ci.md`:
 
 ```sh
 npm version X.Y.Z --no-git-tag-version

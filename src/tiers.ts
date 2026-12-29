@@ -8,7 +8,9 @@ import type { Signal, SignalCode, SignalGroup, Strength } from './types.ts';
  *
  * - `conclusive`: a fact that cannot be right; fails alone;
  * - `sufficient`: code that looks like malware, which is a strong suspicion and no proof; fails alone too;
- * - `strong`: honest releases almost never show it; fails with any other signal that counts;
+ * - `strong`: honest releases almost never show it; fails with any other signal that counts,
+ *   except that growth (the group) does not confirm one about the contents: a big release has
+ *   new code. It explains no new install script and no lost provenance;
  * - `weak`: honest releases do show it; fails with a weak signal of another group;
  * - `timing`: when it was published. Only confirms a strong signal: a fresh release, after
  *   a long silence, next to others, is one fact and not three;
@@ -29,21 +31,23 @@ export const TIERS: Record<SignalCode, Tier> = {
   'bin-shadows-command': { strength: 'conclusive', points: 60 },
   'manifest-mismatch': { strength: 'conclusive', points: 50 },
   'content-integrity-mismatch': { strength: 'conclusive', points: 60 },
+  'ambiguous-archive': { strength: 'conclusive', points: 60 },
   'lockfile-url-mismatch': { strength: 'conclusive', points: 60 },
   'lockfile-foreign-host': { strength: 'conclusive', points: 60 },
   'lockfile-undeclared-url': { strength: 'conclusive', points: 60 },
   'lockfile-name-mismatch': { strength: 'conclusive', points: 60 },
+  'lockfile-hash-conflict': { strength: 'conclusive', points: 60 },
 
   // Past the cooldown there is often nothing else to confirm what the contents show.
   'install-capability-added': { strength: 'sufficient', points: 40 },
   'risky-build-file': { strength: 'sufficient', points: 40 },
   'runtime-capability-added': { strength: 'sufficient', points: 30 },
   'obfuscated-code': { strength: 'sufficient', points: 30 },
+  // Strong where an honest bundle can look the same (runtime.ts).
+  'disguised-file': { strength: 'sufficient', points: 30 },
 
   'new-install-script': { strength: 'strong', points: 40 },
   'risky-install-script': { strength: 'strong', points: 30 },
-  // Not sufficient: bundles with long tables of numbers look the same.
-  'disguised-file': { strength: 'strong', points: 30 },
   'remote-dependency': { strength: 'strong', points: 40 },
   'public-name-clash': { strength: 'strong', points: 40 },
   'provenance-dropped': { strength: 'strong', points: 30 },
@@ -65,6 +69,19 @@ export const TIERS: Record<SignalCode, Tier> = {
   'dormant-revived': { strength: 'timing', points: 20 },
   'publish-burst': { strength: 'timing', points: 15 },
 };
+
+/** The signals of the content check: what is in the package, not how it was published. */
+export const CONTENT_CODES: ReadonlySet<SignalCode> = new Set<SignalCode>([
+  'manifest-mismatch',
+  'install-capability-added',
+  'obfuscated-code',
+  'risky-build-file',
+  'runtime-capability-added',
+  'disguised-file',
+  'new-binary',
+  'content-integrity-mismatch',
+  'ambiguous-archive',
+]);
 
 /**
  * A signal with the strength of its code. `over` is for a case of it that says
@@ -109,7 +126,10 @@ export function hijackOf(signals: readonly Signal[]): Hijack | undefined {
   const sufficient = of('sufficient');
   if (sufficient.length > 0) return result('suspect', sufficient);
   // Two copies of a package can give one code twice: that is still one signal.
-  if (of('strong').length > 0 && new Set(counted.map((s) => s.code)).size > 1) return result('suspect', counted);
+  const strong = of('strong');
+  const onlyContents = strong.every((s) => CONTENT_CODES.has(s.code));
+  const confirming = onlyContents ? counted.filter((s) => s.group !== 'growth') : counted;
+  if (strong.length > 0 && new Set(confirming.map((s) => s.code)).size > 1) return result('suspect', confirming);
   const weak = of('weak');
   if (new Set(weak.map((s) => s.group)).size > 1) return result('suspect', weak);
   return result('review', counted);

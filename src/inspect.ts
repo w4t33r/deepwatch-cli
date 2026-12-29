@@ -4,19 +4,23 @@ import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
-import { checkContents, wantsContentCheck } from './content/check.ts';
+import { checkContents, isPlain, wantsContentCheck } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
-import { splitNameSpec } from './lockfile/spec.ts';
-import { binSignal } from './lockfile/bin.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
+import { splitNameSpec, webUrl } from './lockfile/spec.ts';
+import { binSignal, shadowedCommands } from './lockfile/bin.ts';
+import type { Entry } from './lockfile/collect.ts';
+import { allowedRegistries } from './lockfile/registries.ts';
+import { calledWarning, copiesWarning, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, NPMJS_HOST, onRegistries, projectDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
+import { checkScopeOwners } from './registry/owner.ts';
 import {
   asScanned,
+  isNamedByNpmjs,
   lookup,
   nearbyVersions,
   packageExists,
@@ -31,8 +35,8 @@ import { typosquatSignal } from './registry/typosquat.ts';
 import { advisoryUrl, allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
 import { buildFindings, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
-import { clean } from './text.ts';
-import { hijackText } from './tiers.ts';
+import { clean, shellQuote } from './text.ts';
+import { CONTENT_CODES, hijackText } from './tiers.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -50,6 +54,8 @@ export interface InspectOptions {
   cooldownHours?: number;
   /** The registry to ask. Default: npmjs. */
   registry?: string;
+  /** Registries that count as yours besides `registry`, as `--registry` of a scan. */
+  registries?: readonly string[];
   /** Show this package's entries in a lockfile, and check them for tampering. */
   lockfile?: string;
   /** Accepted risk (`--allowlist`), as in a scan: only the entries for this version matter. */
@@ -86,7 +92,14 @@ export interface Inspection {
     status: 'published' | 'removed' | 'unknown-package' | 'no-access' | 'not-found';
     uploadedAt?: string;
     publishedAt?: string;
-    previous?: { version: string; publishedAt?: string };
+    previous?: {
+      version: string;
+      publishedAt?: string;
+      /** It came out within the cooldown before this version, which is judged as a first release as well. */
+      recent?: boolean;
+    };
+    /** The only earlier version, which just reserves the name: this one is judged as a first release. */
+    nameOnly?: string;
     /** Other versions published within 24 hours of this one: a takeover often publishes several. */
     nearby: Array<{ version: string; publishedAt: string }>;
     deprecated?: string;
@@ -122,22 +135,12 @@ export interface Inspection {
 }
 
 const NPMJS = 'https://registry.npmjs.org';
-const CONTENT_CODES: ReadonlySet<string> = new Set([
-  'manifest-mismatch',
-  'install-capability-added',
-  'obfuscated-code',
-  'risky-build-file',
-  'runtime-capability-added',
-  'disguised-file',
-  'new-binary',
-  'content-integrity-mismatch',
-]);
 
 export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const now = opts.now ?? (() => new Date());
   const { name, version } = parseSpec(opts.spec);
   const registry = normalizeBase(opts.registry ?? NPMJS);
-  if (registry === undefined) throw new InputError(`--registry must be an http(s) URL, got "${opts.registry}"`);
+  if (registry === undefined) throw new InputError(`--registry must be an http(s) URL`);
   const base = registry.replace(/\/$/, '');
   const id = `${name}@${version}`;
   const cooldownHours = opts.cooldownHours ?? 72;
@@ -154,14 +157,17 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   };
 
   // The lockfile is only read, never fetched from: a tampered URL there is not requested.
-  const lock = opts.lockfile ? await lockfileView(opts.lockfile, id, opts.env ?? process.env, warnings) : undefined;
+  const own = opts.registries ?? (opts.registry === undefined ? [] : [opts.registry]);
+  const lock = opts.lockfile
+    ? await lockfileView(opts.lockfile, id, own, opts.env ?? process.env, warnings, opts.http)
+    : undefined;
   if (lock?.pkg) {
     Object.assign(pkg, { paths: lock.pkg.paths, dev: lock.pkg.dev, optional: lock.pkg.optional });
     if (lock.pkg.integrity) pkg.integrity = lock.pkg.integrity;
   }
 
   const http = opts.http && { http: opts.http };
-  const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
+  const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...(opts.content === false && { content: false }), ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
   const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
   const [fromOsv, found, confusion] = await Promise.all([
@@ -176,7 +182,8 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
     known: () => raw !== undefined && raw.neverPublished !== 'package',
   };
-  const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [lock?.pkg ?? pkg], rules);
+  const isAskable = !lock?.signals.some(isUrlSignal) || (lock.pkg !== undefined && isNamedByNpmjs(lock.pkg));
+  const npmjs = askableAtNpmjs(isAskable ? [lock?.pkg ?? pkg] : [], rules);
   const npm = await queryNpmMalware(npmjs.ask, opts.http);
   const listed = addNpmMalware(fromOsv, npm);
   // As a scan does, after both malware sources.
@@ -186,6 +193,9 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
       : await withoutPlaceholders(listed, [locked], { ...http, ...(lock?.entries.length && { entries: lock.entries }) });
   warnings.push(...confusion.warnings, ...npmjs.warnings, ...npm.warnings, ...placeholders);
   const facts = raw && settle(raw, listed.byPackage.has(id));
+  // The registry asked here is not the one that the lockfile takes the package from.
+  const from = lock?.pkg?.resolved === undefined ? undefined : hostOf(lock.pkg.resolved);
+  const elsewhere = from !== undefined && from !== hostOf(base) ? from : undefined;
   let status: Inspection['registry']['status'] = facts?.removed
     ? 'removed'
     : facts && !facts.neverPublished
@@ -197,12 +207,19 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   }
   // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
   // A scan only warns about an unknown package when the lockfile names no registry.
-  const judged = facts?.neverPublished === 'package' ? lock?.pkg?.resolved?.startsWith('http') : lock?.pkg !== undefined;
+  const judged = elsewhere === undefined && (facts?.neverPublished === 'package' ? from !== undefined : lock?.pkg !== undefined);
+  if (elsewhere !== undefined) {
+    // `--registry` also makes it trusted: no such advice about a URL that is not what it should be.
+    const advice = lock?.signals.some(isUrlSignal)
+      ? ''
+      : `. If this is your registry, ask it with --registry ${shellQuote(`https://${elsewhere}`)}`;
+    warnings.push(`the lockfile takes ${id} from ${clean(elsewhere, 90)}, so what ${base} says about it is not judged${advice}`);
+  }
   if (status === 'unknown-package') {
-    if (osv.advisories.size === 0 && !(facts && judged)) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
+    if (osv.advisories.size === 0 && !lock?.pkg) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
   }
-  if (status === 'not-found' && facts?.neverPublished && !judged) {
+  if (status === 'not-found' && facts?.neverPublished && !lock?.pkg) {
     throw new InputError(`${name} has no version ${version}, and ${base} has no record that it ever had`);
   }
   if (status === 'no-access') warnings.push(`${base} refused access to ${name}`);
@@ -222,10 +239,15 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     warnings.push(...intel.warnings);
   }
 
-  const scanned = facts ? asScanned(facts, now(), cooldownHours) : undefined;
+  const unlisted = facts?.neverPublished === 'package' && !judged;
+  const scanned = facts && elsewhere === undefined && !unlisted ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
   // At any age, as a scan does from the lockfile.
-  const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
+  const bin = binSignal(
+    elsewhere === undefined
+      ? shadowsOf(name, found.docs?.versions[version])
+      : shadowedCommands(name, (lock?.entries ?? []).flatMap((e) => e.bin ?? [])),
+  );
   // A scan checks the names the project chose: here the one asked about, unless the
   // lockfile says it only came in through another package.
   const squat = lock?.pkg && !lock.direct.has(name) ? undefined : typosquatSignal(name);
@@ -239,16 +261,18 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   // The same rule as a scan, so the verdict stays the same; a tampered lockfile URL is never fetched.
   let contents: Inspection['contents'] = { checked: false, note: 'turned off (--no-content)' };
   if (opts.content !== false) {
-    if (scanned && wantsContentCheck(scanned, registrySignals)) {
-      const found = await checkContents([{ pkg, tarball: pkg.resolved as string, facts: scanned }], {
+    if (scanned && wantsContentCheck(scanned)) {
+      const target = { pkg, tarball: pkg.resolved as string, facts: scanned, plain: isPlain(scanned, registrySignals) };
+      const found = await checkContents([target], {
         cacheDir: opts.cacheDir,
+        cooldownHours,
         ...http,
       });
       warnings.push(...found.warnings);
       signals.push(...(found.signals.get(id) ?? []));
       contents = found.checked.length > 0 ? { checked: true } : { checked: false, note: 'could not be read' };
     } else {
-      contents = { checked: false, note: 'not read: no registry signal and no install script in a recent upload' };
+      contents = { checked: false, note: 'not read: only versions uploaded within 30 days are' };
     }
   }
   const [finding] = buildFindings([pkg], osv.byPackage, osv.advisories, intel, opts.failOn, new Map([[id, signals]]));
@@ -257,7 +281,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
   }
   if (finding) warnings.push(...unjudged([finding], opts.failOn), ...noLongerFailing([finding], opts.failOn));
-  if (finding && facts?.previous) finding.previous = facts.previous.version;
+  if (finding && scanned && facts?.previous) finding.previous = facts.previous.version;
 
   return {
     tool: 'deepwatch',
@@ -278,6 +302,13 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     failed: finding?.failing ?? false,
     warnings,
   };
+}
+
+/** The host of an http(s) URL; npmjs has several names. */
+function hostOf(url: string): string | undefined {
+  const parsed = webUrl(url);
+  if (parsed === undefined) return undefined;
+  return NPMJS_HOST.test(parsed.host) ? new URL(NPMJS).host : parsed.host;
 }
 
 /** `name@version` with an exact version; anything else is an InputError. */
@@ -304,7 +335,14 @@ async function lookupSafely(pkg: LockedPackage, opts: Parameters<typeof lookup>[
   }
 }
 
-async function lockfileView(path: string, id: string, env: Env, warnings: string[]) {
+async function lockfileView(
+  path: string,
+  id: string,
+  registries: readonly string[],
+  env: Env,
+  warnings: string[],
+  http: HttpOptions | undefined,
+) {
   rejectUnreadable(path);
   let text: string;
   try {
@@ -312,14 +350,24 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   } catch (err) {
     throw new InputError(`cannot read ${path}: ${(err as Error).message}`);
   }
-  const parsed = parseLockfile(path, text);
-  warnings.push(...parsed.warnings);
-  const config = await allowedRegistries(path, [], env);
+  const read = parseLockfile(path, text);
+  warnings.push(...read.warnings);
+  const config = await allowedRegistries(path, read, registries, env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(path, warnings, parsed.folders);
-  const { specs, direct } = projectDeps(parsed, manifest);
-  const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id);
+  const manifest = await manifestDeps(path, warnings, read.folders);
+  const { specs, direct, own } = projectDeps(read, manifest);
+  const parsed = onRegistries(read, specs, config.registries);
+  // Also by what the lockfile calls it: its URL then installs something else, or another version.
+  const isCalled = (e: Entry) => e.called !== undefined && `${e.called.name}@${e.called.version}` === id;
+  const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id || isCalled(e));
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
+  const several = copiesWarning(entries);
+  if (several !== undefined) warnings.push(several);
+  const called = calledWarning(entries);
+  if (called !== undefined) warnings.push(called);
+  const signals = lockfileSignals(parsed.entries, specs, config.registries, direct, config.rules, own);
+  const ids = new Set([id, ...entries.map((e) => `${e.name}@${e.version}`)]);
+  const owners = await checkScopeOwners(entries, config.rules, { ...(http && { http }) });
   return {
     pkg: parsed.packages.find((p) => `${p.name}@${p.version}` === id),
     entries,
@@ -334,7 +382,10 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     privateScopes: config.privateScopes,
     privateDefault: config.privateDefault,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
-    signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
+    signals: [
+      ...[...ids].flatMap((one) => signals.get(one) ?? []),
+      ...(owners.get(id) ?? []),
+    ],
   };
 }
 
@@ -358,7 +409,7 @@ function registryView(
   if (facts.publishedAt) view.publishedAt = facts.publishedAt;
   if (prev) {
     const at = time[prev];
-    view.previous = { version: prev, ...(typeof at === 'string' && { publishedAt: at }) };
+    view.previous = { version: prev, ...(typeof at === 'string' && { publishedAt: at }), ...(facts.unsettled && { recent: true }) };
   }
   if (facts.publishedAt) view.nearby = nearbyVersions(time, version);
   const raw = (v: string | undefined) => (v !== undefined && isObject(docs.versions[v]) ? docs.versions[v] : {});
@@ -373,6 +424,7 @@ function registryView(
     previousBytes: num(dist(raw(prev))['unpackedSize']),
   };
   view.files = Object.fromEntries(Object.entries(files).filter(([, v]) => v !== undefined));
+  if (facts.nameOnly !== undefined) view.nameOnly = facts.nameOnly;
   if (docs.scripts.previous) view.previousInstallScripts = docs.scripts.previous;
   if (prev) view.dependencies = diffDependencies(dependencies(raw(prev)), dependencies(current));
   view.provenance = {
@@ -428,9 +480,13 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     const at = (r.publishedAt ?? r.uploadedAt) as string;
     out.push(...row(r.publishedAt ? 'published' : 'uploaded', `${when(at)}, ${age(at, i.generatedAt)} ago`));
   }
+  if (r.nameOnly !== undefined) {
+    out.push(...row('previous', `none: compared as a first release, ${r.nameOnly} only reserves the name`));
+  }
   if (r.previous) {
     const at = r.previous.publishedAt ? `, ${when(r.previous.publishedAt)}` : '';
-    out.push(...row('previous', `${r.previous.version}${at}`));
+    const recent = r.previous.recent ? '; as recent as this one, so judged as a first release too' : '';
+    out.push(...row('previous', `${r.previous.version}${at}${recent}`));
   }
   if (r.publishedAt) {
     const nearby = r.nearby.map((n) => `${n.version} (${when(n.publishedAt)})`).join(', ');

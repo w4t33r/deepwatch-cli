@@ -1,7 +1,7 @@
 import { ServiceError } from '../errors.ts';
 import { fetchJson, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
-import { tarballUrl } from '../registry/registry.ts';
+import { namesRegistry, tarballUrl } from '../registry/registry.ts';
 import { compareVersions } from '../semver.ts';
 import { clean } from '../text.ts';
 import type { LockedPackage } from '../types.ts';
@@ -41,13 +41,14 @@ export interface NpmjsRules {
  * Whether npmjs may be asked about a package: it comes from there. Without a URL in the
  * lockfile (pnpm, Yarn 2+, Bun) that takes two things: no other registry is configured, and
  * npmjs knows the package. Otherwise the name of a private package would leave the machine.
- * The caller leaves out packages whose URL is not what it should be.
+ * The caller leaves out packages whose URL is not what it should be, but not those that
+ * `isNamedByNpmjs`.
  */
 export function isFromNpmjs(p: LockedPackage, rules: NpmjsRules): boolean {
   if (p.source !== 'registry') return false;
   const scope = p.name.startsWith('@') ? p.name.slice(0, p.name.indexOf('/')).toLowerCase() : undefined;
   if (scope !== undefined && rules.privateScopes.some((s) => s.toLowerCase() === scope)) return false;
-  if (p.resolved?.startsWith('http')) return tarballUrl(p).startsWith(`${NPMJS}/`);
+  if (namesRegistry(p)) return tarballUrl(p).startsWith(`${NPMJS}/`);
   return !rules.privateDefault && rules.known(`${p.name}@${p.version}`);
 }
 

@@ -221,6 +221,7 @@ describe('inspect and scan', () => {
       http: { fetch: net().fetch, attempts: 1, backoffMs: 0 },
       now: () => NOW,
       env: {},
+      ...(npmrc && { registries: [PRIVATE] }),
     });
     const finding = report.findings.find((f) => `${f.name}@${f.version}` === id);
     const result = await run(id, net(), { lockfile, ...(npmrc && { registry: PRIVATE }) });

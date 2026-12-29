@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { analyzeContents } from '../../src/content/analyze.ts';
 import { readGyp } from '../../src/content/gyp.ts';
 import { installCode, type Contents } from '../../src/content/install-code.ts';
+import { cpuTime } from '../helpers/cpu-time.ts';
 
 const contents = (version: string, files: Record<string, string>): Contents => ({
   version,
@@ -61,9 +62,9 @@ describe('readGyp', () => {
     for (const unit of ['<!(', '<!(a)', '"\\x', "'", '(', '\\', "'action','a',", '__class']) {
       for (const wrap of ['', '"']) {
         const text = wrap + unit.repeat(Math.ceil(300_000 / unit.length)) + wrap;
-        const start = performance.now();
+        const start = cpuTime();
         installCode(contents('1.0.0', { 'package.json': PKG, 'binding.gyp': text }));
-        assert.ok(performance.now() - start < 3000, `${wrap}${unit}: ${Math.round(performance.now() - start)} ms`);
+        assert.ok(cpuTime() - start < 3000, `${wrap}${unit}: ${Math.round(cpuTime() - start)} ms`);
       }
     }
   });

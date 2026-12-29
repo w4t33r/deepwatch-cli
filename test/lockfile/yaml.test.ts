@@ -66,6 +66,11 @@ describe('parseYaml', () => {
     });
   });
 
+  it('takes a colon in the comment of a list item for a part of the comment', () => {
+    const text = 'list:\n  - pug # used by: vue\n  - vue # used by:\n  - name: b # x: y\n';
+    assert.deepEqual(parseYaml(text), { list: ['pug', 'vue', { name: 'b' }] });
+  });
+
   it('reads quoting, escapes, block scalars, sequences and continued plain scalars', () => {
     const text = [
       'single: \'it\'\'s\'',

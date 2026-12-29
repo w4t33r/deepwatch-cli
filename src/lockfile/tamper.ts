@@ -1,12 +1,12 @@
 import { glob, readFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, posix } from 'node:path';
 
 import { InputError } from '../errors.ts';
-import { clean } from '../text.ts';
+import { clean, withoutCredentials } from '../text.ts';
 import { signal } from '../tiers.ts';
-import type { Env, Signal, SignalCode } from '../types.ts';
-import type { DirectEntry, Entry, LockfileData } from './collect.ts';
-import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
+import type { Signal, SignalCode } from '../types.ts';
+import { PackageCollector, type DirectEntry, type Entry, type LockfileData, type RegistryRule } from './collect.ts';
+import { isExactVersion, isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath, webUrl } from './spec.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
@@ -20,6 +20,12 @@ export const DEFAULT_REGISTRIES: readonly string[] = [
   'https://registry.npmjs.org/',
   'https://registry.yarnpkg.com/',
 ];
+
+/**
+ * Every name under which npmjs serves its tarballs. Lockfiles have the two above; another one
+ * is no trusted host, but where the project asks for it, it is npmjs that answers.
+ */
+export const NPMJS_HOST = /^registry\.(?:npmjs\.(?:org|com)|yarnpkg\.com)\.?$/;
 
 /** The codes that say a URL in the lockfile is not what it should be. */
 const URL_CODES: ReadonlySet<SignalCode> = new Set([
@@ -36,33 +42,13 @@ interface Registry {
   http: boolean;
   /** npmjs or yarnpkg: a tarball path must have exactly the standard shape. */
   strict: boolean;
+  /** Only packages of this scope may come from it. */
+  scope?: string;
 }
 
-/**
- * Signals for lockfile entries, by `name@version`. `specs` are the project's own
- * dependency specs (a URL there is one the project asked for); `registries` are base URLs
- * of the registries tarballs may come from (DEFAULT_REGISTRIES and configured ones).
- *
- * - a URL on a registry that does not name this package and version: `lockfile-url-mismatch`
- *   (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash@4.17.21);
- * - a registry-shaped URL on another host: `lockfile-foreign-host`;
- * - any other URL, git repository or local tarball that the project did not ask for:
- *   `lockfile-undeclared-url`;
- * - another package in place of a direct dependency, or of any one in a yarn.lock:
- *   `lockfile-name-mismatch`;
- * - plain http: `lockfile-http`;
- * - a registry package without an integrity hash, in a lockfile that records them:
- *   `lockfile-no-integrity` (npm would install it unverified).
- *
- * Local folders are not checked.
- */
-export function lockfileSignals(
-  entries: readonly Entry[],
-  specs: ReadonlySet<string>,
-  registries: readonly string[],
-  direct: readonly DirectEntry[] = [],
-): Map<string, Signal[]> {
-  const bases = registries.flatMap((url): Registry[] => {
+/** The registries by which URLs are judged, the longest first: one under a path wins over one at the host's root. */
+function registryBases(registries: readonly string[], rules: readonly RegistryRule[] = []): Registry[] {
+  const toRegistry = (url: string, scope?: string): Registry[] => {
     const base = normalizeBase(url);
     if (base === undefined) return [];
     const parsed = new URL(base);
@@ -70,16 +56,128 @@ export function lockfileSignals(
       {
         key: `${parsed.host}${parsed.pathname}`,
         http: parsed.protocol === 'http:',
-        strict: DEFAULT_REGISTRIES.includes(base),
+        strict: NPMJS_HOST.test(parsed.host) && parsed.pathname === '/',
+        ...(scope !== undefined && { scope }),
       },
     ];
+  };
+  const bases = [
+    ...registries.flatMap((url) => toRegistry(url)),
+    ...rules.flatMap((r) => (r.trust === 'scope' && r.base !== undefined ? toRegistry(r.base, r.scope) : [])),
+  ];
+  return bases.sort((a, b) => b.key.length - a.key.length);
+}
+
+/** The registry that a URL lies on, if the package may come from it. `isAsked`: the project names this URL. */
+function registryOf(url: URL, name: string, bases: readonly Registry[], isAsked: boolean): Registry | undefined {
+  const key = `${url.host}${url.pathname}`;
+  const base = bases.find((b) => key.startsWith(b.key) && (b.scope === undefined || b.scope === scopeOf(name)));
+  return base ?? (isAsked && NPMJS_HOST.test(url.host) ? { key: `${url.host}/`, http: false, strict: true } : undefined);
+}
+
+/**
+ * The lockfile with every entry whose URL lies on one of the `registries` as the registry package
+ * that this URL names. The parsers go by how the URL is written, and there are many ways to
+ * write one; an entry taken for a tarball from elsewhere would be listed and never checked.
+ *
+ * On npmjs, and wherever the project asks for the URL itself, name and version come from the
+ * URL, whatever the entry says (`Entry.called`): that is what gets installed. Any other entry
+ * whose URL does not name it stays as it is, and `lockfileSignals` reports it. Not for a registry
+ * that only a file of the project names (`RegistryRule` with trust `scope`): it is asked nothing.
+ */
+export function onRegistries<T extends LockfileData>(
+  lock: T,
+  specs: ReadonlySet<string>,
+  registries: readonly string[],
+): T {
+  const bases = registryBases(registries);
+  const urls = new Set([...specs].flatMap((spec) => urlKey(spec) ?? []));
+  const names = new Set(lock.directNames);
+  let changed = false;
+  const entries = lock.entries.map((e): Entry => {
+    const url = e.resolved === undefined ? undefined : webUrl(e.resolved);
+    if (url === undefined || e.runtime === false) return e;
+    const isAsked = urls.has(urlKey(e.resolved as string) as string);
+    const base = registryOf(url, e.name, bases, isAsked);
+    if (base === undefined) return e;
+    const path = `${url.host}${url.pathname}`.slice(base.key.length);
+    // Git may be on the host of a private registry, but not on npmjs, and not at the path of a package.
+    if (e.source === 'git' && !base.strict && packageOf(path) === undefined) return e;
+    const inUrl = base.strict || isAsked ? packageOf(path) : undefined;
+    const { name, version } = inUrl && namesPackage(path, inUrl.name, inUrl.version, base.strict) ? inUrl : e;
+    if (isAsked) names.add(name);
+    const isNamed = namesPackage(path, name, version, base.strict);
+    // Asked for, so without a finding elsewhere than on npmjs: then it is listed as not checked.
+    const source = isNamed ? 'registry' : e.source === 'git' || isAsked ? 'remote' : e.source;
+    if (source === e.source && name === e.name && version === e.version) return e;
+    changed = true;
+    // A lockfile that gives the URL in place of a version says nothing else about it.
+    const isOther = name !== e.name || (version !== e.version && isExactVersion(e.version));
+    return { ...e, name, version, source, ...(isOther && { called: { name: e.name, version: e.version } }) };
   });
-  // Longest first, so a registry under a path wins over one at the host's root.
-  bases.sort((a, b) => b.key.length - a.key.length);
+  if (!changed) return lock;
+  const merged = new PackageCollector();
+  for (const e of entries) merged.add(e);
+  return { ...lock, entries, packages: merged.list(), directNames: names };
+}
+
+/** A warning that names the packages whose URL is for another one than the lockfile calls them. */
+export function calledWarning(entries: readonly Entry[]): string | undefined {
+  const found = new Set(entries.flatMap((e) => (e.called ? [`${e.name}@${e.version} as ${calledId(e.called)}`] : [])));
+  if (found.size === 0) return undefined;
+  return `${found.size} package(s) are installed under another name or version, and were checked as what their URL names: ${[...found].sort().join(', ')}`;
+}
+
+function calledId({ name, version }: { name: string; version: string }): string {
+  return isExactVersion(version) ? `${name}@${version}` : name;
+}
+
+/** Name and version in a tarball path of the usual shape: `@s/n/-/n-1.0.0.tgz`. */
+function packageOf(path: string): { name: string; version: string } | undefined {
+  const m = /(?:^|\/)((?:@[^/]+\/)?[^/@.][^/]*)\/-\/(.+)\.tgz$/.exec(safeDecode(path));
+  const [, name, file] = (m ?? []) as Array<string | undefined>;
+  if (name === undefined || file === undefined) return undefined;
+  const start = [name, name.slice(name.lastIndexOf('/') + 1)].find((n) => file.startsWith(`${n}-`));
+  const version = start === undefined ? '' : file.slice(start.length + 1);
+  return isExactVersion(version) ? { name, version } : undefined;
+}
+
+/**
+ * Signals for lockfile entries, by `name@version`. `specs` are the project's own
+ * dependency specs (a URL there is one the project asked for); `registries` are base URLs
+ * of the registries tarballs may come from (DEFAULT_REGISTRIES and configured ones); `rules`
+ * is what the project's own files say about them (`allowedRegistries`).
+ *
+ * - a URL on a registry that does not name this package and version: `lockfile-url-mismatch`
+ *   (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash@4.17.21);
+ * - a registry-shaped URL on another host, or no URL where a file of the project sends the
+ *   package to one that is not trusted: `lockfile-foreign-host`;
+ * - any other URL, git repository or local tarball that the project did not ask for:
+ *   `lockfile-undeclared-url`;
+ * - another package in place of a direct dependency, or of any one in a yarn.lock:
+ *   `lockfile-name-mismatch`;
+ * - copies of one version with different hashes: `lockfile-hash-conflict`;
+ * - plain http: `lockfile-http`;
+ * - a registry package without an integrity hash, in a lockfile that records them:
+ *   `lockfile-no-integrity` (npm would install it unverified).
+ *
+ * Folders are not checked, except that they are in the project or one that it asks for.
+ */
+export function lockfileSignals(
+  entries: readonly Entry[],
+  specs: ReadonlySet<string>,
+  registries: readonly string[],
+  direct: readonly DirectEntry[] = [],
+  rules: readonly RegistryRule[] = [],
+  own?: OwnSources,
+): Map<string, Signal[]> {
+  const bases = registryBases(registries, rules);
   const declared: Declared = {
     urls: new Set([...specs].flatMap((spec) => urlKey(spec) ?? [])),
     repos: new Set([...specs].flatMap((spec) => repoKey(spec) ?? [])),
     tarballs: [...specs].flatMap((spec) => tarballPath(spec) ?? []),
+    crates: new Set(direct.filter((d) => d.spec.startsWith('crate:') && specs.has(d.spec)).map((d) => d.to)),
+    ...(own && { paths: own.paths }),
   };
   const recordsIntegrity = entries.some((e) => e.source === 'registry' && e.integrity !== undefined);
 
@@ -90,8 +188,9 @@ export function lockfileSignals(
     if (!list.some((s) => s.code === signal.code && s.text === signal.text)) list.push(signal);
     out.set(id, list);
   };
-  for (const { entry, signal } of replaced(entries, specs, direct)) add(entry, signal);
-  for (const e of entries) for (const signal of entrySignals(e, bases, declared, recordsIntegrity)) add(e, signal);
+  for (const { entry, signal } of replaced(entries, specs, direct, own?.forced)) add(entry, signal);
+  for (const { entry, signal } of hashConflicts(entries)) add(entry, signal);
+  for (const e of entries) for (const signal of entrySignals(e, bases, declared, recordsIntegrity, rules)) add(e, signal);
   return out;
 }
 
@@ -107,6 +206,18 @@ interface Declared {
   /** repoKey of git specs. */
   repos: ReadonlySet<string>;
   tarballs: readonly string[];
+  /** `Entry.path` of the crates (pnpm 12) that the project asks for as crates. */
+  crates: ReadonlySet<string>;
+  /** OwnSources.paths; undefined without a package.json, where only the end of a path can be compared. */
+  paths?: ReadonlySet<string>;
+}
+
+/** What only the project's files tell about its specs, and their lockfile copy does not. */
+export interface OwnSources {
+  /** Tarballs and folders on disk that the project asks for, relative to the lockfile. */
+  paths: ReadonlySet<string>;
+  /** Overrides, resolutions and catalogs: the keys that lead to a spec, and the spec. */
+  forced: ReadonlyArray<{ keys: readonly string[]; spec: string }>;
 }
 
 /**
@@ -119,33 +230,122 @@ function replaced(
   entries: readonly Entry[],
   specs: ReadonlySet<string>,
   direct: readonly DirectEntry[],
+  forced?: OwnSources['forced'],
 ): Array<{ entry: Entry; signal: Signal }> {
   const byPath = new Map(entries.map((e) => [e.path, e]));
   // An override may put another package there on purpose: `"lodash": "npm:lodash-es@4"`.
+  // Only for the package it names: an alias elsewhere in the project says nothing about this one.
   const aliases = new Set([...specs].filter((s) => s.startsWith('npm:')).map((s) => realName('', s)));
+  const isForced = (name: string, wanted: string, to: string) =>
+    forced === undefined
+      ? aliases.has(to)
+      : forced.some(({ keys, spec }) => realName('', spec) === to && keys.some((k) => names(k, name) || names(k, wanted)));
   return direct.flatMap(({ name, spec, to }) => {
     const entry = byPath.get(to);
     const wanted = realName(name, spec);
-    if (!entry || !isRegistrySpec(spec) || entry.name === wanted || aliases.has(entry.name)) return [];
-    const text = `lockfile installs ${clean(entry.name, 60)} where ${clean(wanted, 60)} is asked for`;
+    // A URL for another package is a matter of its own (entrySignals).
+    const got = entry?.called?.name ?? entry?.name ?? '';
+    if (!entry || !isRegistrySpec(spec) || got === wanted || isForced(name, wanted, got)) return [];
+    const text = `lockfile installs ${clean(got, 60)} where ${clean(wanted, 60)} is asked for`;
     return [{ entry, signal: signal('lockfile-name-mismatch', text) }];
   });
+}
+
+/** Whether the key of an override is about a package: `lodash`, `lodash@^4`, `foo>lodash`, `foo/lodash`. */
+function names(key: string, name: string): boolean {
+  const at = key.lastIndexOf(name);
+  if (at === -1) return false;
+  const before = key.slice(0, at);
+  // `@s/lodash` is another package than `lodash`, `foo/lodash` is lodash below foo.
+  return (before === '' || /[>/]$/.test(before)) && !/(?:^|[>/])@[^/>]+\/$/.test(before) && /^(?:@|$)/.test(key.slice(at + name.length));
+}
+
+/**
+ * Copies of one registry version whose hashes differ: a version has one tarball, and only one
+ * copy is looked up. Hashes of different algorithms cannot be compared. A copy with one more
+ * hash differs too: installers take a tarball that matches any of them.
+ */
+function hashConflicts(entries: readonly Entry[]): Array<{ entry: Entry; signal: Signal }> {
+  const known = new Map<string, { hashes: string; entry: Entry }>();
+  const host = (e: Entry) => webUrl(e.resolved ?? '')?.host;
+  const out: Array<{ entry: Entry; signal: Signal }> = [];
+  for (const e of entries) {
+    if (e.source !== 'registry') continue;
+    for (const [algorithm, hashes] of hashesOf(e.integrity)) {
+      const id = `${e.name}@${e.version} ${algorithm}`;
+      const first = known.get(id);
+      if (first === undefined) known.set(id, { hashes, entry: e });
+      else if (first.hashes !== hashes) {
+        // Two registries, one of which repacks, are worth knowing by name.
+        const where = (c: Entry) => clean(c.path, 60) + (host(first.entry) !== host(e) ? ` (${clean(host(c) ?? 'no URL', 60)})` : '');
+        const text = `copies of this version have different ${algorithm} hashes: ${where(first.entry)} and ${where(e)}`;
+        out.push({ entry: e, signal: signal('lockfile-hash-conflict', text) });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * A warning for versions with copies from several registries and no hash to compare them by:
+ * only the first copy is looked up, and another registry may serve something else.
+ */
+export function copiesWarning(entries: readonly Entry[]): string | undefined {
+  const first = new Map<string, Entry>();
+  const unknown = new Set<string>();
+  const host = (e: Entry) => webUrl(e.resolved ?? '')?.host.replace(NPMJS_HOST, 'registry.npmjs.org');
+  for (const e of entries) {
+    if (e.source !== 'registry' || host(e) === undefined) continue;
+    const id = `${e.name}@${e.version}`;
+    const seen = first.get(id);
+    if (seen === undefined) first.set(id, e);
+    else if (host(seen) !== host(e)) {
+      const known = hashesOf(seen.integrity);
+      if (![...hashesOf(e.integrity).keys()].some((algorithm) => known.has(algorithm))) unknown.add(id);
+    }
+  }
+  if (unknown.size === 0) return undefined;
+  return `${unknown.size} package(s) come from several registries without hashes to compare, and only the first copy was checked: ${[...unknown].sort().join(', ')}`;
+}
+
+/** An integrity by algorithm, without options and order. */
+function hashesOf(integrity: string | undefined): Map<string, string> {
+  const all = new Map<string, Set<string>>();
+  for (const hash of integrity?.trim().split(/\s+/) ?? []) {
+    const m = /^(\w+)-([A-Za-z0-9+/]+)/.exec(hash);
+    if (m) all.set(m[1] as string, (all.get(m[1] as string) ?? new Set()).add(m[2] as string));
+  }
+  return new Map([...all].map(([algorithm, set]) => [algorithm, [...set].sort().join(' ')]));
 }
 
 /** A git repository or a file that no spec of the project names, or undefined. */
 function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
   const resolved = e.resolved as string;
   const tarball = tarballPath(resolved);
+  // Neither a URL that can be read nor anything else that can: what gets installed is a guess, whoever asks for it.
+  const isUnreadable = e.source === 'remote' && tarball === undefined && !resolved.startsWith('crate:');
+  if (isUnreadable || (e.source !== 'git' && /https?:/i.test(resolved))) {
+    // A query may hold a token, so it is not shown.
+    const written = resolved.replace(/\?.*$/s, '');
+    return signal('lockfile-undeclared-url', `address that deepwatch cannot read: ${clean(written, 90)}`, { url: written });
+  }
   let what: string;
   if (tarball !== undefined) {
-    if (declared.tarballs.some((d) => d === tarball || tarball.endsWith(`/${d}`) || d.endsWith(`/${tarball}`))) return undefined;
+    const asked = declared.paths
+      ? declared.paths.has(localPath(resolved))
+      : declared.tarballs.some((d) => d === tarball || tarball.endsWith(`/${d}`) || d.endsWith(`/${tarball}`));
+    if (asked) return undefined;
     what = 'local tarball';
   } else {
-    // A folder: its files are in the repository, where a reviewer sees them.
-    if (e.source === 'file') return undefined;
-    const repo = repoKey(resolved);
+    if (declared.crates.has(e.path)) return undefined;
+    const folder = e.source === 'file';
+    const repo = folder ? undefined : repoKey(resolved);
     if (repo !== undefined && declared.repos.has(repo)) return undefined;
-    what = 'git source';
+    // A folder of the project is in the repository, where a reviewer sees its files. One outside
+    // that the project asks for may bring others.
+    if (folder && (!isOutside(localPath(resolved)) || !declared.paths || [...declared.paths].some(isOutside))) return undefined;
+    if (folder) what = 'folder outside the project';
+    else what = e.source === 'git' || repo !== undefined ? 'git source' : resolved.startsWith('crate:') ? 'crate' : 'source';
   }
   // As the lockfile writes it, without scheme and commit, to find the line and its history.
   const written = resolved.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, '').replace(/#.*$/, '');
@@ -158,39 +358,83 @@ function entrySignals(
   bases: readonly Registry[],
   declared: Declared,
   recordsIntegrity: boolean,
+  rules: readonly RegistryRule[],
 ): Signal[] {
+  if (e.oddSource !== undefined) {
+    const text = `lockfile entry names a source no package manager writes: ${clean(e.oddSource, 90)}`;
+    return [signal('lockfile-undeclared-url', text, { url: e.oddSource })];
+  }
   const found: Signal[] = [];
   const later: Signal[] = [];
-  if (e.source === 'registry' && recordsIntegrity && e.integrity === undefined && !e.bundled) {
+  // One that comes in its parent's tarball has neither URL nor hash.
+  const inTarball = e.bundled && e.resolved === undefined;
+  if (e.source === 'registry' && recordsIntegrity && e.integrity === undefined && !inTarball) {
     later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile'));
   }
-  if (e.resolved === undefined) return later;
+  if (e.resolved === undefined) {
+    // Bundled or not: only the lockfile says so, and the package it is in may not hold it.
+    const rule = e.source === 'registry' ? untrustedRule(e.name, rules) : undefined;
+    return rule ? [unnamedHost(e, rule), ...later] : later;
+  }
   // A URL is judged as one even where the lockfile also names a folder: it is what gets fetched.
-  const url = e.source === 'git' ? undefined : parseUrl(e.resolved);
+  const url = e.source === 'git' ? undefined : webUrl(e.resolved);
   if (url === undefined) {
+    // Yarn 1 asks the registry for whatever path stands here.
+    if (e.source === 'registry') {
+      const text = `lockfile names another file than this package's: ${clean(e.resolved, 90)}`;
+      return [signal('lockfile-url-mismatch', text, { url: e.resolved }), ...later];
+    }
     const undeclared = undeclaredSource(e, declared);
     return undeclared ? [undeclared, ...later] : later;
   }
 
   const key = `${url.host}${url.pathname}`;
-  const base = bases.find((b) => key.startsWith(b.key));
+  const isAsked = e.runtime !== false && declared.urls.has(`${key}${url.search}`);
+  const base = e.runtime === false ? undefined : registryOf(url, e.name, bases, isAsked);
   if (url.protocol === 'http:' && !base?.http) {
     found.push(signal('lockfile-http', 'lockfile URL uses plain http', { url: key }));
   }
   const shown = clean(`${url.host}${url.pathname}`, 90);
-  if (declared.urls.has(key)) {
-    // The project asked for this URL itself.
+  const isNamed = base !== undefined && namesPackage(key.slice(base.key.length), e.name, e.version, base.strict);
+  if (isAsked && (isNamed || base?.strict !== true)) {
+    // The project asked for this URL itself. On npmjs it has to be the one of a package all the same.
   } else if (base === undefined && e.source === 'registry') {
     const text = `lockfile URL on ${url.host}, not a configured registry`;
     found.unshift(signal('lockfile-foreign-host', text, { url: key }));
   } else if (base === undefined) {
-    const text = `URL tarball no project package.json asks for: ${shown}`;
+    // A query may hold a token, so it is not shown.
+    const other = url.search !== '' && [...declared.urls].some((u) => u.replace(/\?.*$/, '') === key);
+    const text = `URL tarball no project package.json asks for: ${shown}${other ? ' (with this query)' : ''}`;
     found.unshift(signal('lockfile-undeclared-url', text, { url: key }));
-  } else if (!namesPackage(key.slice(base.key.length), e.name, e.version, base.strict)) {
-    const text = `lockfile URL is for another package or version: ${shown}`;
+  } else if (!isNamed || e.called) {
+    const text = `lockfile URL is for another package or version${e.called ? ` than ${clean(calledId(e.called), 90)}` : ''}: ${shown}`;
     found.unshift(signal('lockfile-url-mismatch', text, { url: key }));
   }
   return [...found, ...later];
+}
+
+/** `@corp` of `@corp/tool`, in lower case. */
+export function scopeOf(name: string): string | undefined {
+  return name.startsWith('@') ? name.slice(0, name.indexOf('/')).toLowerCase() : undefined;
+}
+
+/** The rule that sends a package without a URL to a registry that is not trusted. */
+function untrustedRule(name: string, rules: readonly RegistryRule[]): RegistryRule | undefined {
+  const scope = scopeOf(name);
+  const own = rules.filter((r) => scope !== undefined && r.scope === scope);
+  // The setting of a scope goes before the one for every package.
+  return (own.length > 0 ? own : rules.filter((r) => r.scope === undefined)).find((r) => r.trust === 'none');
+}
+
+function unnamedHost(e: Entry, rule: RegistryRule): Signal {
+  const file = clean(rule.file, 60);
+  if (rule.base === undefined) {
+    return signal('lockfile-foreign-host', `${file} sends it to a registry that deepwatch cannot tell`);
+  }
+  const { host } = new URL(rule.base);
+  return signal('lockfile-foreign-host', `${file} sends it to ${clean(host, 90)}, not a configured registry`, {
+    url: `${host}/${e.name}`,
+  });
 }
 
 /**
@@ -198,7 +442,7 @@ function entrySignals(
  * yarnpkg: exactly `<name>/-/<base>-<version>.tgz`. Other registries shape it their own
  * way (Artifactory `@s/n/-/@s/n-1.0.0.tgz`, GitHub Packages `download/@s/n/1.0.0/<sha>`):
  * the name must be there as whole path segments, not inside another scope, followed by
- * the version.
+ * the version: in the name of the tarball, or else as a segment of its own.
  */
 export function namesPackage(path: string, name: string, version: string, strict: boolean): boolean {
   const rel = safeDecode(path);
@@ -206,189 +450,23 @@ export function namesPackage(path: string, name: string, version: string, strict
   if (rel === `${name}/-/${base}-${version}.tgz` || rel === `${name}/-/${name}-${version}.tgz`) return true;
   if (strict) return false;
   const segs = rel.split('/');
+  const file = /^(.+)\.(?:tgz|tar\.gz)$/.exec(segs.at(-1) as string)?.[1];
   const want = name.split('/');
   for (let i = 0; i + want.length <= segs.length; i++) {
     const here = want.every((w, j) => segs[i + j] === w);
     const inOtherScope = want.length === 1 && i > 0 && (segs[i - 1] as string).startsWith('@');
-    if (here && !inOtherScope) return segs.slice(i + want.length).some((s) => s.includes(version));
+    if (!here || inOtherScope) continue;
+    if (file !== undefined) return file === version || file === `${base}-${version}`;
+    return segs.slice(i + want.length).includes(version);
   }
   return false;
 }
 
 /** `https://Host/a/b` -> `https://host/a/b/`; undefined unless it is an http(s) URL. */
 export function normalizeBase(url: string): string | undefined {
-  const parsed = parseUrl(url.trim());
+  const parsed = webUrl(url);
   if (parsed === undefined) return undefined;
   return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/*$/, '/')}`;
-}
-
-/** A registry for a message, without its path: some registries take a token there. */
-function hostOnly(base: string): string {
-  const { origin, pathname } = new URL(base);
-  return `${origin}/${pathname === '/' ? '' : '...'}`;
-}
-
-export interface RegistryConfig {
-  /** Base URLs, DEFAULT_REGISTRIES first. */
-  registries: string[];
-  /** Scopes an .npmrc or .yarnrc.yml sends to a registry other than npmjs or yarnpkg, e.g. `@corp`. */
-  privateScopes: string[];
-  /**
-   * Another registry than npmjs or yarnpkg is configured, and not for one scope only; or a
-   * setting could not be read, which leaves that open.
-   */
-  privateDefault: boolean;
-  warnings: string[];
-}
-
-/**
- * The registries a lockfile may fetch tarballs from: npmjs and yarnpkg, `--registry`,
- * `$npm_config_registry`, and the `registry` / `@scope:registry` settings of the .npmrc
- * next to the lockfile and of the user config npm reads (`$npm_config_userconfig`, which
- * npm and npx set). A setting that cannot be read is a warning and is left out, which only
- * makes the check stricter; a bad `--registry` is an InputError.
- */
-export async function allowedRegistries(
-  lockfile: string,
-  extra: readonly string[],
-  env: Env,
-): Promise<RegistryConfig> {
-  const warnings: string[] = [];
-  const found = [...DEFAULT_REGISTRIES];
-  const privateScopes = new Set<string>();
-  const isPrivate = (base: string) => !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'));
-  let privateDefault = false;
-  for (const url of extra) {
-    const base = normalizeBase(url);
-    if (base === undefined) throw new InputError(`--registry must be an http(s) URL, got "${url}"`);
-    found.push(base);
-    privateDefault ||= isPrivate(base);
-  }
-  const fromEnv = env['npm_config_registry'] ?? env['NPM_CONFIG_REGISTRY'];
-  if (fromEnv) {
-    const base = normalizeBase(fromEnv);
-    if (base === undefined) warnings.push(`npm_config_registry is not an http(s) URL; ignored`);
-    else found.push(base);
-    privateDefault ||= base === undefined || isPrivate(base);
-  }
-  const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
-  const root = dirname(lockfile);
-  const own = [join(root, '.npmrc'), ...(basename(lockfile) === 'yarn.lock' ? [join(root, '.yarnrc.yml')] : [])]
-    .filter((file) => file !== userconfig);
-  /** Registries the project's own files name, with that file. */
-  const named = new Map<string, string>();
-  for (const file of [...own, ...(userconfig ? [userconfig] : [])]) {
-    let text: string;
-    try {
-      text = await readFile(file, 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        warnings.push(`cannot read ${file}: ${(err as Error).message}; its registries are not trusted`);
-        privateDefault = true;
-      }
-      continue;
-    }
-    const { urls, problems, scopes } = file.endsWith('.yarnrc.yml') ? yarnrcRegistries(text, env) : npmrcRegistries(text, env);
-    for (const p of problems) warnings.push(`${file}: ${p}`);
-    if (problems.length > 0) privateDefault = true;
-    // `urls` has those of the scopes too: what is left without them is the default.
-    const defaults = [...urls];
-    for (const { scope, url } of scopes) {
-      const base = normalizeBase(url);
-      if (base === undefined || isPrivate(base)) privateScopes.add(scope);
-      defaults.splice(defaults.indexOf(url), 1);
-    }
-    for (const url of urls) {
-      const base = normalizeBase(url);
-      if (defaults.includes(url) && (base === undefined || isPrivate(base))) privateDefault = true;
-      // A variable's value may be a secret: only a value that the file itself spells out is shown.
-      const literal = text.includes(url);
-      if (base === undefined) warnings.push(`${file}: a registry is not an http(s) URL; ignored`);
-      else if (!own.includes(file)) found.push(base);
-      else if (!named.has(base)) {
-        named.set(base, `${literal ? hostOnly(base) : 'one set by a variable'} (${basename(file)})`);
-      }
-    }
-  }
-  // Whoever can change the lockfile can change these files too.
-  const unconfirmed = [...named].filter(([base]) => !found.includes(base)).map(([, text]) => text);
-  if (unconfirmed.length > 0) {
-    warnings.push(
-      `trusted as a registry only because a file of the project names it: ${[...new Set(unconfirmed)].join(', ')}; ` +
-        'make sure that it is yours, --registry <url> or your own npm settings confirm it',
-    );
-  }
-  // Yarn asks for an own setting before it uses http: here it does not make http fine.
-  found.push(...[...named].map(([base, text]) => (text.endsWith('(.yarnrc.yml)') ? base.replace(/^http:/, 'https:') : base)));
-  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), privateDefault, warnings };
-}
-
-/**
- * The `registry` and `@scope:registry` values of an .npmrc, with `${VAR}` expanded the
- * way npm does (`${VAR?}` may be unset). Lines it cannot expand are reported, not guessed.
- */
-export function npmrcRegistries(
-  text: string,
-  env: Env,
-): { urls: string[]; problems: string[]; scopes: Array<{ scope: string; url: string }> } {
-  const urls: string[] = [];
-  const problems: string[] = [];
-  const scopes: Array<{ scope: string; url: string }> = [];
-  text.split(/\r?\n/).forEach((raw, i) => {
-    const line = raw.trim();
-    if (line === '' || line.startsWith('#') || line.startsWith(';')) return;
-    const m = /^(?:(@[^:=\s]+):)?registry\s*=\s*(.*)$/i.exec(line);
-    if (!m) return;
-    let value = (m[2] as string).trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
-    let missing: string | undefined;
-    value = value.replace(/\$\{([^${}?]+)(\?)?\}/g, (_, name: string, optional: string | undefined) => {
-      const v = env[name];
-      if (v === undefined && optional === undefined) missing ??= name;
-      return v ?? '';
-    });
-    if (missing !== undefined) problems.push(`line ${i + 1}: registry uses \${${missing}}, which is not set; ignored`);
-    else if (value !== '') {
-      urls.push(value);
-      if (m[1] !== undefined) scopes.push({ scope: (m[1] as string).toLowerCase(), url: value });
-    }
-  });
-  return { urls, problems, scopes };
-}
-
-/**
- * The `npmRegistryServer` of a .yarnrc.yml and of its `npmScopes`, with `${VAR}`,
- * `${VAR-default}` and `${VAR:-default}` expanded the way Yarn 2+ does.
- */
-export function yarnrcRegistries(text: string, env: Env): ReturnType<typeof npmrcRegistries> {
-  const out: ReturnType<typeof npmrcRegistries> = { urls: [], problems: [], scopes: [] };
-  if (!text.includes('npmRegistryServer')) return out;
-  let doc: unknown;
-  try {
-    doc = parseYaml(text);
-  } catch (err) {
-    out.problems.push(`${whereUnreadable(err)}; its registries are not trusted`);
-    return out;
-  }
-  const add = (settings: unknown, scope?: string) => {
-    const raw = isObject(settings) ? settings['npmRegistryServer'] : undefined;
-    if (typeof raw !== 'string') return;
-    let missing: string | undefined;
-    const url = raw.replace(/\$\{(\w+)(?:(:)?-([^}]*))?\}/g, (_, name: string, colon?: string, fallback?: string) => {
-      const v = env[name];
-      if (v !== undefined && (v !== '' || colon === undefined)) return v;
-      if (fallback === undefined && v === undefined) missing ??= name;
-      return fallback ?? '';
-    });
-    if (missing !== undefined) out.problems.push(`npmRegistryServer uses \${${missing}}, which is not set; ignored`);
-    else {
-      out.urls.push(url);
-      if (scope !== undefined) out.scopes.push({ scope: `@${scope.toLowerCase()}`, url });
-    }
-  };
-  add(doc);
-  const scopes = isObject(doc) ? doc['npmScopes'] : undefined;
-  for (const [scope, settings] of Object.entries(isObject(scopes) ? scopes : {})) add(settings, scope);
-  return out;
 }
 
 /** Workspace folders read at most: the patterns come from the repository being checked. */
@@ -404,6 +482,7 @@ export interface ManifestDeps {
   pairs: Array<{ folder: string; name: string; spec: string }>;
   /** Folders that package.json lists as `workspaces`, without those only the lockfile names. */
   workspaces: string[];
+  forced: Array<{ keys: string[]; spec: string }>;
 }
 
 /**
@@ -417,7 +496,7 @@ export async function manifestDeps(
   folders: readonly string[] = [],
 ): Promise<ManifestDeps> {
   const root = dirname(lockfile);
-  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [], workspaces: [] };
+  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [], workspaces: [], forced: [] };
   const manifest = await readManifest(join(root, 'package.json'), warnings);
   if (!manifest) return out;
   out.found = true;
@@ -450,7 +529,8 @@ export async function manifestDeps(
     const settings = await readSettings(join(root, file), warnings);
     forced.push(settings['overrides'], settings['catalog'], settings['catalogs']);
   }
-  for (const value of forced) out.specs.push(...nestedStrings(value));
+  out.forced = forced.flatMap((value) => nestedSpecs(value));
+  out.specs.push(...out.forced.map((f) => f.spec));
   return out;
 }
 
@@ -462,7 +542,7 @@ export async function manifestDeps(
 export function projectDeps(
   lock: Pick<LockfileData, 'specs' | 'direct' | 'installed'>,
   manifest: ManifestDeps,
-): { specs: Set<string>; direct: DirectEntry[] } {
+): { specs: Set<string>; direct: DirectEntry[]; own?: OwnSources } {
   if (!manifest.found) return { specs: lock.specs, direct: lock.direct };
   const { installed } = lock;
   const direct = installed
@@ -471,7 +551,12 @@ export function projectDeps(
         return to === undefined ? [] : [{ name, spec, to }];
       })
     : lock.direct;
-  return { specs: new Set(manifest.specs), direct };
+  // npm and pnpm write a path relative to the lockfile, Yarn 2+ and Bun as the workspace has it.
+  const paths = [
+    ...manifest.pairs.flatMap(({ folder, spec }) => [localPath(spec, folder), localPath(spec)]),
+    ...manifest.forced.map(({ spec }) => localPath(spec)),
+  ];
+  return { specs: new Set(manifest.specs), direct, own: { paths: new Set(paths), forced: manifest.forced } };
 }
 
 /** Settings of pnpm or Yarn that can hold dependency specs; none and a warning if unreadable. */
@@ -503,7 +588,7 @@ export function folderWarning(
   for (const { name, folder } of lock.links) if (!own.has(folder)) found.set(name, folder);
   for (const { name, spec } of manifest.pairs) if (isFolderSpec(spec) && !found.has(name)) found.set(name, spec);
   if (found.size === 0) return undefined;
-  const list = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => `${name} (${folder})`);
+  const list = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => `${name} (${withoutCredentials(folder)})`);
   return `${found.size} folder(s) installed as packages were not checked, review their files: ${list.join(', ')}`;
 }
 
@@ -557,30 +642,31 @@ function tooMany(found: ReadonlySet<string>, warnings: string[]): string[] {
   return [...found];
 }
 
-/** Every string in nested objects: npm overrides nest by dependent. */
-function nestedStrings(value: unknown): string[] {
-  if (typeof value === 'string') return [value];
-  return isObject(value) ? Object.values(value).flatMap(nestedStrings) : [];
+/** Every string in nested objects with the keys that lead to it: npm overrides nest by dependent. */
+function nestedSpecs(value: unknown, keys: string[] = []): Array<{ keys: string[]; spec: string }> {
+  if (typeof value === 'string') return [{ keys, spec: value }];
+  return isObject(value) ? Object.entries(value).flatMap(([key, v]) => nestedSpecs(v, [...keys, key])) : [];
+}
+
+/** `file:../a/./b.tgz` in `folder` -> `../a/b.tgz`, relative to where the folder is. */
+function localPath(spec: string, folder = ''): string {
+  const path = safeDecode(spec.replace(/^(?:file|link|portal|exec):(?:\/\/(?=\/))?/, '').replace(/#.*$/, '')).replaceAll('\\', '/');
+  return (isAbsolute(path) ? posix.normalize(path) : posix.join(folder, path)).replace(/(.)\/$/, '$1');
+}
+
+/** Whether a localPath leaves the project. */
+function isOutside(path: string): boolean {
+  return /^\.\.(?:\/|$)/.test(path) || isAbsolute(path);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** An http(s) URL, or undefined. */
-function parseUrl(text: string): URL | undefined {
-  if (!/^https?:\/\//i.test(text)) return undefined;
-  try {
-    return new URL(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/** `host/path` of an http(s) URL, for comparing URLs whatever their scheme, query or fragment. */
+/** `host/path?query` of an http(s) URL, for comparing URLs whatever their scheme or fragment. */
 function urlKey(text: string): string | undefined {
-  const url = parseUrl(text);
-  return url === undefined ? undefined : `${url.host}${url.pathname}`;
+  const url = webUrl(text);
+  return url === undefined ? undefined : `${url.host}${url.pathname}${url.search}`;
 }
 
 function safeDecode(path: string): string {

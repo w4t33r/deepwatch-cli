@@ -1,8 +1,12 @@
 import { clean } from '../text.ts';
-import { signal } from '../tiers.ts';
+import { bySeriousness } from '../score.ts';
+import { hijackRank, signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
-import { executableKind, installCode, readManifest, readText, type Contents, type Source } from './install-code.ts';
-import { disguisedFiles, runtimeHits, type RuntimeKind } from './runtime.ts';
+import { outsideComments } from './comments.ts';
+import { installCode, readManifest, type Contents, type Source } from './install-code.ts';
+import { isCode, loadedCode } from './loaded.ts';
+import { executableKind, readText } from './modules.ts';
+import { changedFiles, disguisedFiles, isMoved, runtimeHits, type RuntimeKind } from './runtime.ts';
 
 /**
  * What a package's files do, read as text and never run. The checks compare a version
@@ -49,6 +53,12 @@ const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> =
 };
 /** What reaches out in a shell script; running commands is all a shell script does. */
 const SHELL_NETWORK = /\b(?:curl|wget|nc|ncat)\s|\/dev\/tcp\//;
+/**
+ * The same in another language: a program that downloads, named where a command begins
+ * (`execSync('curl ...')`, `spawn('wget', ...)`, `x && curl ...`, `cmd /c curl ...`, a line of its own), or what PowerShell has for it.
+ */
+const STARTED_DOWNLOADER =
+  /(?:(?:['"`]|(?:[;|&(\n]|['"`\s]\/c\s)[^\S\n]{0,20})(?:sudo\s{1,20})?(?:[\w./\\:-]{0,80}[/\\])?|\\n[^\S\n]{0,20}(?:sudo\s{1,20})?)(?:curl|wget)(?:\.exe)?(?=[\s'"`])|\b(?:Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadString|DownloadFile)\b|\b(?:iwr|irm)\s{1,20}['"\\]{0,4}(?:-|\$|https?:)/i;
 /** `new Function("return this")` is how bundlers find the global object. */
 const EVAL = /\beval\s*\(|\bnew\s+Function\s*\((?!\s*(['"`])return this\1\s*\))/;
 const DECODE = /Buffer\.from\([^)]{0,200}['"](?:base64|hex)['"]|\batob\s*\(|String\.fromCharCode\(/;
@@ -96,8 +106,33 @@ interface Evidence {
   note?: string;
 }
 
-/** Content signals for `current`, compared with `previous` (absent for a first release). */
-export function analyzeContents(
+/**
+ * Content signals for `current`, compared with `previous` (absent for a first release).
+ *
+ * A package can use up a limit for following names on purpose, to hide what comes after it. Then
+ * all its files are compared as well, with all files of the version before. That only adds
+ * signals: next to so much text, the version before may seem to have done anything. For the same
+ * reason its files count as install code only when it hit that limit itself.
+ */
+export function analyzeContents(current: Contents, previous: Contents | undefined, registry: RegistryView | undefined): Signal[] {
+  const followed = compare(current, previous, registry);
+  const all = { install: installCode(current).isCutShort, loaded: loadedCode(current).isCutShort };
+  if (!all.install && !all.loaded) return followed;
+  const before = previous && { ...previous, all: { ...all, install: installCode(previous).isCutShort } };
+  return strongest([...followed, ...compare({ ...current, all }, before, registry)]);
+}
+
+/** One signal per code, the one that says most. */
+export function strongest(signals: readonly Signal[]): Signal[] {
+  const byCode = new Map<string, Signal>();
+  for (const s of signals) {
+    const known = byCode.get(s.code);
+    if (!known || bySeriousness(hijackRank([s]), hijackRank([known])) < 0) byCode.set(s.code, s);
+  }
+  return [...byCode.values()];
+}
+
+function compare(
   current: Contents,
   previous: Contents | undefined,
   registry: RegistryView | undefined,
@@ -167,7 +202,11 @@ export function analyzeContents(
 
   const disguised = disguisedFiles(current, previous);
   if (disguised.length > 0) {
-    signals.push(signal('disguised-file', `not the source it is named as: ${disguised.slice(0, 3).map((d) => `${clean(d.file, 80)} is ${d.why}`).join(', ')}`));
+    signals.push(signal(
+      'disguised-file',
+      `not the source it is named as: ${disguised.slice(0, 3).map((d) => `${clean(d.file, 80)} is ${d.why}`).join(', ')}`,
+      disguised.some((d) => d.sure) ? {} : { strength: 'strong' },
+    ));
   }
 
   const obfuscated = obfuscatedFiles(current, previous);
@@ -221,11 +260,11 @@ export function installCapabilities(contents: Contents): Map<Capability, Evidenc
   return out;
 }
 
-function capabilities({ name, text, shell }: Source): Map<Capability, Evidence> {
+function capabilities({ name, text, shell, node }: Source): Map<Capability, Evidence> {
   const out = new Map<Capability, Evidence>();
   for (const [cap, rule] of Object.entries(RULES) as Array<[Capability, RegExp]>) {
-    const m = rule.exec(text);
-    if (m) out.set(cap, evidence(name, text, m.index));
+    const index = cap === 'secrets' && node ? outsideComments(rule, text) : rule.exec(text)?.index;
+    if (index !== undefined) out.set(cap, evidence(name, text, index));
   }
   if (shell) {
     const m = SHELL_NETWORK.exec(text);
@@ -233,6 +272,9 @@ function capabilities({ name, text, shell }: Source): Map<Capability, Evidence> 
       out.set('network', evidence(name, text, m.index));
       out.set('exec', evidence(name, text, m.index));
     }
+  } else if (!out.has('network')) {
+    const m = STARTED_DOWNLOADER.exec(text);
+    if (m) out.set('network', evidence(name, text, m.index));
   }
   const ev = EVAL.exec(text);
   if (ev && DECODE.test(text)) out.set('decode-eval', evidence(name, text, ev.index));
@@ -278,15 +320,14 @@ function obfuscatedFiles(current: Contents, previous: Contents | undefined): Evi
     const e = installCapabilities(current).get('obfuscated');
     return e ? [e] : [];
   }
-  for (const [path, data] of current.files) {
-    if (!JS.test(path)) continue;
-    const before = previous.files.get(path);
-    if (before && Buffer.compare(Buffer.from(before), Buffer.from(data)) === 0) continue;
+  for (const [path, data] of changedFiles(current, previous)) {
+    if (!isCode(current, path)) continue;
+    const before = isCode(previous, path) ? previous.files.get(path) : undefined;
     const found = obfuscation(path, readText(data));
     if (found.size === 0) continue;
     const known = before ? obfuscation(path, readText(before)) : undefined;
     const added = [...found].find(([kind]) => !known?.has(kind));
-    if (!added) continue;
+    if (!added || isMoved(previous, path, data)) continue;
     out.push(added[1]);
     if (out.length === 3) break;
   }

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
+import { PackageCollector } from '../src/lockfile/collect.ts';
+import { DEFAULT_REGISTRIES, lockfileSignals } from '../src/lockfile/tamper.ts';
 import { main, type Deps } from '../src/main.ts';
 import type { Report } from '../src/scan.ts';
 import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
@@ -41,7 +43,7 @@ function network(override: (call: Call) => Reply | undefined = () => undefined) 
       const recorded = JSON.parse(readFileSync(fixture('osv/querybatch.json'), 'utf8')).results;
       const order = ['lodash', 'ua-parser-js', 'flatmap-stream', 'left-pad'];
       const queries = (call.body as { queries: Array<{ package: { name: string } }> }).queries;
-      return { body: { results: queries.map((q) => recorded[order.indexOf(q.package.name)]) } };
+      return { body: { results: queries.map((q) => recorded[order.indexOf(q.package.name)] ?? {}) } };
     }
     if (call.url.startsWith(`${OSV}/v1/vulns/`)) {
       const id = decodeURIComponent(call.url.slice(`${OSV}/v1/vulns/`.length));
@@ -117,6 +119,39 @@ describe('deepwatch scan', () => {
       assert.ok(events.slice(cleared + 1).every((e) => e === 'OUT'), events.join(' | '));
       if (code === 1) assert.ok(events.includes('Checking releases on the registry: 1 of 4'), events.join(' | '));
     }
+  });
+
+  it('prints no credentials of a lockfile URL, whatever it does with the entry', async () => {
+    const dir = await tempDir();
+    const lock = join(dir, 'package-lock.json');
+    const entry = (resolved: string, version = '1.0.0') => JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': { dependencies: { a: '1' } }, 'node_modules/a': { version, resolved, integrity: `sha512-${'A'.repeat(86)}==` } },
+    });
+    const git = `git+https://u:s3cret@git.example/o/r.git#${'a'.repeat(40)}`;
+    const odd = ['git+ssh://u:s3cret@', 'ssh://s3cret@', 'git://u:s3cret@', 'https://u:a(s3cret@', 'https://u:a"s3cret@', 'https://u:a s3cret@', 'https://u:a\\s3cret@']
+      .map((start) => entry(`${start}git.example/o/r.git#${'a'.repeat(40)}`));
+    for (const text of [...odd, entry(git), entry(`${NPM.replace('//', '//u:s3cret@')}/a/-/a-1.0.0.tgz`), entry(git, git), '{"a": s3cret}']) {
+      await writeFile(lock, text);
+      for (const args of [['--verbose'], ['--json', '-'], ['--registry', 's3cret']]) {
+        const { code, stdout, stderr } = await run(['scan', lock, ...args], network((c) => (c.url.endsWith('/querybatch') ? { body: { results: [{}] } } : undefined)));
+        assert.notEqual(stdout + stderr, '');
+        assert.doesNotMatch(stdout + stderr, /s3cret/, `${args.join(' ')} (exit ${code})`);
+      }
+    }
+  });
+
+  it('reads two lockfile keys that differ only in their credentials as two packages', async () => {
+    const dir = await tempDir();
+    const lock = join(dir, 'package-lock.json');
+    const entry = (name: string, version: string) => ({ name, version, resolved: `${NPM}/${name}/-/${name}-${version}.tgz`, integrity: `sha512-${'A'.repeat(86)}==` });
+    await writeFile(lock, JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': {}, 'node_modules/https://x@b': entry('evil-pkg', '6.6.6'), 'node_modules/https://b': entry('left-pad', '1.3.0') },
+    }));
+    const net = network((c) => (c.url.endsWith('/querybatch') ? { body: { results: [{}, {}] } } : undefined));
+    const { stdout } = await run(['scan', lock, '--json', '-'], net);
+    assert.equal((JSON.parse(stdout) as Report).summary.packages, 2);
   });
 
   it('applies --fail-on', async () => {
@@ -240,10 +275,112 @@ describe('deepwatch scan', () => {
       assert.equal(code, 1);
       assert.match(
         stdout,
-        /\n  left-pad@1\.3\.0  one signal is enough\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \[conclusive\]\n/,
+        /\n  @evil\/left-pad@1\.3\.0  one signal is enough\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version than left-pad@1\.3\.0:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \[conclusive\]\n/,
       );
       assert.match(stdout, /\n  ✖ Lockfile    1 package with a wrong or unverifiable source\n/);
       assert.ok(calls.every((c) => !c.url.includes('@evil')), 'the tampered URL is not requested');
+    });
+
+    describe('with an entry whose source no package manager writes', () => {
+      const hash = `sha512-${'A'.repeat(86)}==`;
+      const yarn = (resolved: string, spec = '^4', more = '') =>
+        `# yarn lockfile v1\n\n\n"lodash@${spec}"${more}:\n  version "4.17.21"\n${resolved && `  resolved ${resolved}\n`}  integrity ${hash}\n`;
+      const pnpm = (resolution: string, key = '4.17.21') => [
+        "lockfileVersion: '9.0'", '', 'importers:', '  .:', '    dependencies:', '      lodash:', '        specifier: ^4', `        version: ${key}`,
+        '', 'packages:', `  lodash@${key}:`, `    resolution: {integrity: ${hash}${resolution}}`, '    version: 4.17.21', '', 'snapshots:', `  lodash@${key}: {}`, '',
+      ].join('\n');
+      const pnpm6 = (resolution: string) =>
+        `lockfileVersion: '6.0'\n\ndependencies:\n  lodash:\n    specifier: ^4\n    version: 4.17.21\n\npackages:\n  /lodash@4.17.21:\n    resolution: {integrity: ${hash}${resolution}}\n`;
+      const scanned = async (name: string, text: string, spec = '^4') => {
+        const dir = await tempDir();
+        await writeFile(join(dir, name), text);
+        await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { lodash: spec } }));
+        // OSV knows nothing: only the entry itself can fail the scan.
+        const net = network((c) => c.url === `${OSV}/v1/querybatch` ? { body: { results: (c.body as { queries: unknown[] }).queries.map(() => ({})) } } : undefined);
+        const { code, stderr, calls } = await run(['scan', join(dir, name), '--json', join(dir, 'r.json')], net);
+        const report = code === 2 ? undefined : JSON.parse(await readFile(join(dir, 'r.json'), 'utf8')) as Report;
+        return { code, stderr, calls, codes: report?.findings.flatMap((f) => f.signals.map((s) => s.code)) };
+      };
+
+      it('fails, and still asks OSV for the package (pnpm)', async () => {
+        for (const lock of [pnpm, pnpm6]) {
+          assert.equal((await scanned('pnpm-lock.yaml', lock(''))).code, 0);
+          for (const odd of ["tarball: ''", "tarball: '', gitHosted: true", 'tarball: null', 'gitHosted: true', 'directory: x', 'type: git', 'type: directory, directory: x', 'repo: https://github.com/a/b.git, type: git']) {
+            const { code, codes, calls } = await scanned('pnpm-lock.yaml', lock(`, ${odd}`));
+            assert.deepEqual([code, codes], [1, ['lockfile-undeclared-url']], odd);
+            assert.match(JSON.stringify(calls.find((c) => c.url.endsWith('/querybatch'))?.body), /lodash/, odd);
+          }
+        }
+        assert.deepEqual((await scanned('pnpm-lock.yaml', pnpm(', directory: x', 'file:x'))).codes, ['lockfile-undeclared-url'], 'a folder needs its type');
+        assert.equal((await scanned('pnpm-lock.yaml', pnpm(', directory: x, type: directory', 'file:x'), 'file:x')).code, 0);
+      });
+
+      it('shows that source without its password (pnpm)', async () => {
+        for (const user of ['u:S3CRET', 'u:a S3CRET', 'u:a"S3CRET', 'S3CRET']) {
+          const repo = JSON.stringify(`https://${user}@git.example/a/b.git`);
+          for (const odd of [`repo: ${repo}, type: git`, `tarball: [${repo}]`, `directory: {url: ${repo}}`]) {
+            const dir = await tempDir();
+            await writeFile(join(dir, 'pnpm-lock.yaml'), pnpm(`, ${odd}`));
+            const { code, stdout, stderr } = await run(['scan', join(dir, 'pnpm-lock.yaml'), '--json', join(dir, 'r.json')]);
+            assert.equal(code, 1, odd);
+            assert.match(stdout, /git\.example/, odd);
+            assert.doesNotMatch(stdout + stderr + (await readFile(join(dir, 'r.json'), 'utf8')), /S3CRET/, odd);
+          }
+        }
+      });
+
+      it('fails on a tarball of another name in the project', async () => {
+        assert.deepEqual((await scanned('pnpm-lock.yaml', pnpm(', tarball: file:vendor/a.bin'))).codes, ['lockfile-undeclared-url']);
+        assert.deepEqual((await scanned('yarn.lock', yarn('"file:vendor/a.bin"'))).codes, ['lockfile-undeclared-url']);
+      });
+
+      it('takes a file name for an offline mirror only if it is this package (Yarn 1)', async () => {
+        for (const file of ['lodash-4.17.21.tgz', 'lodash-4.17.21.tgz#679591c564c3bffaae8454cf0b3df370c3d6911c']) {
+          const { code, calls } = await scanned('yarn.lock', yarn(`"${file}"`));
+          assert.equal(code, 0, file);
+          assert.match(JSON.stringify(calls.find((c) => c.url.endsWith('/querybatch'))?.body), /lodash/, 'OSV is asked');
+        }
+        for (const file of ['evil\\\\-\\\\evil-1.0.0.tgz', 'evil%2f-%2fevil-1.0.0.tgz', 'lodash-4.17.20.tgz', 'evil-4.17.21.tgz', 'x']) {
+          const { code, codes, calls } = await scanned('yarn.lock', yarn(`"${file}"`));
+          assert.deepEqual([code, codes], [1, ['lockfile-url-mismatch']], file);
+          assert.ok(calls.every((c) => !c.url.includes('evil')), 'never fetched');
+        }
+      });
+
+      it('refuses an entry that Yarn 1 resolves anew', async () => {
+        for (const resolved of ['', '""', 'false', 'falsey', '0', 'true']) {
+          const { code, stderr } = await scanned('yarn.lock', yarn(resolved));
+          assert.equal(code, 2, resolved);
+          assert.match(stderr, /yarn\.lock: line \d+: /);
+        }
+      });
+
+      it('fails when a git or remote entry gives no address, whatever the parser', async () => {
+        const entry = { name: 'lodash', version: '4.17.21', path: 'x', dev: false, optional: false };
+        for (const source of ['git', 'remote'] as const) {
+          for (const resolved of [undefined, '']) {
+            const out = new PackageCollector();
+            out.add({ ...entry, source, ...(resolved !== undefined && { resolved }) });
+            const { entries, packages } = out.data();
+            assert.equal(packages[0]?.source, 'registry');
+            assert.deepEqual([...lockfileSignals(entries, new Set(), DEFAULT_REGISTRIES).values()].flat().map((s) => s.code), ['lockfile-undeclared-url']);
+          }
+        }
+        const npm = (resolved: string) =>
+          JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lodash: '^4' } }, 'node_modules/lodash': { version: '4.17.21', resolved, integrity: hash } } });
+        assert.deepEqual((await scanned('package-lock.json', npm(''))).codes, ['lockfile-undeclared-url']);
+      });
+
+      it('judges an entry without a URL by its spec (Yarn 1)', async () => {
+        for (const spec of ['github:evil/x', 'https://evil.example/x.tgz']) {
+          for (const resolved of ['', '""', 'x.git-abc']) {
+            assert.equal((await scanned('yarn.lock', yarn(resolved, spec))).code, 1, `${spec} ${resolved}`);
+            assert.equal((await scanned('yarn.lock', yarn(resolved, 'file:x', `, "lodash@${spec}"`))).code, 1, `second: ${spec} ${resolved}`);
+            assert.equal((await scanned('yarn.lock', yarn(resolved, spec), spec)).code, 0, `asked for: ${spec} ${resolved}`);
+          }
+        }
+        assert.equal((await scanned('yarn.lock', yarn('', 'file:x'), 'file:x')).code, 0, 'a folder');
+      });
     });
 
     it('reports the signal code in the JSON report', async () => {
@@ -258,7 +395,7 @@ describe('deepwatch scan', () => {
       const before = await run(['scan', lock]);
       assert.equal(before.code, 1);
       assert.match(before.stdout, /lockfile URL on npm\.internal\.example, not a configured registry \[conclusive\]/);
-      assert.match(before.stderr, /pass --registry <url> or set registry in the \.npmrc next to the lockfile/);
+      assert.match(before.stderr, /pass --registry <url> or name it in your own npm settings/);
 
       const internal = (c: Call): Reply | undefined =>
         c.method === 'HEAD' && c.url.startsWith('https://npm.internal.example/') ? OLD_UPLOAD : undefined;
@@ -279,13 +416,13 @@ describe('deepwatch scan', () => {
         const env = actions(dirname(lock));
         const first = await run(['scan', lock], network(), env);
         assert.equal(first.code, 1);
-        assert.match(first.stderr, /^::error file=package-lock\.json,line=1,title=deepwatch%3A LOCKFILE left-pad@1\.3\.0::/m);
+        assert.match(first.stderr, /^::error file=package-lock\.json,line=1,title=deepwatch%3A LOCKFILE @evil\/left-pad@1\.3\.0::/m);
         assert.doesNotMatch(first.stdout, /^::/m, 'stdout keeps the table');
         const json = await run(['scan', lock, '--json', '-'], network(), env);
         assert.equal((JSON.parse(json.stdout) as Report).findings[0]?.line, 1, 'stdout keeps the JSON valid');
         const summary = await readFile(env.GITHUB_STEP_SUMMARY, 'utf8');
         assert.equal(summary.match(/^## deepwatch: FAIL$/gm)?.length, 2, 'appended, not overwritten');
-        assert.match(summary, /\*\*LOCKFILE\*\* `left-pad@1\.3\.0`/);
+        assert.match(summary, /\*\*LOCKFILE\*\* `@evil\/left-pad@1\.3\.0`/);
       });
 
       it('stays quiet with --no-github, and annotates with --github outside Actions', async () => {
@@ -296,6 +433,42 @@ describe('deepwatch scan', () => {
         await assert.rejects(readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), { code: 'ENOENT' });
         const on = await run(['scan', lock, '--github']);
         assert.match(on.stderr, /^::error /m);
+      });
+
+      it('lets no text of the lockfile give the runner a command', async () => {
+        const evil = ['##[stop-commands]x', '##vso[task.prependpath]x', '::stop-commands::x'];
+        // On npmjs the URL would give the name.
+        const at = { version: '1.0.0', resolved: 'https://npm.internal.example/a/-/a-1.0.0.tgz', integrity: 'sha512-AAAA' };
+        const packages = Object.fromEntries(evil.map((text, i) => [`node_modules/b${i}`, { ...at, version: text }]));
+        const lock = join(await tempDir(), 'package-lock.json');
+        await writeFile(lock, JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...packages } }));
+        const named = join(await tempDir(), 'package-lock.json');
+        await writeFile(named, JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/${evil[0]}`]: at } }));
+        const broken = join(await tempDir(), 'pnpm-lock.yaml');
+        await writeFile(broken, `lockfileVersion: '9.0'\n"${evil[0]}": 1\n"${evil[0]}": 2\n`);
+        const net = () => network((c) => {
+          const queries = (c.body as { queries?: unknown[] } | undefined)?.queries;
+          return queries ? { body: { results: queries.map(() => ({})) } } : undefined;
+        });
+        const files = [join(dirname(lock), 'r.json'), join(dirname(lock), 'r.sarif'), join(dirname(lock), 'r.csv')] as const;
+        const runs: Array<[string, number, string[]]> = [[lock, 1, ['--json', files[0], '--sarif', files[1], '--csv', files[2]]], [lock, 1, ['--json', '-']], [named, 2, []], [broken, 2, []]];
+        for (const [file, code, args] of runs) {
+          const got = await run(['scan', file, ...args], net(), actions(dirname(file)));
+          assert.equal(got.code, code, got.stderr);
+          if (args[1] === '-') assert.ok((JSON.parse(got.stdout) as Report).findings.some((f) => f.version === evil[0]), 'JSON keeps the version');
+          for (const line of `${got.stdout}\n${got.stderr}`.split(/\r?\n/)) {
+            assert.doesNotMatch(line, /##\w*\[/);
+            if (/^\s*::/.test(line)) assert.match(line, /^::(error|warning) (file|title)=/);
+          }
+        }
+        // A later step may print the reports.
+        for (const file of files) {
+          const text = await readFile(file, 'utf8');
+          assert.doesNotMatch(text, /##\w*\[/);
+          assert.doesNotMatch(text, /^\s*::/m);
+          // SARIF texts are Markdown, with a backslash before each bracket.
+          if (file === files[0]) assert.ok(JSON.stringify(JSON.parse(text)).includes(evil[0] as string), 'the value stays');
+        }
       });
 
       it('warns when the summary cannot be written, and keeps the verdict', async () => {
@@ -311,6 +484,23 @@ describe('deepwatch scan', () => {
       const { code, stderr } = await run(['scan', CLEAN, '--registry', 'nope']);
       assert.equal(code, 2);
       assert.match(stderr, /--registry must be an http\(s\) URL/);
+    });
+
+    it('does not print the value of --registry, which may hold a password', async () => {
+      const bad = ['s3cret', 'ftp://u:s3cret@npm.corp.test/', 'https://u:s3cret@', 'https://u:s3cret@npm.corp.test:port/', '//u:s3cret@npm.corp.test/'];
+      for (const command of [['scan', CLEAN], ['inspect', 'left-pad@1.3.0']]) {
+        for (const value of bad) {
+          const { code, stdout, stderr } = await run([...command, '--registry', value]);
+          assert.equal(code, 2, `${command[0]} ${value}`);
+          assert.match(stderr, /http\(s\) URL/, `${command[0]} ${value}`);
+          assert.doesNotMatch(stdout + stderr, /s3cret/, `${command[0]} ${value}`);
+        }
+        for (const json of [[], ['--json', '-']]) {
+          const { stdout, stderr } = await run([...command, ...json, '--registry', 'https://u:s3cret@npm.corp.test/']);
+          assert.notEqual(stdout + stderr, '');
+          assert.doesNotMatch(stdout + stderr, /s3cret/, `${command[0]} ${json.join(' ')}`);
+        }
+      }
     });
   });
 

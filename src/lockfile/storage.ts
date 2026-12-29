@@ -1,0 +1,147 @@
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+import type { Env } from '../types.ts';
+import type { Installer } from './index.ts';
+
+/**
+ * Settings that name the folder of a cache or store. The installer takes packages from there
+ * before it asks a registry. If the folder is in the project, whoever can change the lockfile
+ * can put other contents into it, and nothing of what the registry has says so.
+ */
+export interface FolderSetting {
+  /** For a message. */
+  file: string;
+  setting: string;
+  /** With its variables filled in. It may hold a name or a token: never print it. */
+  value: string;
+  /** The folder of the file, from which some installers take a relative path. */
+  from: string;
+}
+
+/** By installer, in lower case and without hyphens and underscores. */
+const FOLDERS: Record<Installer, ReadonlySet<string>> = {
+  npm: new Set(['cache']),
+  pnpm: new Set(['storedir', 'cachedir', 'globalvirtualstoredir']),
+  // Yarn 1 looks in .npmrc for what .yarnrc does not set.
+  yarn1: new Set(['cachefolder', 'preferredcachefolder', 'offlinecachefolder', 'yarnofflinemirror']),
+  yarn: new Set(['cachefolder', 'globalfolder']),
+  bun: new Set(['cache', 'buninstallcachedir', 'buninstall']),
+};
+
+/** Whether a setting names a folder that this installer takes packages from. */
+export function namesFolder(installer: Installer, setting: string): boolean {
+  return FOLDERS[installer].has(setting.replace(/^--(?:[^.\s]+\.)?/, '').toLowerCase().replace(/[-_]/g, ''));
+}
+
+/** Whether a setting of pnpm makes it read another lockfile than the pnpm-lock.yaml of the project. */
+export function namesLockfile(setting: string): boolean {
+  return /^(?:lockfiledir|gitbranchlockfile|mergegitbranchlockfiles)$/.test(setting.toLowerCase().replace(/[-_]/g, ''));
+}
+
+/** Whether the value of a folder setting means that there is none. Not for npm, which takes any text for a path. */
+export function isNoFolder(installer: Installer, value: string): boolean {
+  return installer !== 'npm' && /^(?:|false|null|undefined)$/i.test(value);
+}
+
+/** The folders of a checkout, for `inProject`. */
+export interface Project {
+  root: string;
+  /** The top of the checkout and other folders that belong to it. */
+  tops: readonly string[];
+  home: string;
+}
+
+/**
+ * Whether a folder is one of the project's, or in one: relative or not, by a way out of the
+ * project and back, or through a link. `full` if there is something in it, `empty` if not or if
+ * it does not exist, undefined for a folder outside. One that only exists in another checkout,
+ * at the absolute path that it has there, cannot be told.
+ */
+export async function inProject(s: Pick<FolderSetting, 'value' | 'from'>, project: Project): Promise<'full' | 'empty' | undefined> {
+  const { root, home } = project;
+  // What holds the home folder holds the user's own caches as well.
+  const tops = [...new Set(project.tops)].filter((top) => top === root || !isWithin(top, home));
+  const real = await Promise.all(tops.map(realPath));
+  let found: 'empty' | undefined;
+  for (const from of new Set([s.from, root])) {
+    const paths = [resolve(from, s.value)];
+    // npm, pnpm and Bun take `~` for the home folder, Yarn for a folder of that name.
+    if (/^~(?:[\\/]|$)/.test(s.value)) {
+      if (!(await exists(join(from, '~')))) paths.pop();
+      paths.push(join(home, s.value.slice(1)));
+    }
+    for (const path of paths) {
+      const target = await realPath(path);
+      if (!tops.some((top) => isWithin(top, path)) && !real.some((top) => isWithin(top, target))) continue;
+      if (await holdsFiles(path)) return 'full';
+      found = 'empty';
+    }
+  }
+  return found;
+}
+
+/** Files that only keep an empty folder in a repository. */
+const KEEPERS: ReadonlySet<string> = new Set(['.gitkeep', '.gitignore']);
+
+/** What cannot be listed for another reason than that it is not there may hold anything. */
+async function holdsFiles(path: string): Promise<boolean> {
+  try {
+    return (await readdir(path, { withFileTypes: true })).some((e) => !e.isFile() || !KEEPERS.has(e.name));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** Whether a path is a folder or in it. */
+function isWithin(folder: string, path: string): boolean {
+  const rel = relative(folder, path);
+  return !isAbsolute(rel) && !/^\.\.(?:[\\/]|$)/.test(rel);
+}
+
+/** With the links followed, as far as the path exists. */
+async function realPath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(await realPath(parent), basename(path));
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(() => true, () => false);
+}
+
+const COREPACK_KEYS = 'COREPACK_INTEGRITY_KEYS';
+
+export interface CorepackProblem {
+  setting: string;
+  /** What it does, for a message. */
+  does: string;
+  /** Whether another package manager could run than the one the project names. */
+  fatal: boolean;
+}
+
+/** What a `.corepack.env` changes about the package manager that corepack downloads and runs. */
+export async function corepackProblems(
+  vars: Env,
+  from: string,
+  project: Project,
+  isTrusted: (registry: string) => boolean,
+): Promise<CorepackProblem[]> {
+  const out: CorepackProblem[] = [];
+  const add = (setting: string, does: string, fatal = true) => out.push({ setting, does, fatal });
+  const registry = vars['COREPACK_NPM_REGISTRY'];
+  if (registry && !isTrusted(registry)) add('COREPACK_NPM_REGISTRY', 'corepack downloads the package manager from there');
+  if (vars[COREPACK_KEYS] !== undefined) add(COREPACK_KEYS, "corepack does not check the package manager's signature by npm's keys");
+  const url = vars['COREPACK_ENABLE_UNSAFE_CUSTOM_URLS'];
+  if (url !== undefined && url !== '0') add('COREPACK_ENABLE_UNSAFE_CUSTOM_URLS', 'the package manager may come from any URL');
+  const home = vars['COREPACK_HOME'];
+  const place = home === undefined ? undefined : await inProject({ value: home, from }, project);
+  if (place !== undefined) add('COREPACK_HOME', 'the package manager is taken from a folder of the project', place === 'full');
+  for (const name of ['COREPACK_ENABLE_PROJECT_SPEC', 'COREPACK_ENABLE_STRICT']) {
+    if (vars[name] === '0') add(name, 'another package manager may run than package.json names', false);
+  }
+  return out;
+}

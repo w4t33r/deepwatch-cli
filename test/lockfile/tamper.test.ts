@@ -12,14 +12,13 @@ import { parseLockfile } from '../../src/lockfile/index.ts';
 import { readNpmLockfile } from '../../src/lockfile/npm.ts';
 import { isRegistrySpec, realName, repoKey } from '../../src/lockfile/spec.ts';
 import {
-  allowedRegistries,
+  copiesWarning,
   DEFAULT_REGISTRIES,
   lockfileSignals,
   folderWarning,
   manifestDeps,
   projectDeps,
   namesPackage,
-  npmrcRegistries,
 } from '../../src/lockfile/tamper.ts';
 
 const NPM = 'https://registry.npmjs.org';
@@ -111,13 +110,38 @@ describe('lockfileSignals', () => {
     const bare = entry({ name: 'bare', version: '1.0.0', resolved: `${NPM}/bare/-/bare-1.0.0.tgz`, integrity: undefined });
     assert.deepEqual(signals([entry(), bare]), { 'bare@1.0.0': ['lockfile-no-integrity +20'] });
     assert.deepEqual(signals([bare]), {}, 'an old lockfile with no hashes at all');
-    assert.deepEqual(signals([entry(), { ...bare, bundled: true }]), {});
+    const { resolved, ...inTarball } = bare;
+    assert.deepEqual(signals([entry(), { ...inTarball, bundled: true }]), {});
+    assert.deepEqual(Object.values(signals([entry(), { ...inTarball, resolved, bundled: true }])).flat(), ['lockfile-no-integrity +20'], 'with a URL');
   });
 
   it('checks every copy, not only the first one', () => {
     const clean = entry();
     const tampered = entry({ path: 'node_modules/a/node_modules/lodash', resolved: `${NPM}/@evil/lodash/-/lodash-4.17.21.tgz` });
     assert.deepEqual(signals([clean, tampered]), { 'lodash@4.17.21': ['lockfile-url-mismatch +60'] });
+  });
+
+  it('flags copies of one version with different hashes, and warns where they cannot be compared', () => {
+    const copy = (integrity: string | undefined, host = 'npm.corp.example') =>
+      entry({ path: 'node_modules/a/node_modules/lodash', resolved: `https://${host}/lodash/-/lodash-4.17.21.tgz`, integrity });
+    const registries = [...DEFAULT_REGISTRIES, 'https://npm.corp.example/'];
+    const conflict = { 'lodash@4.17.21': ['lockfile-hash-conflict +60'] };
+    assert.deepEqual(signals([entry(), copy('sha512-BBBB')], [], registries), conflict);
+    assert.deepEqual(signals([entry(), copy('sha512-BBBB', 'registry.npmjs.org')]), conflict, 'the registry does not matter');
+    assert.deepEqual(signals([entry(), copy('sha1-CCCC sha512-BBBB?x')], [], registries), conflict);
+    assert.deepEqual(signals([entry(), copy('sha512-AAAA sha512-BBBB')], [], registries), conflict, 'installers accept either hash');
+    const text = (other: Entry) => lockfileSignals([entry(), other], new Set(), registries).get('lodash@4.17.21')?.[0]?.text;
+    const paths = ['node_modules/lodash', 'node_modules/a/node_modules/lodash'];
+    assert.equal(text(copy('sha512-BBBB', 'registry.npmjs.org')), `copies of this version have different sha512 hashes: ${paths.join(' and ')}`);
+    assert.equal(
+      text(copy('sha512-BBBB')),
+      `copies of this version have different sha512 hashes: ${paths[0]} (registry.npmjs.org) and ${paths[1]} (npm.corp.example)`,
+    );
+    assert.deepEqual(signals([entry(), copy('sha512-AAAA?x')], [], registries), {}, 'the same hash');
+    assert.equal(copiesWarning([entry(), copy('sha512-AAAA')]), undefined);
+    assert.deepEqual(signals([entry(), copy('sha1-CCCC')], [], registries), {});
+    assert.match(copiesWarning([entry(), copy('sha1-CCCC')]) ?? '', /^1 package\(s\) come from several registries .*: lodash@4\.17\.21$/);
+    assert.equal(copiesWarning([entry(), copy('sha1-CCCC', 'registry.yarnpkg.com')]), undefined, 'the same registry');
   });
 
   it('flags a git repository or a local tarball that the project did not ask for', () => {
@@ -225,7 +249,7 @@ describe('npm lockfile specs', () => {
       '': { dependencies: { direct: 'https://cdn.example/direct.tgz', a: '^1.0.0' } },
       'node_modules/direct': { version: '1.0.0', resolved: 'https://cdn.example/direct.tgz', integrity: 'sha512-a' },
       // Whoever edits the lockfile can write this spec too; npm ci never checks it.
-      'node_modules/a': { version: '1.0.0', resolved: `${NPM}/a/-/a-1.0.0.tgz`, integrity: 'sha512-b', dependencies: { evil: 'https://evil.example/e.tgz' } },
+      'node_modules/a': { version: '1.0.0', resolved: `${NPM}/a/-/a-1.0.0.tgz`, integrity: 'sha512-b', dependencies: { evil: 'https://evil.example/e.tgz', inner: '2.0.0' }, bundleDependencies: ['inner'] },
       'node_modules/evil': { version: '1.0.0', resolved: 'https://evil.example/e.tgz', integrity: 'sha512-c' },
       'node_modules/a/node_modules/inner': { version: '2.0.0', inBundle: true },
     });
@@ -233,6 +257,55 @@ describe('npm lockfile specs', () => {
     assert.deepEqual([...data.specs].sort(), ['^1.0.0', 'https://cdn.example/direct.tgz']);
     assert.equal(data.entries.find((e) => e.name === 'inner')?.bundled, true);
     assert.deepEqual(Object.keys(signals(data.entries, [...data.specs])), ['evil@1.0.0']);
+  });
+
+  it('takes a package for bundled only where npm does, whatever inBundle claims', () => {
+    const at = (name: string) => ({ version: '1.0.0', resolved: `${NPM}/${name}/-/${name}-1.0.0.tgz`, integrity: 'sha512-b' });
+    const inBundle = { version: '1.0.0', inBundle: true };
+    const data = readNpmLockfile(lock({
+      '': { dependencies: { top: '1.0.0', a: '1.0.0', b: '1.0.0', c: '1.0.0' }, bundleDependencies: ['top'] },
+      'node_modules/top': inBundle,
+      // What the bundled package needs is in the same tarball; `loose` is not on the list.
+      'node_modules/a': { ...at('a'), dependencies: { listed: '1', loose: '1' }, bundleDependencies: ['listed'] },
+      'node_modules/a/node_modules/listed': { ...inBundle, dependencies: { deep: '1', needed: '1' } },
+      'node_modules/a/node_modules/needed': inBundle,
+      'node_modules/a/node_modules/listed/node_modules/deep': inBundle,
+      'node_modules/a/node_modules/loose': inBundle,
+      'node_modules/b': { ...at('b'), dependencies: { alone: '1' } },
+      'node_modules/b/node_modules/alone': inBundle,
+      // npm writes a list, never `true`.
+      'node_modules/c': { ...at('c'), dependencies: { all: '1' }, bundleDependencies: true },
+      'node_modules/c/node_modules/all': inBundle,
+    }));
+    const names = (bundled: boolean) => data.entries.filter((e) => (e.bundled === true) === bundled).map((e) => e.name).sort();
+    assert.deepEqual(names(true), ['deep', 'listed', 'needed']);
+    assert.deepEqual(names(false), ['a', 'all', 'alone', 'b', 'c', 'loose', 'top']);
+    assert.deepEqual(Object.keys(signals(data.entries, [...data.specs])).sort(), ['all@1.0.0', 'alone@1.0.0', 'loose@1.0.0', 'top@1.0.0']);
+  });
+
+  it('takes nothing for bundled below a package that the project itself bundles', () => {
+    const inBundle = { version: '1.0.0', inBundle: true };
+    for (const project of ['', 'packages/w']) {
+      const own = { dependencies: { a: '1.0.0' }, bundleDependencies: ['a'] };
+      const data = readNpmLockfile(lock({
+        ...(project !== '' && { 'node_modules/w': { resolved: project, link: true } }),
+        [project]: own,
+        'node_modules/a': { ...inBundle, dependencies: { b: '1', x: '1' }, bundleDependencies: ['x'] },
+        'node_modules/a/node_modules/x': inBundle,
+        'node_modules/b': { version: '1.0.0', dependencies: { y: '1' }, bundleDependencies: ['y'] },
+        'node_modules/b/node_modules/y': inBundle,
+      }));
+      assert.deepEqual(data.entries.filter((e) => e.bundled), [], project);
+    }
+  });
+
+  it('judges the registry of a package without a URL, bundled or not', () => {
+    const rules = [{ scope: '@corp', file: '.npmrc', trust: 'none' as const }];
+    for (const bundled of [false, true]) {
+      const e = entry({ name: '@corp/x', version: '1.0.0', resolved: undefined, integrity: undefined, ...(bundled && { bundled }) });
+      const found = lockfileSignals([e], new Set(), DEFAULT_REGISTRIES, [], rules);
+      assert.deepEqual(found.get('@corp/x@1.0.0')?.map((s) => s.code), ['lockfile-foreign-host']);
+    }
   });
 });
 
@@ -303,128 +376,6 @@ describe('namesPackage', () => {
   });
 });
 
-describe('npmrcRegistries', () => {
-  it('reads registry and @scope:registry, expanding ${VAR} like npm', () => {
-    const text = [
-      '; a comment',
-      '# another',
-      'registry=https://npm.internal.example/',
-      '@acme:registry = "https://npm.pkg.github.com"',
-      '//npm.pkg.github.com/:_authToken=${TOKEN}',
-      'registry=${MIRROR}/npm/',
-      'registry=${MISSING}',
-      'registry=${OPTIONAL?}',
-    ].join('\n');
-    assert.deepEqual(npmrcRegistries(text, { MIRROR: 'https://mirror.example' }), {
-      urls: ['https://npm.internal.example/', 'https://npm.pkg.github.com', 'https://mirror.example/npm/'],
-      problems: ['line 7: registry uses ${MISSING}, which is not set; ignored'],
-      scopes: [{ scope: '@acme', url: 'https://npm.pkg.github.com' }],
-    });
-  });
-});
-
-describe('allowedRegistries', () => {
-  it('adds the .npmrc next to the lockfile, the user config, the environment and --registry', async () => {
-    const dir = await tempDir();
-    await writeFile(join(dir, '.npmrc'), 'registry=https://project.example/npm\nregistry=not a url\n');
-    const user = join(dir, 'user.npmrc');
-    await writeFile(user, '@acme:registry=https://npm.pkg.github.com/\n');
-    const got = await allowedRegistries(join(dir, 'package-lock.json'), ['https://flag.example'], {
-      npm_config_registry: 'https://env.example/',
-      npm_config_userconfig: user,
-    });
-    assert.deepEqual(got.registries, [
-      ...DEFAULT_REGISTRIES,
-      'https://flag.example/',
-      'https://env.example/',
-      'https://npm.pkg.github.com/',
-      'https://project.example/npm/',
-    ]);
-    assert.equal(got.warnings[0], `${join(dir, '.npmrc')}: a registry is not an http(s) URL; ignored`);
-    assert.match(got.warnings[1] ?? '', /only because a file of the project names it: https:\/\/project\.example\/\.\.\. \(\.npmrc\);/);
-    assert.equal(got.warnings.length, 2);
-    assert.deepEqual(got.privateScopes, ['@acme']);
-  });
-
-  it('reads .yarnrc.yml for a yarn.lock, and warns about registries only the project names', async () => {
-    const dir = await tempDir();
-    const yarnrc = (text: string) => writeFile(join(dir, '.yarnrc.yml'), text);
-    const read = (file: string, extra: string[] = [], env = {}) => allowedRegistries(join(dir, file), extra, env);
-    await yarnrc("npmRegistryServer: 'https://${HOST:-a.example}'\nnpmScopes:\n  jsr:\n    npmRegistryServer: 'https://npm.jsr.io'\n");
-    const got = await read('yarn.lock');
-    assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://a.example/', 'https://npm.jsr.io/']);
-    assert.deepEqual(got.privateScopes, ['@jsr']);
-    assert.equal(got.warnings.length, 1);
-    assert.match(got.warnings[0] ?? '', /names it: one set by a variable \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
-    assert.deepEqual((await read('yarn.lock', ['https://a.example', 'https://npm.jsr.io/'])).warnings, [], 'confirmed');
-    const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
-    assert.deepEqual(secret.registries, [...DEFAULT_REGISTRIES, 'https://npm.jsr.io/', 'https://secret.example/']);
-    assert.match(secret.warnings.join(), /names it: one set by a variable \(\.yarnrc\.yml\);/);
-    for (const url of ['https://r.example/s3cret/npm/', 'https://u:s3cret@r.example/', '//u:s3cret@r.example/']) {
-      await writeFile(join(dir, '.npmrc'), `registry=${url}\n`);
-      const { warnings } = await read('package-lock.json');
-      assert.equal(warnings.length, 1);
-      assert.doesNotMatch(warnings.join(), /s3cret/);
-    }
-    await writeFile(join(dir, '.npmrc'), '');
-    assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], privateDefault: false, warnings: [] }, 'npm does not read it');
-    await yarnrc("npmRegistryServer: 'https://registry.npmjs.org'\n");
-    assert.deepEqual((await read('yarn.lock')).warnings, []);
-    for (const [text, warning] of [["npmRegistryServer: '${NONE}'", /uses \$\{NONE\}, which is not set/], ['npmRegistryServer: *a', /its registries are not trusted/]] as const) {
-      await yarnrc(text);
-      const bad = await read('yarn.lock');
-      assert.deepEqual(bad.registries, DEFAULT_REGISTRIES);
-      assert.match(bad.warnings.join(), warning);
-    }
-  });
-
-  it('keeps lockfile-http for a registry that .yarnrc.yml names, and quotes nothing from the file', async () => {
-    const dir = await tempDir();
-    const file = join(dir, 'yarn.lock');
-    await writeFile(join(dir, '.yarnrc.yml'), "npmRegistryServer: 'http://r.example'\n");
-    const codes = async (extra: string[]) => {
-      const { registries } = await allowedRegistries(file, extra, {});
-      const signals = lockfileSignals([entry({ resolved: 'http://r.example/lodash/-/lodash-4.17.21.tgz' })], new Set(), registries);
-      return [...signals.values()].flat().map((s) => s.code);
-    };
-    assert.deepEqual(await codes([]), ['lockfile-http']);
-    assert.deepEqual(await codes(['http://r.example']), [], 'confirmed');
-    for (const line of ['npmAuthToken:s3cret', 'npmAuthToken: "a" s3cret', 'npmAuthToken: |s3cret']) {
-      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: 'https://r.example'\n${line}\n`);
-      const { registries, warnings } = await allowedRegistries(file, [], {});
-      assert.deepEqual(registries, DEFAULT_REGISTRIES);
-      assert.match(warnings.join(), /line 2: YAML that deepwatch does not read; its registries are not trusted/);
-      assert.doesNotMatch(warnings.join(), /s3cret/);
-    }
-  });
-
-  it('never prints the value of a variable', async () => {
-    const dir = await tempDir();
-    const env = { TOK: 's3cret', npm_config_userconfig: join(dir, 'user.npmrc') };
-    const values = ['https://host.example/${TOK}/npm/', 'https://${TOK}.example/', 'https://host.example/?t=${TOK}', 'https://u:${TOK}@host.example/', 'ftp://host.example/${TOK}', '${TOK}'];
-    for (const value of values) {
-      await writeFile(join(dir, '.npmrc'), `@a:registry=${value}\n`);
-      await writeFile(join(dir, 'user.npmrc'), `registry=${value}\n`);
-      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: '${value}'\n`);
-      const { warnings } = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
-      assert.doesNotMatch(warnings.join('\n'), /s3cret/i, value);
-      await writeFile(join(dir, 'user.npmrc'), '');
-      const own = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
-      assert.ok(own.warnings.length > 0, value);
-      assert.doesNotMatch(own.warnings.join('\n'), /s3cret/i, value);
-    }
-  });
-
-  it('warns about an .npmrc it cannot read, and rejects a bad --registry', async () => {
-    const dir = await tempDir();
-    await mkdir(join(dir, '.npmrc'));
-    const got = await allowedRegistries(join(dir, 'yarn.lock'), [], {});
-    assert.deepEqual(got.registries, DEFAULT_REGISTRIES);
-    assert.match(got.warnings[0] ?? '', /cannot read .*\.npmrc: .*its registries are not trusted/);
-    await assert.rejects(allowedRegistries(join(dir, 'yarn.lock'), ['ftp://x'], {}), InputError);
-  });
-});
-
 describe('manifestDeps', () => {
   const manifestSpecs = async (lockfile: string, warnings: string[]) => (await manifestDeps(lockfile, warnings)).specs;
 
@@ -462,9 +413,9 @@ describe('projectDeps', () => {
   const texts = async (dir: string, file: string, text: string) => {
     const lock = parseLockfile(file, text);
     const warnings: string[] = [];
-    const { specs, direct } = projectDeps(lock, await manifestDeps(join(dir, file), warnings, lock.folders));
+    const { specs, direct, own } = projectDeps(lock, await manifestDeps(join(dir, file), warnings, lock.folders));
     assert.deepEqual(warnings, []);
-    return [...lockfileSignals(lock.entries, specs, DEFAULT_REGISTRIES, direct).values()].flat().map((s) => s.code);
+    return [...lockfileSignals(lock.entries, specs, DEFAULT_REGISTRIES, direct, [], own).values()].flat().map((s) => s.code);
   };
   const project = async (spec: string, files: Record<string, string> = {}) => {
     const dir = await tempDir();
@@ -526,6 +477,63 @@ describe('projectDeps', () => {
     }
     const alone = await tempDir();
     assert.deepEqual(await texts(alone, 'package-lock.json', npm(url, { '': { dependencies: { a: EVIL } } })), [], 'no package.json to compare with');
+  });
+
+  it('compares local tarballs by their whole path', async () => {
+    const lock = (resolved: string) => npm({ resolved }, { '': {}, 'x/y': {} });
+    const dir = await project('file:vendor/a.tgz', { 'x/y/package.json': JSON.stringify({ dependencies: { b: 'file:../../lib/b.tgz' } }) });
+    for (const path of ['file:vendor/a.tgz', 'file:./vendor/../vendor/a.tgz', 'file:lib/b.tgz', 'file:../../lib/b.tgz']) {
+      assert.deepEqual(await texts(dir, 'package-lock.json', lock(path)), [], path);
+    }
+    for (const path of ['file:x/vendor/a.tgz', 'file:../vendor/a.tgz', 'file:a.tgz', 'file:/vendor/a.tgz']) {
+      assert.deepEqual(await texts(dir, 'package-lock.json', lock(path)), ['lockfile-undeclared-url'], path);
+    }
+  });
+
+  it('flags a folder outside the project, unless the project uses such folders', async () => {
+    const lock = npm({ resolved: 'file:../../other' }, { '': {} });
+    assert.deepEqual(await texts(await project('^1.0.0'), 'package-lock.json', lock), ['lockfile-undeclared-url']);
+    assert.deepEqual(await texts(await project('^1.0.0'), 'package-lock.json', npm({ resolved: 'file:lib' }, { '': {} })), []);
+    assert.deepEqual(await texts(await project('file:../a'), 'package-lock.json', lock), [], 'which may ask for more');
+  });
+
+  it('compares the query of a URL too', async () => {
+    const dir = await project('https://dl.example/get?file=a');
+    assert.deepEqual(await texts(dir, 'package-lock.json', npm({ resolved: 'https://dl.example/get?file=a' }, { '': {} })), []);
+    assert.deepEqual(await texts(dir, 'package-lock.json', npm({ resolved: 'https://dl.example/get?file=b' }, { '': {} })), ['lockfile-undeclared-url']);
+  });
+
+  it('takes an alias as a reason only for the dependency it is about', async () => {
+    const lock = npm({ name: 'b', resolved: `${NPM}/b/-/b-1.0.0.tgz` }, { '': {} });
+    const forced = (overrides: object, more: object = {}) =>
+      project('^1.0.0', { 'package.json': JSON.stringify({ dependencies: { a: '^1.0.0', ...more }, overrides }) });
+    assert.deepEqual(await texts(await forced({}, { c: 'npm:b@^1.0.0' }), 'package-lock.json', lock), ['lockfile-name-mismatch']);
+    for (const key of ['c', '@s/a', 'aa', 'a-b']) {
+      assert.deepEqual(await texts(await forced({ [key]: 'npm:b@1' }), 'package-lock.json', lock), ['lockfile-name-mismatch'], key);
+    }
+    for (const overrides of [{ a: 'npm:b@1' }, { 'a@^1': 'npm:b@1' }, { a: { '.': 'npm:b@1' } }, { 'x>a': 'npm:b@1' }, { '**/a': 'npm:b@1' }, { 'x/a': 'npm:b@1' }]) {
+      assert.deepEqual(await texts(await forced(overrides), 'package-lock.json', lock), [], JSON.stringify(overrides));
+    }
+  });
+});
+
+describe('a URL with credentials', () => {
+  it('gets the finding it has without them', () => {
+    const found = (resolved: string) => {
+      const { entries } = parseLockfile('package-lock.json', JSON.stringify({
+        lockfileVersion: 3,
+        packages: { '': { dependencies: { x: '^1.0.0' } }, 'node_modules/x': { version: '1.0.0', resolved, integrity: 'sha512-AAAA' } },
+      }));
+      return signals(entries);
+    };
+    const tail = 'registry.npmjs.org/x/-/x-1.0.0.tgz';
+    for (const scheme of ['https://', ' https://', '\nhttps://', '\thttp://', 'ht\ttps://', 'https:/', 'https:\\\\', 'HTTPS://', ' git+https://', ' ssh://']) {
+      for (const end of [tail, `${tail} `, `${tail}\n`, tail.replace('/x/', '/x\t/'), 'evil.example/x.tgz']) {
+        assert.deepEqual(found(`${scheme}u:p@${end}`), found(scheme + end), JSON.stringify(scheme + end));
+      }
+    }
+    assert.deepEqual(found(` https://u:p@${tail}`), {}, 'installers read it as the usual URL');
+    assert.notDeepEqual(found(' https://u:p@evil.example/x.tgz'), {});
   });
 });
 

@@ -8,7 +8,7 @@ import { compareVersions, isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
 import { signal } from '../tiers.ts';
 import type { LockedPackage, Signal } from '../types.ts';
-import { provenanceSource, tarballUrl } from './registry.ts';
+import { namesRegistry, provenanceSource, tarballUrl } from './registry.ts';
 
 /**
  * Dependency confusion: a package that comes from a private registry, and whose name
@@ -56,7 +56,7 @@ interface Cache {
 
 /** Packages whose tarball the lockfile records on a registry other than npmjs or yarnpkg. */
 export function fromPrivateRegistry(p: LockedPackage): boolean {
-  return p.source === 'registry' && p.resolved?.startsWith('http') === true && !tarballUrl(p).startsWith(`${NPMJS}/`);
+  return p.source === 'registry' && namesRegistry(p) && !tarballUrl(p).startsWith(`${NPMJS}/`);
 }
 
 export async function checkConfusion(pkgs: readonly LockedPackage[], opts: ConfusionOptions): Promise<ConfusionResult> {
@@ -143,7 +143,7 @@ function ownSignal(scope: string, host: string): Signal {
  * (`likelyVersions`). Asked on each scan: with a stolen token, the next version is somebody
  * else's. What cannot be read is a no.
  */
-async function sameOwner(p: LockedPackage, own: string, opts: ConfusionOptions, known?: unknown): Promise<boolean> {
+export async function sameOwner(p: Pick<LockedPackage, 'name' | 'version'>, own: string, opts: Pick<ConfusionOptions, 'http'>, known?: unknown): Promise<boolean> {
   if (new URL(own).host !== GITHUB_PACKAGES || !p.name.startsWith('@')) return false;
   const owner = p.name.slice(1, p.name.indexOf('/')).toLowerCase();
   try {

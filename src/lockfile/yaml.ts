@@ -23,6 +23,9 @@ export function parseYaml(source: string, what = 'YAML'): YamlValue {
   return docs[0] ?? null;
 }
 
+/** A line that ends one document of a YAML stream (`---`, `...`), maybe with a comment. */
+export const DOCUMENT_MARKER = /^(---|\.\.\.)(\s+#.*)?\s*$/;
+
 /**
  * Every document of a YAML stream: `---` at column 0 starts a new one, `...` ends
  * one. Documents with no content are left out.
@@ -35,8 +38,7 @@ export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
     throw new InputError(`${what}: line ${source.slice(0, lone.index).split('\n').length}: carriage return without a line feed`);
   }
   source.split(/\r?\n/).forEach((raw, i) => {
-    const marker = /^(---|\.\.\.)(\s+#.*)?\s*$/.exec(raw);
-    if (marker) {
+    if (DOCUMENT_MARKER.test(raw)) {
       if (docs.at(-1)!.length > 0) docs.push([]);
       return;
     }
@@ -194,7 +196,9 @@ class YamlParser {
       return end !== -1 && text[end + 1] === ':';
     }
     if (text[0] === '{' || text[0] === '[') return false;
-    return text.includes(': ') || text.endsWith(':');
+    const comment = text.indexOf(' #');
+    const plain = comment === -1 ? text : text.slice(0, comment).replace(/ +$/, '');
+    return plain.includes(': ') || plain.endsWith(':');
   }
 
   #peek(): Line | undefined {

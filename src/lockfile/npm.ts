@@ -1,4 +1,5 @@
 import { InputError } from '../errors.ts';
+import { jsonProblem } from '../text.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
@@ -44,7 +45,7 @@ export function readNpmLockfile(text: string): LockfileData {
   try {
     lock = JSON.parse(text);
   } catch (err) {
-    throw new InputError(`package-lock.json is not valid JSON: ${(err as Error).message}`);
+    throw new InputError(`package-lock.json is not valid JSON: ${jsonProblem(err)}`);
   }
   if (!isObject(lock)) {
     throw new InputError('package-lock.json: top level is not an object');
@@ -62,7 +63,9 @@ export function readNpmLockfile(text: string): LockfileData {
   }
 
   const out = new PackageCollector();
-  out.graph(npmGraph(packages, out));
+  const graph = npmGraph(packages, out);
+  out.graph(graph);
+  const bundled = bundledPaths(packages, graph.edges);
   const patched = new Set<string>();
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
@@ -107,11 +110,45 @@ export function readNpmLockfile(text: string): LockfileData {
       hasInstallScript: entry.hasInstallScript === true,
       ...(resolved !== undefined && { resolved }),
       ...(integrity !== undefined && { integrity }),
-      ...(entry.inBundle === true && { bundled: true }),
+      ...(entry.inBundle === true && bundled.has(path) && { bundled: true }),
       ...(bin.length > 0 && { bin }),
     });
   }
   return { ...out.data(), patched: [...patched].sort(), installed: (folder, name) => installedPath(packages, folder, name) };
+}
+
+/**
+ * The entries that come inside another package's tarball: what its `bundleDependencies` name and
+ * what those need, as far as it lies in its folder. npm decides by this list too, and downloads
+ * an entry that only says `inBundle`. It also downloads all that the project itself bundles,
+ * with everything below it.
+ */
+function bundledPaths(packages: Record<string, unknown>, edges: ReadonlyMap<string, readonly string[]>): Set<string> {
+  const reach = (path: string, list: unknown, inside: string, found: Set<string>) => {
+    const queue = (edges.get(path) ?? []).filter((p) => list === true || (Array.isArray(list) && list.includes(nameFromPath(p))));
+    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+      if (!next.startsWith(inside) || found.has(next)) continue;
+      found.add(next);
+      queue.push(...(edges.get(next) ?? []));
+    }
+  };
+  const lists = Object.entries(packages).map(([path, raw]) => [path, isObject(raw) ? raw['bundleDependencies'] : undefined] as const);
+  const byProject = new Set<string>();
+  for (const [path, list] of lists) if (nameFromPath(path) === undefined) reach(path, list, '', byProject);
+  const found = new Set<string>();
+  for (const [path, list] of lists) {
+    // npm writes the list of a dependency as one, never as `true`.
+    if (nameFromPath(path) === undefined || !Array.isArray(list) || foldersOf(path).some((p) => byProject.has(p))) continue;
+    reach(path, list, `${path}/${NODE_MODULES}`, found);
+  }
+  return found;
+}
+
+/** `node_modules/a/node_modules/b` -> itself and `node_modules/a`. */
+function foldersOf(path: string): string[] {
+  const folders = [path];
+  for (let at = path.lastIndexOf(`/${NODE_MODULES}`); at > 0; at = path.lastIndexOf(`/${NODE_MODULES}`, at - 1)) folders.push(path.slice(0, at));
+  return folders;
 }
 
 /** Where Node finds `name` from `from`: `node_modules/<name>` there, then in each folder above. */

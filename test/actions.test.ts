@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { actionKind, planActions, shellQuote } from '../src/actions.ts';
+import { actionKind, planActions } from '../src/actions.ts';
+import { shellQuote } from '../src/text.ts';
 import { parseAllowlist } from '../src/allowlist.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding, RatedAdvisory } from '../src/score.ts';
@@ -73,6 +74,9 @@ describe('actionKind', () => {
 
   it('then a lockfile URL that is not what it should be', () => {
     assert.equal(actionKind(withSignals([signal('lockfile-url-mismatch')], { kev: true })), 'tampered');
+    const both = withSignals([signal('lockfile-hash-conflict'), signal('new-install-script')]);
+    assert.equal(actionKind(both), 'tampered', 'the advice for a hijack leaves lockfile signals out');
+    assert.ok(planActions(report([both]))[0]?.why.includes(signal('lockfile-hash-conflict').text));
   });
 
   it('then a likely takeover, before a KEV vulnerability', () => {

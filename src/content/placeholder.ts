@@ -9,7 +9,7 @@ import { mapLimit } from '../pool.ts';
 import { tarballUrl } from '../registry/registry.ts';
 import { clean } from '../text.ts';
 import type { LockedPackage } from '../types.ts';
-import { readTgz, TarError } from './tar.ts';
+import { readTar, TarError } from './tar.ts';
 
 /**
  * npm keeps some names as an empty package, version `0.0.1-security`: the name of a removed
@@ -102,7 +102,9 @@ function isHashOf(bytes: Uint8Array, integrity: string): boolean {
 
 /** Whether a tarball holds nothing but a harmless package.json for `name` and npm's README. */
 export function isEmptyPackage(bytes: Uint8Array, name: string): boolean {
-  const files = readTgz(bytes, { maxUnpacked: MAX_UNPACKED, maxEntries: FILES.length });
+  const { files, odd } = readTar(bytes, { maxUnpacked: MAX_UNPACKED, maxEntries: FILES.length });
+  // npm packs its own without any of these. isPlainTar, stricter still, looks at the rest.
+  if (odd.length > 0) return false;
   if ([...files.keys()].sort().join() !== FILES.join()) return false;
   if (createHash('sha256').update(files.get('README.md') as Uint8Array).digest('hex') !== NPM_README) return false;
   if (!isPlainTar(gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED }), files)) return false;

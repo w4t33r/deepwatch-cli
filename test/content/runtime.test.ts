@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { analyzeContents } from '../../src/content/analyze.ts';
 import type { Contents } from '../../src/content/install-code.ts';
 import { disguisedFiles, runtimeHits } from '../../src/content/runtime.ts';
+import { cpuTime } from '../helpers/cpu-time.ts';
 
 const contents = (version: string, files: Record<string, string | Uint8Array>): Contents => ({
   version,
@@ -78,6 +79,56 @@ describe('runtimeHits', () => {
       assert.deepEqual(kinds(code), ['hidden-name'], code);
       assert.deepEqual(codes(contents('1.0.0', { 'a.js': code })), ['runtime-capability-added +30'], `first release: ${code}`);
     }
+  });
+
+  it('sees a name that is spelled with escapes', () => {
+    for (const code of [
+      `fetch("https://c\\x6fllect.evil-host.dev/x")`.replace('evil-host.dev', 'evil-h\\x6fst.dev'),
+      `get('evil\\u002dhost.dev')`,
+      `get('evil-h\\u{6f}st.dev')`,
+      `get('evil-h\\157st.dev')`,
+      `get('evil-h\\ost.dev')`,
+      `require('child\\x5fprocess')`,
+    ]) {
+      assert.deepEqual(kinds(code), ['hidden-name'], code);
+    }
+    for (const code of [
+      `new RegExp('evil-host\\.dev')`,
+      `const nbsp = '\\xa0evil-host.dev'`,
+      `const q = 'it\\'s evil-host.dev'`,
+      `log('\\x1b[32mdone\\x1b[0m')`,
+      `log('\\x41 word')`,
+    ]) {
+      assert.deepEqual(kinds(code), [], code);
+    }
+  });
+
+  it('counts a test that other code loads', () => {
+    const hidden = `get(['evil-ho', 'st.dev'].join(''))`;
+    for (const [file, by] of [['test/a.js', `require('./test/a')`], ['examples/a.js', `import './examples/a.js'`], ['test/a.js', `require('./test/b')`]] as const) {
+      const files = { [file]: hidden, 'test/b.js': `require('./a.js')` };
+      assert.deepEqual(runtimeHits(after(by, files), before).map((h) => h.kind), ['hidden-name'], by);
+      assert.deepEqual(runtimeHits(after('', files), before), [], 'nothing loads it');
+      assert.deepEqual(runtimeHits(after(by, files), after('', files)).map((h) => h.kind), ['hidden-name'], 'it was there, and nothing loaded it');
+    }
+    const main = { 'package.json': JSON.stringify({ name: 'lib', main: 'test/a.js' }), 'test/a.js': hidden };
+    assert.deepEqual(runtimeHits(after('', main), before).map((h) => h.kind), ['hidden-name']);
+  });
+
+  it('compares hidden names one by one, so that a harmless one does not excuse the next', () => {
+    const b64 = (url: string) => `atob('${Buffer.from(url).toString('base64')}')`;
+    const first = `const cp = require('child_' + 'process'); const u = ${b64('https://a.pages.dev/x')}`;
+    const old = contents('1.0.0', { 'a.js': first, 'test/a.test.js': b64('https://b.pages.dev/') });
+    const hidden = (code: string) => runtimeHits(contents('1.0.1', { 'b.js': code }), old).map((h) => `${h.kind}: ${h.label}`);
+    const found = ['hidden-name: hides another address or module name in pieces or in base64'];
+    // The same names, hidden in another way too.
+    assert.deepEqual(hidden(first), []);
+    assert.deepEqual(hidden(`require(['child', '_process'].join('')); get('https://A.pag' + 'es.dev/y')`), []);
+    // Another name after a known one, another account of the same host, and one only a test had.
+    assert.deepEqual(hidden(`${first}; fs['chmod' + 'Sync'](f)`), found);
+    assert.deepEqual(hidden(b64('https://c.pages.dev/x')), found);
+    assert.deepEqual(hidden(b64('https://b.pages.dev/x')), found);
+    assert.deepEqual(hidden(`['93','184','216','34'].join('.')`), found);
   });
 
   it('leaves ordinary joined strings alone', () => {
@@ -186,8 +237,39 @@ describe('disguisedFiles', () => {
     assert.deepEqual(codes(after('', { 'dist/intro.js': elf }), before), ['disguised-file +30'], 'not a new executable as well');
     assert.deepEqual(why(Buffer.alloc(500)), ['binary data']);
     const list = Array.from({ length: 6000 }, (_, i) => i % 128).join(', ');
-    assert.match(why(`eval(d([${list}]))`).join(), /character codes, next to eval/);
+    assert.match(why(`eval(d([${list}]))`).join(), /character codes, given to eval/);
     assert.deepEqual(why(`export const table = [${list}]`), [], 'a table without eval');
+  });
+
+  it('is sure only of what no honest file looks like', () => {
+    const strength = (data: string | Uint8Array, old: Record<string, string> = {}, file = 'dist/intro.js') =>
+      analyzeContents(after('', { [file]: data }), contents('1.0.0', { ...old }), undefined).find((s) => s.code === 'disguised-file')?.strength;
+    const list = Array.from({ length: 6000 }, (_, i) => i % 128).join(',');
+    for (const code of [
+      `eval(d([${list}]))`,
+      `try { new Function(String.fromCharCode(${list}))() } catch {}`,
+      `eval(function(s, n) { return s.replace(/x/g, '') }([${list}].map((c) => c ^ 3).join(''), 3))`,
+      `const t = [${list}]; eval(d([${list}]))`,
+      Buffer.concat([Buffer.alloc(20), Buffer.from([0x1f, 0x8b, 0xff, 0xfe, 0xc0])]),
+    ]) {
+      assert.equal(strength(code), 'sufficient', String(code).slice(0, 60));
+    }
+    const table = `var g = Function('return this')(); const t = [${list}]`;
+    for (const code of [table, `const t = [${list}]; eval(x)`, `eval(x);${' '.repeat(600)}[${list}]`, `const wasm = '${'\0'.repeat(50)}'`]) {
+      assert.equal(strength(code), 'strong', String(code).slice(0, 60));
+    }
+    // A module of a webpack development build, and what macOS adds to a tarball.
+    assert.equal(strength(`eval("const t = [${list}];\\nmodule.exports = f(\\"(\\", t);")`), 'strong');
+    assert.equal(strength(`eval(d(")", [${list}]))`), 'sufficient', 'a string before the list');
+    for (const comment of [`/* it's */`, `// it's\n`, `/* ) */`]) {
+      assert.equal(strength(`eval(${comment}d([${list}]))`), 'sufficient', comment);
+    }
+    const attributes = Buffer.concat([Buffer.from([0x00, 0x05, 0x16, 0x07, 0x00, 0x02]), Buffer.alloc(40), Buffer.from([0xff, 0xfe, 0xc0])]);
+    assert.equal(strength(attributes, {}, 'dist/._intro.js'), 'strong');
+    assert.equal(strength(attributes), 'sufficient', 'under another name');
+    assert.equal(strength(Buffer.concat([Buffer.alloc(20), Buffer.from([0xff, 0xfe, 0xc0])]), {}, 'dist/._intro.js'), 'sufficient', 'the name alone');
+    assert.equal(strength(`eval(d([${list}]))`, { 'dist/intro.js': table }), 'sufficient', 'a table before does not excuse it');
+    assert.equal(strength(`${table};`, { 'dist/intro.js': table }), undefined);
   });
 
   it('leaves normal source alone, UTF-16 and minified included', () => {
@@ -196,12 +278,12 @@ describe('disguisedFiles', () => {
   });
 
   it('takes linear time on hostile text', () => {
-    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', 'eval( await ', 'Function . ', '.npmrc\n', 'fetch("https://x1.com")', ' ', `['a',`, `['[',`, `'a'+`, `"a" + `, `'`, `"aHR0cHM6Ly`]) {
+    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', 'eval((', `eval(${'1,'.repeat(5001)}`, 'eval( await ', 'Function . ', '.npmrc\n', 'fetch("https://x1.com")', ' ', `['a',`, `['[',`, `'a'+`, `"a" + `, `'`, `"aHR0cHM6Ly`]) {
       const now = after(unit.repeat(Math.ceil(500_000 / unit.length)));
-      const start = performance.now();
+      const start = cpuTime();
       runtimeHits(now, before);
       disguisedFiles(now, before);
-      assert.ok(performance.now() - start < 3000, unit);
+      assert.ok(cpuTime() - start < 3000, unit);
     }
   });
 });

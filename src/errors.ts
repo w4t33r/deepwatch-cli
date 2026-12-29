@@ -20,6 +20,11 @@ export class ServiceError extends Error {
   }
 }
 
+/** A service answered with more than is read. Unlike a failure, whoever writes the answer can cause it. */
+export class LongAnswerError extends ServiceError {
+  override name = 'LongAnswerError';
+}
+
 /** A service answered, but not with JSON. */
 export class NotJsonError extends ServiceError {
   override name = 'NotJsonError';

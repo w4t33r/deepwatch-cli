@@ -4,12 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { checkContents, integrityMismatch, type ContentTarget } from '../../src/content/check.ts';
 import { scan } from '../../src/scan.ts';
 import type { LockedPackage } from '../../src/types.ts';
 import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
-import { tgz } from '../helpers/tarball.ts';
+import { header, tar, tgz } from '../helpers/tarball.ts';
 
 const NPM = 'https://registry.npmjs.org';
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -43,6 +44,7 @@ function tarballs(override: (c: Call) => Reply | undefined = () => undefined) {
   return fakeFetch((call) => {
     const special = override(call);
     if (special) return special;
+    if (call.url === `${NPM}/lib`) return { body: { versions: { '1.0.0': {}, '1.0.1': {} } } };
     if (call.url === `${NPM}/lib/-/lib-1.0.0.tgz`) return { bytes: OLD };
     if (call.url === `${NPM}/lib/-/lib-1.0.1.tgz`) return { bytes: NEW };
     return { status: 404 };
@@ -68,7 +70,7 @@ describe('checkContents', () => {
     assert.deepEqual(first.signals.get('lib@1.0.1')?.map((s) => s.code), ['install-capability-added']);
     assert.deepEqual(first.checked, ['lib@1.0.1']);
     assert.deepEqual(first.warnings, []);
-    assert.deepEqual(net.calls.map((c) => c.url), [`${NPM}/lib/-/lib-1.0.1.tgz`, `${NPM}/lib/-/lib-1.0.0.tgz`]);
+    assert.deepEqual(net.calls.map((c) => c.url), [`${NPM}/lib/-/lib-1.0.1.tgz`, `${NPM}/lib`, `${NPM}/lib/-/lib-1.0.0.tgz`]);
 
     const again = tarballs();
     const second = await checkContents([target(pkg('lib', '1.0.1', sri(NEW)))], { cacheDir, http: http(again.fetch) });
@@ -83,6 +85,27 @@ describe('checkContents', () => {
     assert.equal(net.calls.length, 1);
   });
 
+  it('reports an archive that tools can read in different ways, also one it cannot read', async () => {
+    const twice = Buffer.concat([tar({ 'package.json': manifest('node i.js'), 'i.js': '' }).subarray(0, -512), tar({ 'i.js': 'x' })]);
+    const cut = Buffer.concat([header('package/a.js', 5000, '0'), Buffer.alloc(512)]);
+    for (const [bytes, why] of [[gzipSync(twice), /an empty block/], [gzipSync(cut), /truncated/]] as const) {
+      const net = tarballs((c) => (c.url.endsWith('lib-1.0.1.tgz') ? { bytes } : undefined));
+      const result = await checkContents([target(pkg('lib', '1.0.1', sri(bytes)))], { cacheDir: await tempDir(), http: http(net.fetch) });
+      const signal = result.signals.get('lib@1.0.1')?.find((s) => s.code === 'ambiguous-archive');
+      assert.equal(signal?.points, 60);
+      assert.match(signal?.text ?? '', why);
+    }
+    // Without a hash, a download that broke off looks the same: a warning, and asked for again.
+    const cacheDir = await tempDir();
+    const net = tarballs((c) => (c.url.endsWith('lib-1.0.1.tgz') ? { bytes: gzipSync(cut) } : undefined));
+    for (const integrity of [undefined, '10/abcdef']) {
+      const result = await checkContents([target(pkg('lib', '1.0.1', integrity))], { cacheDir, http: http(net.fetch) });
+      assert.equal(result.signals.size, 0);
+      assert.match(result.warnings.join(), /content check skipped for 1 package\(s\): lib@1\.0\.1 \(truncated archive\)/);
+    }
+    assert.equal(net.calls.length, 2, 'not cached');
+  });
+
   it('warns instead of failing for a limit, a large tarball or a missing one', async () => {
     const cacheDir = await tempDir();
     const limited = await checkContents([target(pkg('lib', '1.0.1')), target(pkg('other', '2.0.0'))], {
@@ -90,7 +113,7 @@ describe('checkContents', () => {
       limit: 1,
       http: http(tarballs().fetch),
     });
-    assert.match(limited.warnings.join('\n'), /limited to 1 packages; not checked: other@2\.0\.0/);
+    assert.match(limited.warnings.join('\n'), /limited to 1 suspicious versions; 1 not checked: other@2\.0\.0/);
     assert.deepEqual(limited.checked, ['lib@1.0.1'], 'other@2.0.0 is not even downloaded');
 
     const big = await checkContents([target(pkg('lib', '1.0.1'))], { cacheDir: await tempDir(), maxBytes: 10, http: http(tarballs().fetch) });
@@ -114,10 +137,10 @@ describe('install code that cannot be read', () => {
     const cacheDir = await tempDir();
     const broken = tgz({ 'package.json': manifest('node gone.js') });
     const net = tarballs((c) => (c.url.endsWith('lib-1.0.1.tgz') ? { bytes: broken } : undefined));
-    for (const calls of [2, 2]) {
+    for (const calls of [1, 1]) {
       const r = await checkContents([target(pkg('lib', '1.0.1'))], { cacheDir, http: http(net.fetch) });
       assert.deepEqual(r.warnings, [
-        'install code of 1 package(s) could not be read in full: lib@1.0.1 (postinstall runs gone.js, which is not in the package)',
+        'the code of 1 package(s) could not be read in full: lib@1.0.1 (postinstall runs gone.js, which is not in the package)',
       ]);
       assert.equal(net.calls.length, calls);
     }
@@ -133,6 +156,11 @@ describe('integrityMismatch', () => {
     assert.equal(integrityMismatch(bytes, `${sri(bytes)}?x`), undefined);
     assert.equal(integrityMismatch(bytes, `${sri(new Uint8Array([9]))}?x`), 'sha512', 'an option hides nothing');
     assert.equal(integrityMismatch(bytes, '10/abcdef'), undefined, 'a Yarn 2+ checksum');
+    const sha1 = `sha1-${createHash('sha1').update(bytes).digest('base64')}`;
+    const other = sri(new Uint8Array([9]));
+    assert.equal(integrityMismatch(bytes, `${other}?x ${sha1}`), 'sha512', 'options do not hide the stronger hash');
+    assert.equal(integrityMismatch(bytes, `${sri(bytes)}?x`), undefined);
+    assert.equal(integrityMismatch(bytes, `${other} ${sri(bytes)}`), undefined, 'any of the strongest');
     assert.equal(integrityMismatch(bytes, undefined), undefined);
   });
 });

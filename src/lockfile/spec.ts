@@ -25,12 +25,21 @@ export function realName(name: string, spec: string): string {
 }
 
 /**
+ * An http(s) URL as installers read it, or undefined: `https:/host`, `https:\\host` and spaces around
+ * it are fine (`trim` takes more of them than `URL`). Never tell one by how its text starts.
+ */
+export function webUrl(text: string): URL | undefined {
+  const url = URL.parse(text.trim());
+  return url !== null && /^https?:$/.test(url.protocol) ? url : undefined;
+}
+
+/**
  * A dependency spec that fetches code from outside the registry: a URL, git, or GitHub's
  * `owner/repo`. npm runs the `prepare` script of a git dependency, whatever install
  * scripts the registry shows.
  */
 export function isRemoteSpec(spec: string): boolean {
-  return isGitSpec(spec) || /^https?:\/\//i.test(spec) || /^[\w-][\w.-]*\/[\w.-]+(?:#.*)?$/.test(spec);
+  return isGitSpec(spec) || webUrl(spec) !== undefined || /^[\w-][\w.-]*\/[\w.-]+(?:#.*)?$/.test(spec);
 }
 
 /** git, GitHub shorthand or a git URL. */
@@ -87,6 +96,15 @@ export function isFolderSpec(spec: string): boolean {
   return /^(?:file:|link:|portal:|\.{0,2}\/|~\/)/.test(spec) && tarballPath(spec) === undefined;
 }
 
+/**
+ * A name that npm allows, old ones included: what a URL holds unchanged, `encodeURIComponent`
+ * leaves it as it is. For `lodash/` or `%6codash` installers may still fetch lodash, while
+ * a lookup under the name as written finds nothing.
+ */
+export function isPackageName(name: string): boolean {
+  return /^(?:@[\w.~!*'()-]+\/)?(?![.])[\w.~!*'()-]+$/.test(name);
+}
+
 /** `1.0.0`, `2.0.0-rc.1+build`: one version as npm writes it, not a range, a tag or `v1.0.0`. */
 export function isExactVersion(text: string): boolean {
   return /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(text);
@@ -95,4 +113,62 @@ export function isExactVersion(text: string): boolean {
 /** A spec the registry answers: a version, range or tag, or an `npm:` alias. */
 export function isRegistrySpec(spec: string): boolean {
   return spec.startsWith('npm:') || (!/[:/]/.test(spec) && tarballPath(spec) === undefined);
+}
+
+/**
+ * pnpm: a dependency reference to a snapshot key: `4.3.4(peer@1.0.0)` -> `name@4.3.4(peer@1.0.0)`,
+ * an alias `ms@2.0.0` as is, a URL -> `name@url`; `link:` (workspace) has no node.
+ */
+export function nodeId(name: string, ref: string): string | undefined {
+  if (ref.startsWith('link:')) return undefined;
+  const base = stripPeers(ref);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(base)) return `${name}@${ref}`;
+  return base.includes('@') ? ref : `${name}@${ref}`;
+}
+
+/** pnpm: `debug@4.3.4(supports-color@7.2.0)` -> `debug@4.3.4`. */
+export function stripPeers(key: string): string {
+  const at = key.indexOf('(');
+  return at === -1 ? key : key.slice(0, at);
+}
+
+/**
+ * The URL of an entry without its credentials. Cutting text out of a URL can make it another
+ * one: `https://a.example\@b.example/` is on a.example, without the first part on b.example,
+ * and a tampered entry would look clean. So what is left has to point where the URL did, as
+ * the checks read it; otherwise only its scheme is kept, which no registry or project asks for.
+ */
+export function withoutUserInfo(url: string): string {
+  const m = /^(\s*(?:(?:git\+)?https?:[/\\]*|[a-z][a-z0-9+.-]*:\/\/+))([^/?#]*)@/i.exec(url);
+  if (m === null ? !hasUserInfo(url) : m[2] === 'git' && !hasUserInfo(url)) return url;
+  const start = m?.[1] ?? '';
+  const rest = m === null ? url : url.slice(m[0].length);
+  // `ssh://git@host:owner/repo` needs a user to be read as a repository.
+  for (const shorter of [start + rest, `${start}git@${rest}`, cleared(url)]) {
+    if (shorter !== undefined && !hasUserInfo(shorter) && target(shorter) === target(url)) return shorter;
+  }
+  return `${/^(\s*[a-z][a-z0-9+.-]*:)/i.exec(url)?.[1] ?? ''}//[hidden]`;
+}
+
+/** The URL as it is, and as git gets it. */
+function readings(url: string): Array<URL | undefined> {
+  return [url, url.trim().replace(/^git\+/i, '')].map((text) => (URL.canParse(text) ? new URL(text) : undefined));
+}
+
+function hasUserInfo(url: string): boolean {
+  return readings(url).some((u) => u !== undefined && (u.password !== '' || (u.username !== '' && u.username !== 'git')));
+}
+
+/** Where a URL points. The start of one that is not http(s) counts as written. */
+function target(url: string): string {
+  const start = webUrl(url) ? undefined : /^[a-z][a-z0-9+.-]*:\/\//i.exec(url)?.[0].toLowerCase();
+  return JSON.stringify([start, repoKey(url), ...readings(url).map((u) => u && [u.protocol, u.host, u.pathname, u.search, u.hash])]);
+}
+
+function cleared(url: string): string | undefined {
+  if (!URL.canParse(url)) return undefined;
+  const u = new URL(url);
+  u.username = '';
+  u.password = '';
+  return u.href;
 }

@@ -99,7 +99,7 @@ function checks(report: Report, c: Paint): string[] {
         ? `${count(s.flagged, 'package')} with something unusual${unusual.length > 0 ? `: ${unusual.join(', ')}` : ''}`
         : 'nothing unusual about these releases',
     ),
-    ...(s.contentChecked > 0 ? [`    ${'Contents'.padEnd(12)}${count(s.contentChecked, 'suspicious tarball')} read`] : []),
+    ...(s.contentChecked > 0 ? [`    ${'Contents'.padEnd(12)}${count(s.contentChecked, 'recent tarball')} read`] : []),
     ...(s.notChecked > 0
       ? [line('look', 'Not checked', `${count(s.notChecked, 'package')} from git, files or URLs (see the warning)`)]
       : []),

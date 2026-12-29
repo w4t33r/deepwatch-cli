@@ -92,6 +92,8 @@ describe('checkRegistry', () => {
       publishedAt: full.time['1.0.1'],
       current: { version: '1.0.1', hasInstallScript: true, provenance: false, unpackedSize: 720_000 },
       previous: { version: '1.0.0', hasInstallScript: false, provenance: true, unpackedSize: 40_000 },
+      // The registry does not tell when 1.0.0 came out.
+      unsettled: true,
       newScripts: { postinstall: 'node setup.js' },
     });
     assert.deepEqual(

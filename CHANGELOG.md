@@ -7,24 +7,104 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+When you update:
+
+- A private registry that only a file of the project names must be confirmed: pass `--registry <url>`,
+  or name it in your own npm settings.
+- A fresh release that lost its provenance fails until it is older than the cooldown or you accept the
+  risk in the `--allowlist`.
+- Some settings files of a project are now an error (exit 2), such as a cache folder in the project with
+  files in it, and so are two npm lockfiles with different contents. The message says what to do; the
+  list is under "Changed".
+- Releases and their contents are checked anew, without the cached results of 0.5, so the first scan
+  takes longer.
+
+### Security
+
+- A hash with options in the lockfile's integrity (`sha512-...?x`) is compared too, and so is every
+  hash of the strongest algorithm, as npm does.
+- A tarball URL on npmjs is always checked as the package that it names, whatever the lockfile
+  calls the entry and however the URL is written. One that names no package is a finding, and so
+  is an address that cannot be read. A URL that the project asks for on a registry given with
+  `--registry` is checked in Yarn 2+ and Bun lockfiles as well. The report uses the name in the
+  URL, so an `--allowlist` entry or a dismissed alert for the other name no longer matches.
+- A local tarball in the lockfile must be exactly the one that a package.json of the project asks
+  for, and a URL must have the same query. An alias (`npm:other@1`) in overrides or resolutions
+  only explains the package it names. A folder outside the project that nothing asks for is
+  flagged like an undeclared tarball.
+- A local tarball in a Yarn 1 or pnpm lockfile whose name does not end in `.tgz`, `.tar.gz` or
+  `.tar` is a finding, also when the project asks for it: rename the file.
+- Copies of one version with different hashes are a finding of their own (`lockfile-hash-conflict`,
+  conclusive). A warning names copies from several registries that have no hash to compare.
+- `user:password@` in the URLs of a lockfile or `package.json` no longer reaches the report,
+  an error or a cache. Errors no longer quote the text of a lockfile that is not valid JSON,
+  the query of a URL, or an unusable `--registry` value.
+- Text from a lockfile, the registry or an advisory is written so that a CI runner (GitHub Actions,
+  Azure Pipelines) does not take it for a command, in the log and in the report files (JSON, SARIF,
+  CSV). In JSON and SARIF the values stay the same; in the log and in CSV such text gets a space.
+- An npm package counts as bundled in another one only if that package's entry lists it, or lists a
+  package that needs it. All others are checked like any package.
+- Package tarballs are read the way npm reads them. An archive that is damaged, or built so
+  that tools can read different files from it, is a finding (`ambiguous-archive`, conclusive). A
+  damaged one was only a warning before, and still is when it may be a download that broke
+  off: the lockfile has no hash to compare.
+- Scripts that an install script starts (`sh`, Python and others, alone or in a command) are read
+  as part of the install code.
+- `install-capability-added` also sees an install script that starts to download with another
+  program (`curl`, `wget`, PowerShell) and not only with Node's own modules.
+
 ### Changed
 
+- **A registry that only a file of the project names is no longer trusted.** If your project sets
+  a private registry or a mirror in `.npmrc`, `.yarnrc.yml`, `pnpm-workspace.yaml` or `bunfig.toml`,
+  pass it once where deepwatch runs, for example in CI: `--registry https://npm.example.com`.
+  Without it, a registry for every package is an error (exit 2) whose message prints the option to
+  add, and a scope's packages from there fail with `lockfile-foreign-host`. A registry in your own
+  npm settings or in `$npm_config_registry` needs no option, nor do npmjs and yarnpkg, a scope on JSR, or
+  a scope on GitHub Packages whose packages npmjs does not have or has from the same owner. See
+  [which registries are trusted](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/lockfile-checks.md#which-registries-are-trusted).
+- Settings files of the project that set a proxy and also turn TLS checks off or bring their own
+  certificate authority are an error (exit 2): set them in your own npm settings or environment
+  instead. Either one alone, a registry over `http://` and a pnpmfile give a warning.
+- A setting of the project that puts the package manager's cache or store in a folder of the project
+  is an error (exit 2) when that folder has files in it, and a warning when it is missing or empty: scan
+  before the install and before a cache is restored. An offline mirror of Yarn 1 and `.yarn/cache` are a
+  warning, and `.yarn/cache` together with `checksumBehavior: ignore` is an error.
+- An `npm-shrinkwrap.json` and a `package-lock.json` in one folder with different contents are an error
+  (exit 2), because npm 11 and npm 12 install from different ones: delete the one you do not use.
+- A `.corepack.env` in the project that changes where the package manager comes from is an error (exit 2).
+- A `.yarnrc` with a line that is not one whole setting, which Yarn 1 can read in more than one way, and a
+  settings file in UTF-16 are an error (exit 2).
+- A `.yarnrc` in the project that makes Yarn 1 install in another folder (`cwd`), or that has one option
+  inside another, is an error (exit 2).
+- Settings of the project that make Yarn 1 or pnpm install from something else than the scanned lockfile
+  (`no-lockfile`, `lockfile-dir`, `git-branch-lockfile`) are an error (exit 2).
+- `inspect --lockfile` no longer judges a package by another registry's history than the one the
+  lockfile takes it from.
 - **The hijack signals decide by their strength, no longer by a sum of points.** Each one is
   conclusive (fails alone), sufficient (code that looks like malware: fails alone too), strong
   (fails with any other), weak (fails with a weak one of another kind) or timing (only confirms a
-  strong one); the README has the [rule and the tables](README.md#what-fails). On 3,780
-  releases of popular packages this fails 0.8% within an hour of publishing, instead of 2.8%.
+  strong one); the documentation has the [rule and the tables](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/hijack-signals.md#what-fails). On 3,779
+  releases of popular packages this fails 0.8% within an hour of publishing, instead of 2.8% with the
+  points (measured earlier on the same releases).
 - A release within the cooldown without provenance, when the version before had it, still fails.
   The report now says what is known and what is not, and prints the `--allowlist` entry that
   accepts the risk for that one version; the reason is left for you to write.
-- What the [package contents](README.md#package-contents) show fails without a second signal, also
+- What the [package contents](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/hijack-signals.md#package-contents) show fails without a second signal, also
   after the cooldown: obfuscated code, a payload in `binding.gyp`, install-time code that newly does
   what malware does, and code that on import newly runs decoded code, contacts an address malware
   uses, hides a name, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
   proof, the report says so, and `--allowlist` can accept it. A new executable alone still does not fail.
+- A `.js` file that is not JavaScript source fails alone when no honest file looks like it: a compiled
+  program, compressed or encrypted data, or thousands of character codes given to `eval`. Tables of
+  numbers in a bundle that also uses `eval` or `Function` need a second signal (`disguised-file`).
 - `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
-  one fact, because every young package grows.
+  one fact, because every young package grows. It does not confirm a strong signal about
+  the contents: a new major version with new dependencies and new code does not fail for that once
+  the cooldown is over.
 - `public-name-clash` is weak for a package from GitHub Packages whose versions on npmjs were built,
   by their provenance, from a repository of the same GitHub account.
 - Findings and the versions whose contents are read are ordered by that strength.
@@ -33,23 +113,36 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   names the package that the lockfile says asks for it, and how to check that. It still fails.
 - For a lockfile URL on a registry that deepwatch was not told about (`lockfile-foreign-host`), the
   report prints the `--registry` option that trusts it, if you do use that registry.
+- `pnpm-lock.yaml`: a runtime (`node@runtime:24.0.0`) is flagged (`lockfile-undeclared-url`) unless
+  every download is the official release of exactly that version.
 - A CVSS 4.0 score is shown as `CVSS-B` or, with the threat metric, `CVSS-BT`, as the standard
   asks. The JSON has it as `nomenclature` in `cvss`. The scores and `--fail-on cvss:` are the same.
 
 ### Added
 
+- The [contents](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/hijack-signals.md#package-contents) of every version uploaded within 30 days are read, not
+  only of those with a hijack signal or an install script. The first scan of a project downloads
+  more: up to 500 such versions of up to 2 MB each. `--no-content` turns the check off.
+- A warning when no earlier version could be read to compare the contents with. The comparison now
+  uses a version from before the cooldown also when the release itself is older than that.
+- The check of [package contents](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/hijack-signals.md#package-contents) follows what a package loads (`main`,
+  `bin`, `exports`, `imports`, and `require` or `import` with a fixed name) and reads those files
+  whatever their name is.
 - A second source for malware: npm's bulk advisory endpoint, which `npm audit` uses and which
   serves GitHub's advisories. It is asked in addition to OSV, in `scan` and `inspect`, and only
   about packages from npmjs. A package that only GitHub calls malware fails the scan, marked
   `malware according to GitHub, not OSV`; its advisory has `"source": "github"` in the JSON
   report. If the endpoint fails, or some packages come from another registry and are not asked
   about, a warning says so.
+- `pnpm-lock.yaml` with lockfileVersion 13, which pnpm 12 writes with `lockfile.format: v13` and
+  pnpm 13 by default. It was refused (exit 2) before.
 - Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
   `eval(await res.text())`) or builds code through `Function.constructor` counts as running
   downloaded code (`runtime-capability-added`, sufficient, first releases included).
 - Code that runs on import is also checked for hidden names: a host or a module name put
   together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
-  sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
+  sufficient, first releases included). Each name is compared with those the previous version
+  hid.
 - `package-lock.json` with `lockfileVersion` 4, which npm 12 writes for a project with patches or
   manifest extensions. A warning names the patched packages: the patch files are not checked.
 - `install-capability-added` also covers an install script that newly both reads the host or user
@@ -76,6 +169,14 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Fixed
 
+- Lockfile entries of pnpm and Yarn 1 whose source is not written as the package manager writes it are
+  judged by what gets installed. They fail, or the lockfile is refused (exit 2), instead of being
+  only listed as not from the registry.
+- A package name that npm does not allow, or a version in a Yarn 2+ lockfile that is not exact, is
+  refused (exit 2): what gets installed could be another package than the one looked up.
+- Packages that a Yarn 1 lockfile takes from an offline mirror are checked like any other.
+- A comment with a colon after a list item in a YAML file (`- pug # used by: vue`) no longer stops
+  the scan with exit code 2.
 - The version recommended as a fix for several advisories could itself be affected by one of them.
 - `public-name-clash` is also found for a scope that `.npmrc` sends to the private registry only
   since an earlier scan cached the package as a mirror of npmjs.
@@ -88,6 +189,11 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already
   had is now reported, and so are settings in a folder written with other capitals.
+- A version with only equally recent ones to compare with is judged as a first release as well:
+  its install script and contents count even when the version right before has the same.
+- A release whose only earlier versions are an empty `0.0.0` or `0.0.0-…` that reserves the name,
+  from the same npm account, is compared as a first release, and the report says so. Every dependency and the whole size
+  counted as new before. `inspect --json` names the empty version as `registry.nameOnly`.
 - npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
   reported as malware when OSV lists every version of the name. The tarball is read first: it
   must be npm's own, with no code at all. A warning names the package and the advisory. In a
@@ -103,6 +209,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   A repository that went to another owner still is, and a new one under the old name is now.
   Nor is a workflow that npm's first provenance format wrote with the repository and branch
   around its path.
+- `install-capability-added` no longer takes a mention of `.npmrc` or a token in a comment for
+  reading credentials, unless something at install starts other programs.
 
 ## [0.5.2] - 2026-12-29
 
@@ -391,7 +499,8 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.4.0...v0.5.0
