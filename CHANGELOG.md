@@ -3,9 +3,44 @@
 All notable changes to deepwatch. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change
-the hijack points, the report format or exit-code policies; a patch version does not.
+what the hijack signals weigh, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
+
+### Changed
+
+- **The hijack signals decide by their strength, no longer by a sum of points.** Each one is
+  conclusive (fails alone), strong (fails with any other), weak (fails with a weak one of another
+  kind) or timing (only confirms a strong one); the README has the
+  [rule and the tables](README.md#what-fails). On 3,780 releases of popular packages this fails
+  0.77% within an hour of publishing, instead of 2.78%.
+- A release within the cooldown without provenance, when the version before had it, still fails.
+  The report now says what is known and what is not, and prints the `--allowlist` entry that
+  accepts the risk for that one version; the reason is left for you to write.
+- Findings and the versions whose contents are read are ordered by that strength.
+- The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
+
+### Added
+
+- JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes
+  that decided), and `strength` and, for a weak one, `group` on a signal. CSV: `hijack_level`, the
+  last column.
+
+### Deprecated
+
+- JSON `hijackScore` and `points`, and CSV `hijack_score`: still filled in, but they decide
+  nothing, and go in 0.7.0.
+
+### Migration
+
+- A script that compares `hijackScore` with 50: use `hijack.level` (`conclusive` and `suspect` are
+  what `--fail-on suspect` fails on), or just `failing` and the exit code.
+- `--fail-on suspect`, `cvss:<n>` and `epss:<n>` keep their names, and what they fail on changes.
+  Until 0.7.0 a warning names each package that the old score would have failed and that is now
+  only reported.
+- `--fail-on` has taken no plain number since the 0-100 risk score went: `--fail-on 50` is an
+  error (exit code 2), as before. There is no option to set a limit on `hijackScore`.
+- An `--allowlist` stays valid. The verdict is worked out again from the signals it leaves.
 
 ### Fixed
 
@@ -18,7 +53,7 @@ the hijack points, the report format or exit-code policies; a patch version does
   of failing with `EISDIR` (#60).
 - `scan` and `inspect --lockfile` tell a version or package that npm never had from a removed
   one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
-  signal `never-published` (+60), but is no longer called malware with the advice to rotate
+  signal `never-published`, but is no longer called malware with the advice to rotate
   tokens (#66).
 
 ## [0.5.0] - 2026-12-22
