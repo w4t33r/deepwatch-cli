@@ -70,6 +70,10 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already
   had is now reported, and so are settings in a folder written with other capitals.
+- A release is compared with the release before it, not with a prerelease in between, which is
+  often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
+  and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted
+  publisher was dropped is also checked against the prereleases in between.
 - A GitHub repository that was renamed, or whose owner was, is no longer reported as
   `provenance-source-changed`: the attestation records the ids of both, which stay the same.
   A repository that went to another owner still is, and a new one under the old name is now.

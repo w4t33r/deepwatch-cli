@@ -206,6 +206,9 @@ a version within the cooldown is compared with the last one that came out at lea
 cooldown before it (with the version right before, if there is none), and `npm diff` and
 the version to pin name that one too. Past the cooldown it is the version right before:
 telling when each one came out takes the full packument, which is only read within it.
+A release is always compared with an earlier release, and with a prerelease only when
+there is no other: nightly builds often come from another workflow. Only a dropped provenance or
+trusted publisher is also looked for in the prereleases between the two (`2.0.0-rc.2` for `2.0.0`).
 
 | Signal | Strength |
 | --- | --- |
