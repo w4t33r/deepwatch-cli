@@ -188,4 +188,14 @@ describe('applyAllowlist', () => {
     assert.equal(failing(lost(), [entryFor({ package: 'lib@1.0.1' })]), true, 'another version');
     assert.equal(failing(finding([], [sig('fresh'), sig('provenance-dropped'), sig('new-install-script')]), [entryFor()]), true, 'a second strong signal');
   });
+
+  it('accepts a content signal, and only that one', () => {
+    const f = finding([], [sig('disguised-file')]);
+    applyAllowlist([f], [entry(['disguised-file'])], 'suspect', NOW);
+    assert.equal(f.failing, false);
+    assert.match(renderReport(report(f)), /allowed until 2027-01-31 \(not reachable\): disguised-file/);
+    const two = finding([], [sig('disguised-file'), sig('obfuscated-code')]);
+    applyAllowlist([two], [entry(['disguised-file'])], 'suspect', NOW);
+    assert.equal(two.failing, true);
+  });
 });

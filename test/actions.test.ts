@@ -66,6 +66,7 @@ describe('actionKind', () => {
   it('then a likely takeover, before a KEV vulnerability', () => {
     const takeover = [signal('new-install-script'), signal('fresh')];
     assert.equal(actionKind(withSignals(takeover, { kev: true })), 'hijack');
+    assert.equal(actionKind(withSignals([signal('lockfile-no-integrity'), signal('obfuscated-code')])), 'hijack');
     assert.equal(actionKind(finding({ kev: true, signals: [signal('fresh')], hijack: { level: 'review', because: ['fresh'] } })), 'kev');
   });
 

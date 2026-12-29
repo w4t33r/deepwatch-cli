@@ -37,7 +37,7 @@ export type SignalCode =
   | 'lockfile-no-integrity';
 
 /** How much a signal says (tiers.ts has the rule). */
-export type Strength = 'conclusive' | 'strong' | 'weak' | 'timing' | 'info';
+export type Strength = 'conclusive' | 'sufficient' | 'strong' | 'weak' | 'timing' | 'info';
 
 /** What a weak signal is about: two of one group are one piece of evidence. */
 export type SignalGroup =

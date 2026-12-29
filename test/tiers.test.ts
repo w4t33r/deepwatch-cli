@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { hijackOf, hijackRank, hijackScore, isSuspect, signal, TIERS } from '../src/tiers.ts';
+import { hijackOf, hijackRank, hijackScore, hijackText, isSuspect, signal, TIERS } from '../src/tiers.ts';
 import type { SignalCode } from '../src/types.ts';
 
 /** `fresh new-dependency` as signals. */
@@ -48,10 +48,19 @@ describe('hijackOf', () => {
     for (const codes of failing) assert.equal(fails(codes), true, codes);
   });
 
+  it('takes one content signal alone, at any age, but as a suspicion and not a fact', () => {
+    for (const code of ['obfuscated-code', 'disguised-file', 'runtime-capability-added', 'install-capability-added', 'risky-build-file']) {
+      const hijack = hijackOf(signals(code));
+      assert.deepEqual(hijack, { level: 'suspect', because: [code] });
+      assert.equal(hijack && hijackText(hijack, signals(code)), 'suspicious code, not proven malware');
+    }
+    assert.equal(fails('new-binary'), false, 'honest packages ship executables');
+  });
+
   it('only reports a signal that nothing confirms', () => {
     const review = [
       'fresh', 'typosquat', 'fresh typosquat', 'fresh new-dependency', 'fresh new-publisher', 'lockfile-http',
-      'lockfile-no-integrity', 'new-install-script', 'install-capability-added', 'obfuscated-code',
+      'lockfile-no-integrity', 'new-install-script', 'risky-install-script', 'new-binary',
       'provenance-dropped', 'public-name-clash',
     ];
     for (const codes of review) assert.equal(hijackOf(signals(codes))?.level, 'review', codes);
@@ -67,7 +76,8 @@ describe('hijackOf', () => {
 
   it('says which signals decided', () => {
     assert.deepEqual(hijackOf(signals('fresh removed')), { level: 'conclusive', because: ['removed'] });
-    assert.deepEqual(hijackOf(signals('fresh new-dependency obfuscated-code')), { level: 'suspect', because: ['fresh', 'new-dependency', 'obfuscated-code'] });
+    assert.deepEqual(hijackOf(signals('fresh new-dependency new-install-script')), { level: 'suspect', because: ['fresh', 'new-dependency', 'new-install-script'] });
+    assert.deepEqual(hijackOf(signals('fresh new-binary obfuscated-code')), { level: 'suspect', because: ['obfuscated-code'] });
     assert.deepEqual(hijackOf(signals('fresh new-dependency new-publisher')), { level: 'suspect', because: ['new-dependency', 'new-publisher'] });
     assert.deepEqual(hijackOf(signals('fresh')), { level: 'review', because: ['fresh'] });
     assert.equal(hijackOf([]), undefined);
@@ -78,8 +88,6 @@ describe('hijackOf', () => {
     const shown = signal('risky-install-script', 'as before', { strength: 'info', points: 0 });
     assert.equal(hijackOf([shown]), undefined);
     assert.equal(hijackOf([shown, ...signals('fresh')])?.level, 'review');
-    const several = signal('runtime-capability-added', 'two kinds', { strength: 'conclusive', points: 50 });
-    assert.equal(hijackOf([several])?.level, 'conclusive');
   });
 });
 
@@ -95,7 +103,7 @@ describe('signal', () => {
 
 it('orders by level first, then by how many signals of each strength there are', () => {
   const rank = (codes: string) => hijackRank(signals(codes)).join();
-  const order = ['removed', 'fresh new-install-script obfuscated-code', 'fresh new-install-script', 'new-dependency new-publisher', 'new-install-script', 'fresh typosquat', 'fresh'];
+  const order = ['removed', 'fresh new-install-script obfuscated-code', 'obfuscated-code', 'fresh new-install-script', 'new-dependency new-publisher', 'new-install-script', 'fresh typosquat', 'fresh'];
   assert.deepEqual([...order].sort((a, b) => (rank(a) < rank(b) ? 1 : -1)), order);
 });
 

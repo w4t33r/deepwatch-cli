@@ -6,7 +6,8 @@ import type { Signal, SignalCode, SignalGroup, Strength } from './types.ts';
  * read: facts that are independent of each other count together, and the same fact seen
  * twice does not.
  *
- * - `conclusive`: fails alone;
+ * - `conclusive`: a fact that cannot be right; fails alone;
+ * - `sufficient`: code that looks like malware, which is a strong suspicion and no proof; fails alone too;
  * - `strong`: honest releases almost never show it; fails with any other signal that counts;
  * - `weak`: honest releases do show it; fails with a weak signal of another group;
  * - `timing`: when it was published. Only confirms a strong signal: a fresh release, after
@@ -33,13 +34,15 @@ export const TIERS: Record<SignalCode, Tier> = {
   'lockfile-undeclared-url': { strength: 'conclusive', points: 60 },
   'lockfile-name-mismatch': { strength: 'conclusive', points: 60 },
 
+  // Past the cooldown there is often nothing else to confirm what the contents show.
+  'install-capability-added': { strength: 'sufficient', points: 40 },
+  'risky-build-file': { strength: 'sufficient', points: 40 },
+  'runtime-capability-added': { strength: 'sufficient', points: 30 },
+  'disguised-file': { strength: 'sufficient', points: 30 },
+  'obfuscated-code': { strength: 'sufficient', points: 30 },
+
   'new-install-script': { strength: 'strong', points: 40 },
   'risky-install-script': { strength: 'strong', points: 30 },
-  'install-capability-added': { strength: 'strong', points: 40 },
-  'risky-build-file': { strength: 'strong', points: 40 },
-  'runtime-capability-added': { strength: 'strong', points: 30 },
-  'disguised-file': { strength: 'strong', points: 30 },
-  'obfuscated-code': { strength: 'strong', points: 30 },
   'remote-dependency': { strength: 'strong', points: 40 },
   'public-name-clash': { strength: 'strong', points: 40 },
   'provenance-dropped': { strength: 'strong', points: 30 },
@@ -62,13 +65,13 @@ export const TIERS: Record<SignalCode, Tier> = {
 };
 
 /**
- * A signal with the strength of its code. `over` is for a case of it that says more or
- * less than usual, and for the URL of a lockfile signal.
+ * A signal with the strength of its code. `over` is for a case of it that does not
+ * count, for its points, and for the URL of a lockfile signal.
  */
 export function signal(
   code: SignalCode,
   text: string,
-  over: { strength?: 'conclusive' | 'info'; points?: number; url?: string } = {},
+  over: { strength?: 'info'; points?: number; url?: string } = {},
 ): Signal {
   const tier = TIERS[code];
   const strength = over.strength ?? tier.strength;
@@ -98,8 +101,10 @@ export function hijackOf(signals: readonly Signal[]): Hijack | undefined {
   const result = (level: HijackLevel, list: readonly Signal[]): Hijack => ({ level, because: [...new Set(list.map((s) => s.code))] });
   const conclusive = of('conclusive');
   if (conclusive.length > 0) return result('conclusive', conclusive);
-  const counted = of('strong', 'weak', 'timing');
+  const counted = of('sufficient', 'strong', 'weak', 'timing');
   if (counted.length === 0) return undefined;
+  const sufficient = of('sufficient');
+  if (sufficient.length > 0) return result('suspect', sufficient);
   // Two copies of a package can give one code twice: that is still one signal.
   if (of('strong').length > 0 && new Set(counted.map((s) => s.code)).size > 1) return result('suspect', counted);
   const weak = of('weak');
@@ -118,7 +123,7 @@ export function hijackRank(signals: readonly Signal[]): number[] {
   const count = (strength: Strength) => signals.filter((s) => s.strength === strength).length;
   return [
     level === 'conclusive' ? 3 : level === 'suspect' ? 2 : level === 'review' ? 1 : 0,
-    count('conclusive'), count('strong'), count('weak'), count('timing'),
+    count('conclusive'), count('sufficient'), count('strong'), count('weak'), count('timing'),
   ];
 }
 
@@ -126,6 +131,7 @@ export function hijackRank(signals: readonly Signal[]): number[] {
 export function hijackText(hijack: Hijack, signals: readonly Signal[]): string {
   if (hijack.level === 'conclusive') return 'one signal is enough';
   if (hijack.level === 'review') return 'signals to review';
+  if (signals.some((s) => s.strength === 'sufficient')) return 'suspicious code, not proven malware';
   return signals.some((s) => s.strength === 'strong') ? 'a strong signal and another one' : 'weak signals of different kinds';
 }
 

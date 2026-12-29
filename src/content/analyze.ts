@@ -144,8 +144,7 @@ export function analyzeContents(
       'runtime-capability-added',
       `code in the package now ${hits.slice(0, 3).map((h) => `${h.label} (${where(evidence(h.file, h.text, h.index))})`).join(', ')}` +
       `${hits.length > 3 ? ` and ${hits.length - 3} more` : ''}${previous ? `; ${clean(previous.version, 40)} did not` : ', in a first release'}`,
-      // Two kinds at once are enough without anything else.
-      hits.length > 1 ? { strength: 'conclusive', points: 50 } : {},
+      hits.length > 1 ? { points: 50 } : {},
     ));
   }
 
