@@ -1,8 +1,8 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
-import { splitNameSpec } from './spec.ts';
+import { isExactVersion, splitNameSpec } from './spec.ts';
 import { parseYamlDocuments, type YamlValue } from './yaml.ts';
 
 type Obj = { [key: string]: YamlValue };
@@ -189,8 +189,29 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
   const name = typeof info['name'] === 'string' ? info['name'] : fromKey?.name;
   const version = typeof info['version'] === 'string' ? info['version'] : fromKey?.spec;
   if (!name || !version) throw new InputError(`pnpm-lock.yaml: cannot tell name and version of "${key}"`);
-
+  const integrity = readIntegrity(resolution['integrity'], `pnpm-lock.yaml: package "${key}"`);
   const tarball = typeof resolution['tarball'] === 'string' ? resolution['tarball'] : undefined;
+  const type = resolution['type'];
+  if (type !== undefined && (tarball !== undefined || !TYPES.has(String(type)))) {
+    throw new InputError(`pnpm-lock.yaml: cannot tell what the resolution of "${key}" fetches`);
+  }
+  const binary = type === 'binary' || type === 'variations';
+  // pnpm writes `name` and `version` only where the key has no version (a URL, a folder, a
+  // runtime) and the resolution says what to fetch. Otherwise it installs by the key.
+  const located = binary || tarball !== undefined || ['repo', 'directory'].some((f) => typeof resolution[f] === 'string');
+  if (!located || (fromKey && !/[:/]/.test(fromKey.spec))) {
+    if (!fromKey || !isExactVersion(fromKey.spec)) throw new InputError(`pnpm-lock.yaml: package "${key}" has no exact version`);
+    if (name !== fromKey.name || version !== fromKey.spec) {
+      throw new InputError(`pnpm-lock.yaml: package "${key}" says it is ${name}@${version}`);
+    }
+  }
+  if (binary) {
+    const urls = binaryUrls(resolution);
+    if (urls.length === 0) throw new InputError(`pnpm-lock.yaml: package "${key}" has no URL to fetch`);
+    const other = urls.find((url) => !(RUNTIME_KEY.test(key) && RUNTIME_URL.test(url)));
+    out.add({ name, version, source: 'remote', path: key, dev, optional, ...(other !== undefined && { resolved: other }) });
+    return;
+  }
   const source = sourceOf(resolution, tarball, name, version);
   out.add({
     name,
@@ -201,16 +222,31 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     optional,
     ...(tarball && { resolved: tarball }),
     ...(!tarball && typeof resolution['repo'] === 'string' && { resolved: resolution['repo'] }),
-    ...(typeof resolution['integrity'] === 'string' && { integrity: resolution['integrity'] }),
+    ...(integrity !== undefined && { integrity }),
   });
+}
+
+/** The `type` of a resolution, where it has one. */
+const TYPES: ReadonlySet<string> = new Set(['git', 'directory', 'binary', 'variations']);
+
+/** `node@runtime:24.0.0`, for `devEngines.runtime`, and where pnpm downloads these from. */
+const RUNTIME_KEY = /^(?:node|deno|bun)@runtime:/;
+const RUNTIME_URL =
+  /^https:\/\/(?:(?:unofficial-builds\.)?nodejs\.org\/download\/|github\.com\/(?:denoland\/deno|oven-sh\/bun)\/releases\/download\/)(?!.*(?:\.\.|%2e|\\))/i;
+
+/** The URLs of a `binary` resolution, or of every platform's in `variations`. */
+function binaryUrls(resolution: Obj): string[] {
+  if (resolution['type'] !== 'variations') return typeof resolution['url'] === 'string' ? [resolution['url']] : [];
+  const variants = Array.isArray(resolution['variants']) ? resolution['variants'] : [];
+  return variants.flatMap((v) => (isObj(v) && isObj(v['resolution']) ? binaryUrls(v['resolution']) : []));
 }
 
 function sourceOf(resolution: Obj, tarball: string | undefined, name: string, version: string): PackageSource {
   if (resolution['gitHosted'] === true || resolution['type'] === 'git' || typeof resolution['repo'] === 'string') {
     return 'git';
   }
-  if (typeof resolution['directory'] === 'string') return 'file';
-  if (tarball === undefined) return 'registry';
+  // pnpm fetches the tarball when an entry has both.
+  if (tarball === undefined) return typeof resolution['directory'] === 'string' ? 'file' : 'registry';
   if (tarball.startsWith('file:')) return 'file';
   if (/^https:\/\/codeload\.github\.com\//.test(tarball)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);

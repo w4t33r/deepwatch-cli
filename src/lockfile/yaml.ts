@@ -13,8 +13,8 @@ interface Line {
  * A strict parser for the YAML that pnpm and Yarn write into lockfiles: block mappings
  * and sequences, quoted keys, one-line flow collections, quoted and block scalars, and
  * plain scalars continued on deeper lines. Scalars stay strings except true, false and
- * null. Anchors, aliases, tags, tabs in indentation and duplicate keys are rejected
- * with an InputError: a lockfile that parses differently than the package manager
+ * null. Anchors, aliases, tags, merge keys, tabs outside of text, lone carriage returns and
+ * duplicate keys are rejected with an InputError: a lockfile that parses differently than the package manager
  * reads it could hide a package, so anything unexpected stops the scan.
  */
 export function parseYaml(source: string, what = 'YAML'): YamlValue {
@@ -29,6 +29,11 @@ export function parseYaml(source: string, what = 'YAML'): YamlValue {
  */
 export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
   const docs: Line[][] = [[]];
+  // A line break to YAML, also inside what looks like one comment line in most editors.
+  const lone = /\r(?!\n)/.exec(source);
+  if (lone) {
+    throw new InputError(`${what}: line ${source.slice(0, lone.index).split('\n').length}: carriage return without a line feed`);
+  }
   source.split(/\r?\n/).forEach((raw, i) => {
     const marker = /^(---|\.\.\.)(\s+#.*)?\s*$/.exec(raw);
     if (marker) {
@@ -41,7 +46,7 @@ export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
     const body = raw.replace(/^ */, '');
     if (body === '' || body.startsWith('#')) return;
     if (body.startsWith('\t')) throw new InputError(`${what}: line ${i + 1}: tab in indentation`);
-    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: body.replace(/\s+$/, '') });
+    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: body.replace(/[ \t]+$/, '') });
   });
   return docs.filter((lines) => lines.length > 0).map((lines) => new YamlParser(lines, what).parse());
 }
@@ -75,6 +80,7 @@ class YamlParser {
       if (isSeqItem(line.text)) break;
       const { key, rest } = this.#splitKey(line);
       if (Object.hasOwn(out, key)) this.#fail(line.no, `duplicate key "${key}"`);
+      this.#checkKey(key, line.no);
       this.#at++;
       out[key] = this.#valueAfterKey(rest, indent, line);
     }
@@ -87,12 +93,13 @@ class YamlParser {
     const out: YamlValue[] = [];
     for (let line = this.#peek(); line && line.indent === indent && isSeqItem(line.text); line = this.#peek()) {
       const rest = line.text.slice(1).replace(/^ +/, '');
-      if (rest === '') {
+      if (rest === '' || rest.startsWith('#')) {
         this.#at++;
         const next = this.#peek();
         out.push(next && next.indent > indent ? this.#block(next.indent) : null);
         continue;
       }
+      if (isSeqItem(rest)) this.#fail(line.no, 'a sequence that starts on the line of another is not supported');
       // "- key: value" opens a mapping whose keys line up with "key".
       if (this.#looksLikeKey(rest)) {
         line.indent += line.text.length - rest.length;
@@ -107,7 +114,8 @@ class YamlParser {
   }
 
   #valueAfterKey(rest: string, indent: number, line: Line): YamlValue {
-    if (rest !== '') return this.#inline(rest, indent, line);
+    // `key: # comment`: the value is on the lines below, or there is none.
+    if (rest !== '' && !rest.startsWith('#')) return this.#inline(rest, indent, line);
     const next = this.#peek();
     if (next && next.indent > indent) return this.#block(next.indent);
     if (next && next.indent === indent && isSeqItem(next.text)) return this.#sequence(indent);
@@ -120,6 +128,8 @@ class YamlParser {
     if (first === '&' || first === '*' || first === '!') {
       this.#fail(line.no, 'anchors, aliases and tags are not supported');
     }
+    if (first === '\t') this.#fail(line.no, 'tab before a value');
+    if (/^\?(?:\s|$)/.test(text)) this.#fail(line.no, 'explicit keys are not supported');
     if (first === '|' || first === '>') return this.#blockScalar(text, indent, line);
     let full = text;
     if (first === '{' || first === '[' || first === '"' || first === "'") {
@@ -128,16 +138,24 @@ class YamlParser {
       }
       return new FlowParser(full, (msg) => this.#fail(line.no, msg)).parseAll();
     }
-    full = stripComment(full);
+    full = this.#plainText(full, line);
     while (this.#peek() && this.#peek()!.indent > indent) {
       const next = this.#lines[this.#at]!;
       // A deeper "key: value" here is a mis-indented entry, not more text: swallowing
       // it into a string would hide whatever it describes.
       if (this.#looksLikeKey(next.text)) this.#fail(next.no, 'unexpected indentation');
-      full += ' ' + stripComment(next.text);
+      full += ' ' + this.#plainText(next.text, next);
       this.#at++;
     }
     return plainScalar(full);
+  }
+
+  /** Plain text without its comment. To YAML a tab also separates; writers quote text that has one. */
+  #plainText(text: string, line: Line): string {
+    const at = text.indexOf(' #');
+    const out = at === -1 ? text : text.slice(0, at);
+    if (out.includes('\t')) this.#fail(line.no, 'tab in unquoted text');
+    return out.replace(/ +$/, '');
   }
 
   #blockScalar(header: string, indent: number, line: Line): string {
@@ -158,9 +176,16 @@ class YamlParser {
       return { key: String(key), rest: t.slice(end + 2).replace(/^ +/, '') };
     }
     const sep = t.indexOf(': ');
-    if (sep !== -1) return { key: t.slice(0, sep), rest: t.slice(sep + 2).replace(/^ +/, '') };
-    if (t.endsWith(':')) return { key: t.slice(0, -1), rest: '' };
-    return this.#fail(line.no, `expected "key: value", got "${t.slice(0, 40)}"`);
+    if (sep === -1 && !t.endsWith(':')) this.#fail(line.no, `expected "key: value", got "${t.slice(0, 40)}"`);
+    const key = sep === -1 ? t.slice(0, -1) : t.slice(0, sep);
+    // Other readers would end the key earlier, trim it, or read a collection or a comment here.
+    if (!PLAIN_KEY.test(key)) this.#fail(line.no, `cannot read the key "${key.slice(0, 40)}"`);
+    return { key, rest: sep === -1 ? '' : t.slice(sep + 2).replace(/^ +/, '') };
+  }
+
+  #checkKey(key: string, no: number): void {
+    const why = badKey(key);
+    if (why !== undefined) this.#fail(no, why);
   }
 
   #looksLikeKey(text: string): boolean {
@@ -179,6 +204,17 @@ class YamlParser {
   #fail(no: number, message: string): never {
     throw new InputError(`${this.#what}: line ${no}: ${message}`);
   }
+}
+
+/** Not a YAML indicator first, no space or tab at the ends or before `#`, no tab after a colon. */
+const PLAIN_KEY = /^(?![-?:](?:\s|$)|[\s,[\]{}#&*!|>'"%@`])(?!.*(?:\s#|:\s))(?:.*\S)$/;
+
+/** Keys that mean more than their text, to YAML (`<<` merges) or to JavaScript. */
+function badKey(key: string): string | undefined {
+  if (key === '<<') return 'merge keys are not supported';
+  if (key === '~') return 'a key without a name';
+  if (key === '__proto__') return 'unexpected key "__proto__"';
+  return undefined;
 }
 
 /** Flow collections and quoted scalars on one (joined) line. */
@@ -208,13 +244,23 @@ class FlowParser {
     if (c === '"' || c === "'") return this.#quoted();
     if (c === '&' || c === '*' || c === '!') this.#fail('anchors, aliases and tags are not supported');
     const start = this.#i;
+    if (inFlow && c === '?') this.#fail('explicit keys are not supported');
     while (this.#i < this.#s.length) {
       const ch = this.#s[this.#i]!;
       if (inFlow && (ch === ',' || ch === '}' || ch === ']')) break;
-      if (inFlow && ch === ':' && this.#s[this.#i + 1] === ' ') break;
+      if (inFlow && ch === ':' && this.#s[this.#i + 1] === ' ') {
+        if (this.#s[this.#i - 1] === ' ') this.#fail('a space before ":" is not supported');
+        break;
+      }
+      if (inFlow && ch === ':' && /^[,[\]{}]?$/.test(this.#s[this.#i + 1] ?? '')) {
+        this.#fail('a key without a space after ":" is not supported');
+      }
+      if (inFlow && (ch === '\t' || (ch === '#' && /\s/.test(this.#s[this.#i - 1] ?? '')))) {
+        this.#fail('a tab or a comment inside a flow collection is not supported');
+      }
       this.#i++;
     }
-    return plainScalar(this.#s.slice(start, this.#i).trim());
+    return plainScalar(this.#s.slice(start, this.#i).replace(/ +$/, ''));
   }
 
   #map(): { [key: string]: YamlValue } {
@@ -227,10 +273,11 @@ class FlowParser {
         return out;
       }
       const key = String(this.#value(true));
-      this.#space();
       if (this.#s[this.#i] !== ':') this.#fail('expected ":" in flow mapping');
       this.#i++;
       if (Object.hasOwn(out, key)) this.#fail(`duplicate key "${key}"`);
+      const why = badKey(key);
+      if (why !== undefined) this.#fail(why);
       out[key] = this.#value(true);
       this.#space();
       if (this.#s[this.#i] === ',') this.#i++;
@@ -317,11 +364,6 @@ function plainScalar(text: string): YamlValue {
   if (text === 'false') return false;
   if (text === 'null' || text === '~' || text === '') return null;
   return text;
-}
-
-function stripComment(text: string): string {
-  const at = text.indexOf(' #');
-  return at === -1 ? text : text.slice(0, at).replace(/\s+$/, '');
 }
 
 function isSeqItem(text: string): boolean {
