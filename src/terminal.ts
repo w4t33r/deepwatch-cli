@@ -2,7 +2,7 @@ import { basename, isAbsolute, relative } from 'node:path';
 
 import { ACTION_LABELS, ACTION_MEANING, planActions, type Action, type ActionKind } from './actions.ts';
 import { paint, type Paint } from './color.ts';
-import { allowedText, cvssText, formatSignals, percent, ratingText, signalText } from './report.ts';
+import { allowedText, formatSignals, percent, ratingText, signalText, topCvssText } from './report.ts';
 import type { Report } from './scan.ts';
 import { limitOf, remaining, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
@@ -135,7 +135,7 @@ function problem(f: Finding): string {
   const n = f.advisories.length;
   if (n > 0) {
     const worst = SEVERITIES.find((s) => f.advisories.some((a) => a.severity === s));
-    const cvss = f.cvss !== undefined ? cvssText(f.cvss) : worst ? `${worst} (no CVSS score)` : 'no CVSS score';
+    const cvss = topCvssText(f) ?? (worst ? `${worst} (no CVSS score)` : 'no CVSS score');
     const epss = f.epss !== undefined ? `EPSS ${percent(f.epss)}` : 'no EPSS score';
     const known = f.malicious ? 'malware' : n === 1 ? `vulnerability, ${cvss}, ${epss}` : `${n} vulnerabilities, up to ${cvss} and ${epss}`;
     parts.push(
