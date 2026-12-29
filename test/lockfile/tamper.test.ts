@@ -358,7 +358,7 @@ describe('allowedRegistries', () => {
     assert.match(got.warnings[0] ?? '', /names it: one set by a variable \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
     assert.deepEqual((await read('yarn.lock', ['https://a.example', 'https://npm.jsr.io/'])).warnings, [], 'confirmed');
     const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
-    assert.ok(secret.registries.includes('https://secret.example/'));
+    assert.deepEqual(secret.registries, [...DEFAULT_REGISTRIES, 'https://npm.jsr.io/', 'https://secret.example/']);
     assert.match(secret.warnings.join(), /names it: one set by a variable \(\.yarnrc\.yml\);/);
     for (const url of ['https://r.example/s3cret/npm/', 'https://u:s3cret@r.example/', '//u:s3cret@r.example/']) {
       await writeFile(join(dir, '.npmrc'), `registry=${url}\n`);
