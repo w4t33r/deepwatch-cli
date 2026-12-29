@@ -11,7 +11,7 @@ Three commands: `scan [lockfile or folder]` (default: the current folder), `insp
 Requires Node 24+. On an older Node, `npm test` fails with `Could not find 'test/**/*.test.ts'`. Switch in the same command, since shell state does not carry over between commands: `nvm use 24 >/dev/null && npm run check`.
 
 ```sh
-npm ci                     # dev deps only (typescript, @types/node); .npmrc turns install scripts off and saves exact versions
+npm ci                     # dev deps only; .npmrc turns install scripts off and saves exact versions
 node src/cli.ts scan       # run from source: Node strips the types, no build step
 npm run check              # tsc type check, then all tests
 npm test                   # tests only (node:test)
