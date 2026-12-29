@@ -89,11 +89,11 @@ export function readBunLockfile(text: string): LockfileData {
       return [key, [...e.deps, ...e.optional]];
     })),
   });
-  // Bun checks these against package.json on a frozen install, as it does the workspaces.
   for (const field of ['overrides', 'catalog']) {
     for (const spec of Object.values(isObj(doc[field]) ? doc[field] : {})) out.spec(spec);
   }
-  for (const ws of Object.values(workspaces)) {
+  for (const [folder, ws] of Object.entries(workspaces)) {
+    out.folder(folder);
     if (isObj(ws)) for (const field of DEP_FIELDS) out.specsOf(ws[field]);
   }
   for (const key of keys) {

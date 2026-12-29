@@ -206,6 +206,7 @@ function parseBerry(text: string): LockfileData {
     const { source, name, version: locked, url } = berryLocator(parsed, resolution);
     if (source === undefined) {
       // A workspace: its dependencies are the project's own specs.
+      out.folder(parsed.spec.slice('workspace:'.length));
       const own = isObj(info['dependencies']) ? Object.entries(info['dependencies']) : [];
       out.specsOf(Object.fromEntries(own.map(([n, spec]) => [n, typeof spec === 'string' ? plainTag(spec) : spec])));
       continue;

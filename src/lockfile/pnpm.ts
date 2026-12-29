@@ -55,11 +55,12 @@ const IMPORTER_FIELDS = [
 
 /**
  * The project's dependency specs: each importer's `specifier` (v6 keeps a single project's
- * at the top level) and the overrides. A frozen install checks them against package.json;
- * the dependency maps of `snapshots` and `packages` nothing checks, so they are not read.
+ * at the top level) and the overrides. The dependency maps of `snapshots` and `packages`
+ * nothing else records, so they are not read.
  */
 function collectSpecs(doc: Obj, out: PackageCollector): void {
   const importers = isObj(doc['importers']) ? Object.values(doc['importers']) : [];
+  for (const folder of Object.keys(isObj(doc['importers']) ? doc['importers'] : {})) out.folder(folder);
   for (const spec of Object.values(isObj(doc['overrides']) ? doc['overrides'] : {})) out.spec(spec);
   for (const importer of [doc, ...importers]) {
     if (!isObj(importer)) continue;

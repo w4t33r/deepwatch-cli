@@ -14,6 +14,11 @@ the hijack points, the report format or exit-code policies; a patch version does
 - Lockfile entries are read the way the package manager installs them. Several forms that
   package managers accept but do not write themselves made a scan look at another version or URL
   than the one installed. They are now checked as installed, or refused (exit 2).
+- With a `package.json` next to the lockfile, only the URLs, git repositories and aliases that
+  the project's `package.json` files, overrides and catalogs name count as asked for. What the
+  lockfile repeats of them is no longer trusted: not every package manager checks it.
+- `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
+  because npm installs from that one.
 
 ### Changed
 

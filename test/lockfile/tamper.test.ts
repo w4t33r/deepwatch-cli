@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
 
@@ -16,6 +16,7 @@ import {
   DEFAULT_REGISTRIES,
   lockfileSignals,
   manifestDeps,
+  projectDeps,
   namesPackage,
   npmrcRegistries,
 } from '../../src/lockfile/tamper.ts';
@@ -381,5 +382,77 @@ describe('manifestDeps', () => {
     await writeFile(join(dir, 'package.json'), '{ broken');
     assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), []);
     assert.equal(warnings.length, 1);
+  });
+});
+
+describe('projectDeps', () => {
+  const EVIL = 'https://cdn.example/x.tgz';
+  const texts = async (dir: string, file: string, text: string) => {
+    const lock = parseLockfile(file, text);
+    const warnings: string[] = [];
+    const { specs, direct } = projectDeps(lock, await manifestDeps(join(dir, file), warnings, lock.folders));
+    assert.deepEqual(warnings, []);
+    return [...lockfileSignals(lock.entries, specs, DEFAULT_REGISTRIES, direct).values()].flat().map((s) => s.code);
+  };
+  const project = async (spec: string, files: Record<string, string> = {}) => {
+    const dir = await tempDir();
+    for (const [file, text] of Object.entries({ 'package.json': JSON.stringify({ dependencies: { a: spec } }), ...files })) {
+      await mkdir(dirname(join(dir, file)), { recursive: true });
+      await writeFile(join(dir, file), text);
+    }
+    return dir;
+  };
+  const npm = (entry: object, own: object) =>
+    JSON.stringify({ lockfileVersion: 3, packages: { ...own, 'node_modules/a': { version: '1.0.0', integrity: 'sha512-a', ...entry } } });
+  const bun = (spec: string, more = '') =>
+    `{"lockfileVersion": 1, "workspaces": {"": {"dependencies": {"a": "${spec}"}}${more}}, "packages": {"a": ["a@${EVIL}", {}, "sha512-a"]}}`;
+  const pnpm = (folder: string, extra = '', specifier = EVIL) =>
+    `lockfileVersion: '9.0'\n${extra}importers:\n  ${folder}:\n    dependencies:\n      a:\n        specifier: ${specifier}\n        version: 1.0.0\n` +
+    `packages:\n  a@1.0.0:\n    resolution: {integrity: sha512-a, tarball: ${EVIL}}\nsnapshots:\n  a@1.0.0: {}\n`;
+
+  it('believes package.json, not what the lockfile says it asks for', async () => {
+    const dir = await project('^1.0.0');
+    const url = { resolved: EVIL };
+    assert.deepEqual(await texts(dir, 'package-lock.json', npm(url, { '': { dependencies: { a: EVIL } } })), ['lockfile-undeclared-url']);
+    assert.deepEqual(await texts(dir, 'package-lock.json', npm(url, { '': {}, 'x/y': { dependencies: { a: EVIL } } })), ['lockfile-undeclared-url']);
+    const other = { name: 'b', resolved: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' };
+    for (const root of [{ dependencies: { a: 'npm:b@^1.0.0' } }, {}]) {
+      assert.deepEqual(await texts(dir, 'package-lock.json', npm(other, { '': root })), ['lockfile-name-mismatch']);
+    }
+    assert.deepEqual(await texts(dir, 'bun.lock', bun('^1.0.0', `, "x/y": {"dependencies": {"a": "${EVIL}"}}`)), ['lockfile-undeclared-url']);
+    assert.deepEqual(await texts(dir, 'pnpm-lock.yaml', pnpm('x/y')), ['lockfile-undeclared-url']);
+    const catalogs = `catalogs:\n  default:\n    a:\n      specifier: ${EVIL}\n      version: 1.0.0\n`;
+    assert.deepEqual(await texts(await project('catalog:'), 'pnpm-lock.yaml', pnpm('.', catalogs, "'catalog:'")), ['lockfile-undeclared-url']);
+  });
+
+  it('quotes nothing from a settings file it cannot read', async () => {
+    const dir = await project('^1.0.0', { '.yarnrc.yml': 'catalog:\n  a: 1\nnpmAuthToken:s3cret\n' });
+    const warnings: string[] = [];
+    await manifestDeps(join(dir, 'yarn.lock'), warnings);
+    assert.match(warnings.join(), /line 3: YAML that deepwatch does not read; URLs in its overrides and catalogs are not known/);
+    assert.doesNotMatch(warnings.join(), /s3cret/);
+    for (const text of ['{"a": s3cret}', 's3cret', '{"a": "https://s3cret@x.example/" "b"}']) {
+      await writeFile(join(dir, 'package.json'), text);
+      const said: string[] = [];
+      await manifestDeps(join(dir, 'yarn.lock'), said);
+      assert.match(said.join(), /package\.json: not valid JSON/);
+      assert.doesNotMatch(said.join(), /s3cret/);
+    }
+  });
+
+  it('accepts what the project declares, in the root, a workspace, a catalog or an override', async () => {
+    const url = { resolved: EVIL };
+    const own = JSON.stringify({ dependencies: { a: EVIL } });
+    assert.deepEqual(await texts(await project(EVIL), 'package-lock.json', npm(url, { '': {} })), []);
+    const nested = await project('^1.0.0', { 'x/y/package.json': own });
+    assert.deepEqual(await texts(nested, 'package-lock.json', npm(url, { '': {}, 'x/y': {} })), []);
+    assert.deepEqual(await texts(nested, 'pnpm-lock.yaml', pnpm('x/y')), []);
+    const berry = `__metadata:\n  version: 8\n"y@workspace:x/y":\n  version: 0.0.0-use.local\n  resolution: "y@workspace:x/y"\n"a@${EVIL}":\n  version: 1.0.0\n  resolution: "a@${EVIL}"\n`;
+    assert.deepEqual(await texts(nested, 'yarn.lock', berry), []);
+    for (const settings of [`catalog:\n  a: ${EVIL}\n`, `catalogs:\n  c:\n    a: ${EVIL}\n`, `overrides:\n  a: ${EVIL}\n`]) {
+      assert.deepEqual(await texts(await project('catalog:', { 'pnpm-workspace.yaml': settings }), 'pnpm-lock.yaml', pnpm('.')), [], settings);
+    }
+    const alone = await tempDir();
+    assert.deepEqual(await texts(alone, 'package-lock.json', npm(url, { '': { dependencies: { a: EVIL } } })), [], 'no package.json to compare with');
   });
 });

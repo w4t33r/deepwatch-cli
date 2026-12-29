@@ -43,8 +43,9 @@ export interface LockfileData {
   entries: Entry[];
   /**
    * Dependency specs of the project itself (root and workspaces: `^1.2.0`, `npm:ms@2.0.0`, a
-   * URL, ...). Specs of dependencies of dependencies are left out: only the lockfile records
-   * them, so whoever edits the lockfile could add one.
+   * URL, ...) as the lockfile repeats them. A frozen install does not always compare them
+   * with package.json, so with one at hand its specs count instead: `projectDeps`. Specs of
+   * dependencies of dependencies are left out: nothing else records them.
    */
   specs: Set<string>;
   /** Names of the project's own dependencies (the real names behind npm aliases). */
@@ -55,6 +56,10 @@ export interface LockfileData {
    * they answer, every spec in the lockfile.
    */
   direct: DirectEntry[];
+  /** The project's own folders in the lockfile, relative to it: `` for the root, `packages/a`. */
+  folders: string[];
+  /** The entry that `name` gets in one of those folders, where the format can tell (npm). */
+  installed?: (folder: string, name: string) => string | undefined;
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }
@@ -90,6 +95,7 @@ export class PackageCollector {
   readonly #specs = new Set<string>();
   readonly #direct = new Set<string>();
   readonly #directEntries: DirectEntry[] = [];
+  readonly #folders = new Set<string>();
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -143,6 +149,11 @@ export class PackageCollector {
     this.#direct.add(typeof spec === 'string' ? realName(name, spec) : name);
   }
 
+  /** Record a folder of the project itself. */
+  folder(path: string): void {
+    this.#folders.add(path === '.' ? '' : path);
+  }
+
   /** Record which entry a dependency of the project gets. */
   directEntry(name: string, spec: unknown, to: string | undefined): void {
     if (typeof spec === 'string' && to !== undefined) this.#directEntries.push({ name, spec, to });
@@ -170,6 +181,7 @@ export class PackageCollector {
       specs: new Set(this.#specs),
       directNames: new Set(this.#direct),
       direct: [...this.#directEntries],
+      folders: [...this.#folders],
       ...(this.#graph && { graph: this.#graph }),
     };
   }
