@@ -93,7 +93,7 @@ Does not block  2 packages, most serious first
     read.
 
 ✖ FAIL  2 of 6 packages block this install; 1 not checked
-        --fail-on suspect blocks malware, exploited vulnerabilities and likely takeovers (50+)
+        --fail-on suspect blocks malware, exploited vulnerabilities and likely takeovers
 ```
 
 It reads from top to bottom, and the end is what stays on screen: what was checked, what
@@ -103,7 +103,7 @@ does not block, what does (the most serious kind last), and the verdict.
 [Vulnerability ratings](#vulnerability-ratings) and [Hijack signals](#hijack-signals)). `fixed in`
 is one version that closes every advisory of the package. Without `--verbose` it stops
 after 15 rows and says how many are left; accepted risk is always shown. `--verbose` also
-lists every advisory with its rating and the points of every signal. Packages from git,
+lists every advisory with its rating and the strength of every signal. Packages from git,
 local files or plain URLs are not checked for advisories (an advisory for a registry name
 does not apply to them) and are listed in a warning; a plain URL that the project did not
 ask for is a [lockfile problem](#lockfile-checks).
@@ -150,7 +150,7 @@ with exit code `2` rather than risk a package going unread.
 
 | Option | Meaning |
 | --- | --- |
-| `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
+| `--fail-on <policy>` | `suspect` (default: malware, KEV, or [signals that are enough together](#what-fails)), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` and `.yarnrc.yml` settings; repeatable |
@@ -183,7 +183,7 @@ for 4.0 with its threat metric, as GitHub does. With both, 4.0 counts. A package
 highest CVSS and the highest EPSS of its advisories, which may come from different ones;
 `--verbose` and the JSON report list each advisory.
 
-Findings are ordered by malware, KEV, hijack score, CVSS and then EPSS. By default only
+Findings are ordered by malware, KEV, hijack signals, CVSS and then EPSS. By default only
 malware, KEV and likely takeovers fail a scan. To fail on more, pick one limit:
 `--fail-on cvss:7` or `--fail-on epss:0.1` (a probability of 10%). Both also fail on
 everything the default does. A dev-only package is marked `(dev)` and treated like any
@@ -205,38 +205,69 @@ cooldown before it (with the version right before, if there is none), and `npm d
 the version to pin name that one too. Past the cooldown it is the version right before:
 telling when each one came out takes the full packument, which is only read within it.
 
-| Signal | Points |
+| Signal | Strength |
 | --- | --- |
-| The version was removed from the npm registry (npm removes malware) | +60 |
-| npm has no such version and no record that it ever had, or no package of this name: a typing mistake or a badly merged lockfile. A version that OSV knows, or of a package npm replaced with a `-security` placeholder, counts as removed | +60 |
-| A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
-| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), or runs or installs a package that is not in the lockfile (`npx`, `pnpm dlx`, `npm install <name>`), new or changed since the previous version | +30 |
-| No provenance, while the previous version had it | +30 |
-| Provenance names another repository or workflow than the previous version's, a branch that does not look like a release branch, or an event that outsiders can trigger (`pull_request_target`, `issue_comment`) | +30 |
-| Published with a personal token, while CI published the previous version (npm trusted publishing; within the cooldown, and not together with missing provenance) | +30 |
-| A new dependency from git or a URL instead of the registry (not counted as a new dependency as well) | +40 |
-| The first release by an npm account that published no earlier version (within the cooldown) | +25 |
-| A new dependency in a patch or minor release (a breaking release may add them) | +25 |
-| Unpacked size grew 5x or more, and by at least 100 KB | +25 |
-| Published less than `--cooldown` hours ago (default 72) | +20 |
-| The first release of the package in more than a year (within the cooldown) | +20 |
-| Two or more other release versions published within 24 hours of it (within the cooldown) | +15 |
-| Installs a command named like one that scripts expect from the system or the package manager (`node`, `npm`, `git`, `curl`, ...): `node_modules/.bin` comes first in the PATH of `npm run`, so its file runs instead | +60 |
-| The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | +15 |
+| The version was removed from the npm registry (npm removes malware) | conclusive |
+| npm has no such version and no record that it ever had, or no package of this name: a typing mistake or a badly merged lockfile. A version that OSV knows, or of a package npm replaced with a `-security` placeholder, counts as removed | conclusive |
+| A new `preinstall` / `install` / `postinstall` the previous version did not have | strong |
+| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), or runs or installs a package that is not in the lockfile (`npx`, `pnpm dlx`, `npm install <name>`), new or changed since the previous version | strong |
+| No provenance, while the previous version had it | strong |
+| Provenance names another repository or workflow than the previous version's, a branch that does not look like a release branch, or an event that outsiders can trigger (`pull_request_target`, `issue_comment`) | weak: provenance |
+| Published with a personal token, while CI published the previous version (npm trusted publishing; within the cooldown, and not together with missing provenance) | strong |
+| A new dependency from git or a URL instead of the registry (not counted as a new dependency as well) | strong |
+| The first release by an npm account that published no earlier version (within the cooldown) | weak: publisher |
+| A new dependency | weak: dependency; in a breaking release, or together with a new package (last row), growth |
+| Unpacked size grew 5x or more, and by at least 100 KB | weak: growth |
+| Published less than `--cooldown` hours ago (default 72) | timing |
+| The first release of the package in more than a year (within the cooldown) | timing |
+| Two or more other release versions published within 24 hours of it (within the cooldown) | timing |
+| Installs a command named like one that scripts expect from the system or the package manager (`node`, `npm`, `git`, `curl`, ...): `node_modules/.bin` comes first in the PATH of `npm run`, so its file runs instead | conclusive |
+| The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | weak: growth |
 
-The signals add up to a hijack score, capped at 100. No public standard rates how much a
-release looks like a takeover, so these points are a heuristic of deepwatch: they are not
-comparable to CVSS, and each one is listed. `--fail-on suspect` fails from 50: a
-removal, or two signals together such as a fresh release with a new install script,
-or a new dependency from a new publisher (event-stream 3.3.6 added flatmap-stream).
-A fresh release alone (20) is reported but does not fail, nor does a fresh burst (35).
+### What fails
+
+No public standard rates how much a release looks like a takeover, so this is a rule of
+deepwatch, not comparable to CVSS. It goes by what the signals say together, not by a sum:
+
+| Strength | What it means | `--fail-on suspect` fails when |
+| --- | --- | --- |
+| conclusive | the entry or the package cannot be right | it is there |
+| sufficient | the code looks like malware: a strong suspicion, not proof | it is there |
+| strong | honest releases almost never show it, or it is what a stolen token looks like | any other signal of this table is there too |
+| weak | honest releases show it now and then | a weak signal of another kind is there too: the table names the kind after the colon |
+| timing | when the version was published | never by itself: it only confirms a strong signal |
+
+So a new install script fails in a release within the cooldown, and a new dependency fails
+when the publisher is new too. A strong or weak signal that nothing confirms is reported and
+does not fail, and three signs of when a version came out are one fact, not three. So are the
+signs of a young package that grows: it is new, it gets larger, it gets dependencies.
+
+How often that stops an honest release, on real releases judged as if scanned an hour after they
+were published (nobody checked each of them by hand):
+
+| Releases | Fail | With the sum of points before 0.6.0 |
+| --- | --- | --- |
+| 3,780 of popular packages | 0.8% | 2.8% |
+| 1,448 of little-used packages | 2.4% | 5.2% |
+| 1,703 first versions of new packages | 3.9% | 11.9% |
+
+The JSON report has the level of each finding as `hijack` (`conclusive`, `suspect` or `review`,
+and `because`: the signals that decided), and each signal has its `strength`. `hijackScore` and
+`points` are still there, decide nothing and go in 0.7.0.
+
+**Lost provenance** fails in a release within the cooldown. CI built and published the version
+before with provenance, and this one has none: a maintainer may have published it by hand, or
+somebody has a stolen token, and the registry does not tell which. Wait until the release is
+older than the cooldown, compare it with the version before, or accept the risk for that one
+version: the report prints the entry for the [allowlist](#accepted-risk), and you add the reason.
+
 A revival counts the time since the package last published any version, so a backport
 to an old release line is not one; coa 2.0.3 came three years after 2.0.2, with a new
 install script. The install command check reads only the command in `package.json`,
 for every recent version with an install script, not only new ones; a risky command the
-previous version had verbatim is shown with no points, so a package that has always
+previous version had verbatim is shown and does not count, so a package that has always
 installed that way does not fail on every fresh release, while a hook rewritten into a
-payload still does (+30 with `fresh` is 50). Dev dependencies get no
+payload still does. Dev dependencies get no
 discount here: CI installs them and runs their install scripts. The text of a new
 install script is shown with control characters stripped, so it cannot inject
 terminal escape sequences.
@@ -271,16 +302,16 @@ version is read closely when it was uploaded in the last 30 days and has a hijac
 signal or an install script: usually a handful of packages. At most 20 are read per
 run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 
-| Problem | Points |
+| Problem | Strength |
 | --- | --- |
-| The tarball does not match the lockfile's integrity hash | +60 |
-| The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | +40 |
-| A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | +40 |
-| Code that runs when the package is loaded newly does one of the things below; two or more at once | +30; +50 |
-| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | +30 |
-| A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | +30 |
-| A new executable (ELF, Mach-O, Windows PE) not named `.js`, unless it takes the place of one that differs only in the version number in its name | +25 |
+| The tarball does not match the lockfile's integrity hash | conclusive |
+| The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
+| A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
+| Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
+| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
+| A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
+| A new executable (ELF, Mach-O, Windows PE) not named `.js`, unless it takes the place of one that differs only in the version number in its name | weak: binary |
 
 Code run at install time is what the install hooks name (`node install.js`,
 `sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the
@@ -294,8 +325,9 @@ a warning says so. The checks compare it with the previous version, so a package
 has always downloaded its binary at install time (esbuild, sharp) is not flagged, while
 one that starts reading `~/.npmrc` is. A first release is judged on its own: what counts there is
 reading credentials, evaluating decoded code, editor settings and self-deletion. Each finding names the file and line.
-Obfuscated code in a release within the cooldown fails `--fail-on suspect` (30 + 20) even
-without an install script: it runs as soon as something loads the package.
+Obfuscated code fails `--fail-on suspect` even without an install script: it runs as soon as
+something loads the package. A sufficient signal is a strong suspicion, not proof of malware:
+look at the file and line it names, and if it is harmless, [accept it](#accepted-risk) for that version.
 
 npm 12 no longer runs install scripts by default, so attackers put the payload into code
 that runs on `import`. Any package may use the network, so for that code deepwatch looks
@@ -315,7 +347,9 @@ only counts what no file of the previous version did:
 - deletes itself.
 
 A first release has nothing to compare with, so only decoded code, those addresses and
-self-deletion count there. A single one fails a release within the cooldown (30 + 20). On the
+self-deletion count there. Any of those three alone is sufficient, and so are two different
+things of the list at once: they fail also after the cooldown. Another one alone is strong,
+because honest tools do that too. On the
 latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
@@ -381,9 +415,9 @@ versions published within 24 hours (a takeover often publishes several at once),
 and file count against the previous version, install scripts in full, dependencies
 added, removed or with a new range, the provenance repository and workflow of both
 versions, whether the publisher is a new npm account (the name is not shown), and any
-deprecation. Then the OSV advisories with their ratings, the hijack score and, if it fails, what to do.
+deprecation. Then the OSV advisories with their ratings, the hijack signals and, if it fails, what to do.
 
-Unlike a scan, these registry facts have no age limits, but the hijack score and the exit code
+Unlike a scan, these registry facts have no age limits, but the verdict and the exit code
 are the ones a scan would give, typosquatting and dependency confusion included (the
 latter with `--registry <url>` or a `--lockfile` that names the private registry):
 `inspect` exits `1` when the version meets `--fail-on`. With `--lockfile <file>` it also
@@ -397,16 +431,16 @@ A lockfile is easy to change in a pull request and hard to review: a `resolved` 
 that points somewhere else looks like any other line, and `npm ci` installs from it.
 deepwatch checks every copy of every package in the lockfile, offline:
 
-| Problem | Points |
+| Problem | Strength |
 | --- | --- |
-| The URL is on a registry but names another package or version (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash) | +60 |
-| A registry-shaped URL on a host that is not a configured registry | +60 |
-| A plain URL, a git repository or a local tarball that no package.json of the project asks for | +60 |
-| Another package installed in place of a direct dependency (the project asks for `lodash@^4`, the entry is `evil`) | +60 |
-| The URL uses plain `http://` | +30 |
-| No integrity hash, in a lockfile that records them for other packages | +20 |
+| The URL is on a registry but names another package or version (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash) | conclusive |
+| A registry-shaped URL on a host that is not a configured registry | conclusive |
+| A plain URL, a git repository or a local tarball that no package.json of the project asks for | conclusive |
+| Another package installed in place of a direct dependency (the project asks for `lodash@^4`, the entry is `evil`) | conclusive |
+| The URL uses plain `http://` | weak: transport |
+| No integrity hash, in a lockfile that records them for other packages | weak: integrity |
 
-The points add to the hijack score, so each of the first four fails `--fail-on suspect`.
+Each of the first four fails `--fail-on suspect` alone ([what fails](#what-fails)).
 A URL with one of those problems is never requested, not even for the registry check.
 The JSON report gives every signal a stable `code`, such as `lockfile-url-mismatch`.
 
@@ -446,17 +480,17 @@ offline with about 7,900 popular npm names: the 5,000 most downloaded and the on
 packages depend on, from [npm-high-impact](https://github.com/wooorm/npm-high-impact)
 (MIT). A popular name itself is never flagged.
 
-| Looks like a popular package because | Points |
+| Looks like a popular package because | Strength |
 | --- | --- |
-| Only separators differ (`crossenv`, `babelcli`) | +25 |
-| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | +25 |
-| Letters that look alike (`rnocha`, `1odash`) | +25 |
-| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | +25 |
+| Only separators differ (`crossenv`, `babelcli`) | weak: name |
+| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | weak: name |
+| Letters that look alike (`rnocha`, `1odash`) | weak: name |
+| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | weak: name |
 
 Measured on the 15,000 high-impact packages outside the list (all legitimate), 0.62%
 are flagged; of 38 known typosquats (the 2017 crossenv campaign and others), 27 are
 caught, and most of the rest imitate names that are not npm packages (ffmpeg, opencv).
-A typosquat does not fail `--fail-on suspect` alone, nor with a fresh release (45), unless the package itself is new too (60): some
+A typosquat does not fail `--fail-on suspect` alone, nor in a fresh release, unless the package itself is new too: some
 legitimate packages have names close to popular ones (`wouter`, `tslog`), and they must
 not fail on each of their releases. With a new install script, a new publisher or code
 that newly reads credentials, it does.
@@ -469,10 +503,10 @@ CI runner, a developer machine, `npm install` without the lockfile) takes the pu
 package. For every package the lockfile records on a registry other than npmjs,
 deepwatch asks npmjs:
 
-| Finding | Points |
+| Finding | Strength |
 | --- | --- |
-| npmjs has a package of the same name but not this version: the text says whether its latest is higher | +40 |
-| The package's scope is sent to a private registry by an `.npmrc`, yet npmjs has this very version | +40 |
+| npmjs has a package of the same name but not this version: the text says whether its latest is higher | strong |
+| The package's scope is sent to a private registry by an `.npmrc`, yet npmjs has this very version | strong |
 | An unscoped name nobody owns on npmjs | warning: claim it, or move it under a scope you own |
 
 A proxy registry (Artifactory, Verdaccio) that mirrors npmjs serves public packages too:
@@ -605,8 +639,8 @@ OSV does. No option turns off the questions to npmjs about packages from a priva
 ## Versions and releases
 
 Versions follow [semver](https://semver.org/); changes are listed in
-[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change the hijack points,
-the report format or the `--fail-on` policies; a patch version does not. The JSON
+[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change what the hijack
+signals weigh, the report format or the `--fail-on` policies; a patch version does not. The JSON
 report records the `version` that produced it.
 
 ## Contributing

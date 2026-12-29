@@ -28,15 +28,16 @@ import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
-import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
+import { buildFindings, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
+import { hijackText } from './tiers.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 /**
  * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
- * (unlike a scan), but the hijack score and the verdict are the ones a scan would give.
+ * (unlike a scan), but the hijack signals and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
@@ -111,7 +112,7 @@ export interface Inspection {
   };
   /** Whether the tarball was read; its signals are in `finding`. */
   contents: { checked: boolean; note?: string };
-  /** Score, signals and advisories as a scan would report them; absent when nothing was found. */
+  /** Signals and advisories as a scan would report them; absent when nothing was found. */
   finding?: Finding;
   failOn: FailOn;
   failed: boolean;
@@ -238,7 +239,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     const own = opts.allowlist.filter((e) => e.package === id);
     warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
   }
-  if (finding) warnings.push(...unjudged([finding], opts.failOn));
+  if (finding) warnings.push(...unjudged([finding], opts.failOn), ...noLongerFailing([finding], opts.failOn));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -493,12 +494,12 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     }
   }
 
-  out.push('', `${c.bold('Hijack score')} ${i.finding?.hijackScore ?? 0}`);
+  out.push('', `${c.bold('Hijack signals')}${i.finding?.hijack ? `  ${hijackText(i.finding.hijack, i.finding.signals)}` : ''}`);
   const why = i.finding?.signals ?? [];
   out.push(...(why.length > 0 ? why.map((s) => `  ${clean(signalText(s))}`) : ['  no signal of a takeover']));
   for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn });
+    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn, generatedAt: i.generatedAt });
     const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
     out.push(
       '',

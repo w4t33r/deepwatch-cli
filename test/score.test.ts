@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { signal } from '../src/tiers.ts';
 import type { Advisory } from '../src/advisories/types.ts';
 import { InputError } from '../src/errors.ts';
 import type { Intel } from '../src/intel/cache.ts';
-import { buildFindings, isFailing, parseFailOn, rateAdvisory, unjudged } from '../src/score.ts';
+import { buildFindings, isFailing, noLongerFailing, parseFailOn, rateAdvisory, unjudged } from '../src/score.ts';
 import type { LockedPackage, Signal } from '../src/types.ts';
 
 const adv = (over: Partial<Advisory> & { id: string }): Advisory => ({
@@ -117,7 +118,7 @@ describe('buildFindings', () => {
     assert.deepEqual(f.map((x) => x.name), ['evil', 'kev-pkg', 'plain']);
   });
 
-  it('orders by malware, KEV, hijack score, CVSS and then EPSS', () => {
+  it('orders by malware, KEV, hijack signals, CVSS and then EPSS', () => {
     const cvss = (id: string, vector: string, cve?: string) => [id, adv({ id, cvss: [V31(vector)], cves: cve ? [cve] : [] })] as const;
     const all = new Map([
       ...advisories,
@@ -126,7 +127,7 @@ describe('buildFindings', () => {
       cvss('7.5+', 'S:U/C:H/I:N/A:N', 'CVE-2-EPSS'),
     ]);
     const by = new Map([['a@1.0.0', ['7.5']], ['b@1.0.0', ['7.5+', '7.5']], ['c@1.0.0', ['9.8', '7.5']], ['d@1.0.0', ['H']], ['kev-pkg@1.0.0', ['K']], ['evil@1.0.0', ['M']]]);
-    const signals = new Map<string, Signal[]>([['s@1.0.0', [{ code: 'fresh', text: '', points: 20 }]]]);
+    const signals = new Map<string, Signal[]>([['s@1.0.0', [signal('fresh', '')]]]);
     const names = ['a', 'b', 'c', 'd', 's', 'kev-pkg', 'evil'].map((n) => pkg(n));
     const f = buildFindings(names, by, all, intel, 'suspect', signals);
     assert.deepEqual(f.map((x) => x.name), ['evil', 'kev-pkg', 's', 'c', 'b', 'a', 'd']);
@@ -169,11 +170,11 @@ describe('buildFindings', () => {
       [
         'clean@1.0.0',
         [
-          { code: 'fresh', text: 'published 3 h ago', points: 20 },
-          { code: 'new-install-script', text: 'new install script: postinstall "node x.js"', points: 40 },
+          signal('fresh', 'published 3 h ago'),
+          signal('new-install-script', 'new install script: postinstall "node x.js"'),
         ],
       ],
-      ['plain@1.0.0', [{ code: 'fresh', text: 'published 3 h ago', points: 20 }]],
+      ['plain@1.0.0', [signal('fresh', 'published 3 h ago')]],
     ]);
     const build = (failOn: Parameters<typeof buildFindings>[4]) =>
       buildFindings(pkgs, byPackage, advisories, intel, failOn, signals);
@@ -217,6 +218,24 @@ describe('--fail-on', () => {
   });
 
   it('kev also fails on malware', () => {
-    assert.equal(isFailing({ malicious: true, kev: false, hijackScore: 0, advisories: [] }, 'kev'), true);
+    assert.equal(isFailing({ malicious: true, kev: false, advisories: [] }, 'kev'), true);
   });
+});
+
+it('warns about what the old score failed and the signals do not', () => {
+  const lib: LockedPackage = { name: 'a', version: '1.0.0', source: 'registry', paths: [], dev: false, optional: false, hasInstallScript: false };
+  const of = (failOn: Parameters<typeof buildFindings>[4], ...codes: Array<Parameters<typeof signal>[0]>) =>
+    noLongerFailing(buildFindings([lib], new Map(), new Map(), undefined, failOn, new Map([['a@1.0.0', codes.map((c) => signal(c, c))]])), failOn);
+  const [warning, ...rest] = of('suspect', 'fresh', 'dormant-revived', 'publish-burst');
+  assert.match(warning ?? '', /^before 0\.6\.0, --fail-on suspect also failed on a@1\.0\.0: their signals are now only reported/);
+  assert.deepEqual(rest, []);
+  assert.equal(of('cvss:7', 'fresh', 'dormant-revived', 'publish-burst').length, 1);
+  assert.deepEqual(of('kev', 'fresh', 'dormant-revived', 'publish-burst'), [], 'this policy never looked at signals');
+  assert.deepEqual(of('suspect', 'fresh', 'new-install-script'), [], 'it fails');
+  assert.deepEqual(of('suspect', 'fresh', 'new-dependency'), [], 'it never failed');
+});
+
+it('refuses a number as a policy: there is no score to compare it with', () => {
+  assert.throws(() => parseFailOn('50'), InputError);
+  assert.throws(() => parseFailOn('suspect:50'), InputError);
 });
