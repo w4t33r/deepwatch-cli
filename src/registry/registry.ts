@@ -617,10 +617,10 @@ export function isFirstByPublisher(full: unknown, version: string): boolean {
  * attestation must not leave the whole scan without a verdict. This reads
  * what the attestation says; it does not verify its signature.
  */
-async function provenanceSource(
+export async function provenanceSource(
   raw: unknown,
   base: string,
-  opts: RegistryOptions,
+  opts: Pick<RegistryOptions, 'http'>,
 ): Promise<ProvenanceSource | 'broken' | undefined> {
   const dist = isObject(raw) && isObject(raw['dist']) ? raw['dist'] : {};
   const url = isObject(dist['attestations']) ? dist['attestations']['url'] : undefined;

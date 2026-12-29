@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { InputError, ServiceError } from '../errors.ts';
 import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
-import { compareVersions } from '../semver.ts';
+import { compareVersions, isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
 import { signal } from '../tiers.ts';
 import type { LockedPackage, Signal } from '../types.ts';
-import { tarballUrl } from './registry.ts';
+import { provenanceSource, tarballUrl } from './registry.ts';
 
 /**
  * Dependency confusion: a package that comes from a private registry, and whose name
@@ -21,6 +21,10 @@ import { tarballUrl } from './registry.ts';
  * in a scope the .npmrc sends to the private registry: it is internal by configuration,
  * so the same version on npmjs is worth a look. A proxy that already served a public
  * package under an unscoped internal name looks just like a mirror, and is not caught.
+ *
+ * Many organizations publish to GitHub Packages and to npmjs at once. There the scope is
+ * the name of a GitHub account, so provenance from a repository of that account says who
+ * publishes the public package (`sameOwner`): the clash is then a weak signal.
  */
 
 export interface ConfusionOptions {
@@ -38,6 +42,8 @@ export interface ConfusionResult {
 }
 
 const NPMJS = 'https://registry.npmjs.org';
+/** Only here is a scope the name of the account that owns it. */
+const GITHUB_PACKAGES = 'npm.pkg.github.com';
 const CORGI = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
 const CACHE_FILE = 'confusion.json';
 const CACHE_VERSION = 1;
@@ -77,6 +83,10 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
         mirrors.add(own);
         return;
       }
+      if (await sameOwner(p, own, opts)) {
+        signals.set(id, [ownSignal(scope, host)]);
+        return;
+      }
       signals.set(id, [
         signal('public-name-clash', `${scope} is sent to ${host}, but npmjs has this very version too: unless your organization publishes it there, a proxy may have served the public package`),
       ]);
@@ -92,6 +102,10 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
         return;
       }
       throw err;
+    }
+    if (await sameOwner(p, own, opts, doc)) {
+      signals.set(id, [ownSignal(scope as string, host)]);
+      return;
     }
     const tags = isObject(doc) && isObject(doc['dist-tags']) ? doc['dist-tags'] : {};
     const latest = typeof tags['latest'] === 'string' ? tags['latest'] : undefined;
@@ -114,6 +128,44 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
           `could publish them there: claim the names or move them under a scope you own: ${unclaimed.sort().join(', ')}`,
       ];
   return { signals, warnings };
+}
+
+function ownSignal(scope: string, host: string): Signal {
+  const text = `from ${host}; npmjs has the package too, built from a repository of the GitHub account ${clean(scope.slice(1), 60)}`;
+  return signal('public-name-clash', text, { strength: 'weak', group: 'name' });
+}
+
+/**
+ * Whether every version that an install from npmjs could get was built, says its provenance,
+ * from a repository of the GitHub account that the scope names. Asked on each scan: with a
+ * stolen token, the next version is somebody else's. What cannot be read is a no.
+ */
+async function sameOwner(p: LockedPackage, own: string, opts: ConfusionOptions, known?: unknown): Promise<boolean> {
+  if (new URL(own).host !== GITHUB_PACKAGES || !p.name.startsWith('@')) return false;
+  const owner = p.name.slice(1, p.name.indexOf('/')).toLowerCase();
+  try {
+    const doc = known ?? (await fetchJson(`${NPMJS}/${encodeName(p.name)}`, { headers: { accept: CORGI } }, opts.http));
+    const versions = isObject(doc) && isObject(doc['versions']) ? doc['versions'] : {};
+    const installable = installableVersions(p.version, doc, Object.keys(versions));
+    if (installable.length === 0) return false;
+    const sources = await Promise.all(installable.map((v) => provenanceSource(versions[v], NPMJS, opts)));
+    return sources.every((s) => {
+      if (s === undefined || s === 'broken') return false;
+      const [host, account, repository, ...rest] = s.repository.split('/');
+      return host === 'github.com' && account === owner && repository !== undefined && rest.length === 0;
+    });
+  } catch (err) {
+    if (err instanceof ServiceError) return false;
+    throw err;
+  }
+}
+
+/** `latest`, the highest version, and the highest that a range around the locked one allows. */
+function installableVersions(locked: string, doc: unknown, versions: readonly string[]): string[] {
+  const tags = isObject(doc) && isObject(doc['dist-tags']) ? doc['dist-tags'] : {};
+  const sorted = [...versions].sort((a, b) => compareVersions(a, b) ?? 0);
+  const compatible = sorted.filter((v) => isBreakingBump(locked, v) === false);
+  return [...new Set([tags['latest'], sorted.at(-1), compatible.at(-1)])].filter((v) => typeof v === 'string');
 }
 
 function encodeName(name: string): string {

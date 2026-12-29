@@ -507,13 +507,21 @@ deepwatch asks npmjs:
 | --- | --- |
 | npmjs has a package of the same name but not this version: the text says whether its latest is higher | strong |
 | The package's scope is sent to a private registry by an `.npmrc`, yet npmjs has this very version | strong |
+| Either of the two for a package from GitHub Packages (`npm.pkg.github.com`), when the versions an install from npmjs could get were built from a repository of the GitHub account the scope names | weak: name |
 | An unscoped name nobody owns on npmjs | warning: claim it, or move it under a scope you own |
 
 A proxy registry (Artifactory, Verdaccio) that mirrors npmjs serves public packages too:
 when npmjs has the same version, the package is taken as a mirror and remembered in
 `confusion.json`. A proxy that has already served a public package under an unscoped
 internal name looks just like such a mirror, and is not caught; mapping internal scopes
-to the private registry in `.npmrc` closes that gap. These findings alone do not fail
+to the private registry in `.npmrc` closes that gap.
+
+Many organizations publish to GitHub Packages and to npmjs. deepwatch reads the provenance of the
+latest version on npmjs, the highest one and the highest that fits the locked version, on every
+scan. The account comes only from there, never from a package.json; without provenance, or when
+it cannot be read, the finding stays strong. Known limits: deepwatch does not verify the signature
+(npm does when a version is published), and an account name that was given up can be taken by
+somebody else. These findings alone do not fail
 `--fail-on suspect`: the lockfile still pins the private URL.
 
 ## In CI
