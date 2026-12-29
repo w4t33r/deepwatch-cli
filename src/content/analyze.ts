@@ -128,7 +128,7 @@ export function analyzeContents(
   const serious = added.filter((c) => SERIOUS.has(c));
   const reachesOut =
     previous !== undefined && now.has('exec') && now.has('network') && !(before.has('exec') && before.has('network'));
-  // Not in a first release: an honest reporter (@scarf/scarf) names the user there too.
+  // Not in a first release: an honest install counter names the user there too.
   const reportsWho =
     previous !== undefined && now.has('identity') && now.has('network') && !(before.has('identity') && before.has('network'));
   if (serious.length > 0 || reachesOut || reportsWho) {
