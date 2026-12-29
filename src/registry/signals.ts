@@ -92,12 +92,11 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   const builtFrom = current.provenanceSource;
   const before = previous?.provenanceSource;
   if (previous && builtFrom && before && (!sameRepository(builtFrom, before) || builtFrom.workflow !== before.workflow)) {
-    const reused = builtFrom.repository === before.repository && !sameRepository(builtFrom, before);
     signals.push({
       code: 'provenance-source-changed',
       text:
         `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}` +
-        (reused ? ', another repository that had the same name' : ''),
+        repositoryNote(builtFrom, before),
       points: SIGNAL_POINTS.provenanceSourceChanged,
     });
   } else if (previous && builtFrom && before) {
@@ -248,13 +247,32 @@ function oddBuild(now: ProvenanceSource, version: string, before: ProvenanceSour
 }
 
 /**
- * GitHub's id decides when both builds have one: a renamed or moved repository is still the
- * same (prisma/prisma, now prisma/orm), and a deleted name that somebody registered again is
- * not. Without ids, only the name can tell.
+ * GitHub's id decides when both builds have one: a renamed repository is still the same
+ * (prisma/prisma, now prisma/orm), and a deleted name that somebody registered again is not.
+ * A repository that went to another owner counts as changed: somebody else controls it now.
+ * Without ids, only the name can tell.
  */
 function sameRepository(a: ProvenanceSource, b: ProvenanceSource): boolean {
   if (a.repositoryId === undefined || b.repositoryId === undefined) return a.repository === b.repository;
-  return host(a) === host(b) && a.repositoryId === b.repositoryId;
+  return host(a) === host(b) && a.repositoryId === b.repositoryId && sameOwner(a, b);
+}
+
+/** What the two names do not show. */
+function repositoryNote(now: ProvenanceSource, before: ProvenanceSource): string {
+  if (now.repositoryId === undefined || before.repositoryId === undefined || host(now) !== host(before)) return '';
+  if (now.repositoryId !== before.repositoryId) {
+    return now.repository === before.repository ? ', another repository that had the same name' : '';
+  }
+  return sameOwner(now, before) ? '' : ', the same repository under another owner';
+}
+
+function sameOwner(a: ProvenanceSource, b: ProvenanceSource): boolean {
+  if (a.ownerId !== undefined && b.ownerId !== undefined) return a.ownerId === b.ownerId;
+  return owner(a) === owner(b);
+}
+
+function owner(s: ProvenanceSource): string {
+  return s.repository.slice(0, s.repository.lastIndexOf('/'));
 }
 
 function host(s: ProvenanceSource): string {
