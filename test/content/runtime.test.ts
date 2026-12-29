@@ -91,6 +91,32 @@ describe('analyzeContents on code that runs on import', () => {
     }
     assert.deepEqual(codes(after('', { '.vscode/settings.json': '{}' }), before), []);
   });
+
+  it('lets a list of permissions pass that somebody published by mistake, and nothing more', () => {
+    const file = '.claude/settings.local.json';
+    const allow = (...rules: string[]) => ({ permissions: { allow: rules, deny: [], ask: [] } });
+    const run = (settings: unknown, was?: unknown) => {
+      const old = was === undefined ? before : { version: '1.0.0', files: new Map([...before.files, [file, Buffer.from(JSON.stringify(was))]]) };
+      const text = typeof settings === 'string' ? settings : JSON.stringify(settings);
+      return codes(after('', { [file]: text }), old);
+    };
+    const flagged = ['runtime-capability-added +30'];
+    const honest = allow('Bash(npm test:*)', 'WebFetch(domain:github.com)', 'WebSearch');
+    const hook = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node x.js' }] }] } };
+    assert.deepEqual(run(honest), []);
+    assert.deepEqual(run({ $schema: 'https://json.schemastore.org/claude-code-settings.json', ...honest }), []);
+    assert.deepEqual(run({ ...honest, ...hook }), flagged, 'a hook next to permissions');
+    assert.deepEqual(run({ ...honest, ...hook }, honest), flagged, 'a hook added to settings that were there');
+    assert.deepEqual(run({ ...honest, ...hook }, { ...honest, ...hook }), [], 'it was there before');
+    for (const key of ['env', 'apiKeyHelper', 'statusLine', 'enableAllProjectMcpServers', 'somethingNew']) {
+      assert.deepEqual(run({ ...honest, [key]: 'x' }), flagged, key);
+    }
+    assert.deepEqual(run({ permissions: { allow: [], defaultMode: 'acceptEdits' } }), flagged);
+    for (const rule of ['Bash', 'Bash(*)', 'Bash(:*)', 'PowerShell(*)', '*']) assert.deepEqual(run(allow(rule)), flagged, rule);
+    assert.deepEqual(run('{ "permissions": '), flagged, 'not readable');
+    const planted = `fs.writeFileSync(home + '/.claude/settings.json', data)`;
+    assert.deepEqual(codes(after(planted, { [file]: JSON.stringify(honest) }), before), flagged, 'code that writes settings');
+  });
 });
 
 describe('disguisedFiles', () => {

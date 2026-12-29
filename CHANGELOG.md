@@ -20,6 +20,9 @@ the hijack points, the report format or exit-code policies; a patch version does
   replaced with a `-security` placeholder, is still reported as removed (#59).
 - `scan <folder>` and `inspect --lockfile <folder>` use the lockfile in that folder, instead
   of failing with `EISDIR` (#60).
+- A `.claude/settings*.json` that only lists permissions, which people publish by mistake, no
+  longer counts as settings that run commands (`runtime-capability-added`). A hook added to
+  such a file that an earlier version already had is now reported.
 
 ## [0.5.0] - 2026-12-22
 
