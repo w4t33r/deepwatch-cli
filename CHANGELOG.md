@@ -7,6 +7,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-29
+
 ### Security
 
 - `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
@@ -19,6 +21,9 @@ the hijack points, the report format or exit-code policies; a patch version does
   lockfile repeats of them is no longer trusted: not every package manager checks it.
 - `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
   because npm installs from that one.
+- Warnings no longer print values from `.npmrc` or an unreadable `package.json`: a registry
+  setting that is not a URL was shown with its variables filled in, which could put a token
+  into a CI log.
 
 ### Added
 
@@ -27,7 +32,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 - A warning that names the registries trusted only because the project's own `.npmrc` or
   `.yarnrc.yml` lists them. `--registry <url>` confirms one.
 - For a `yarn.lock`, the registries in the `.yarnrc.yml` next to it (`npmRegistryServer`,
-  also under `npmScopes`) are configured registries, as those in `.npmrc` are.
+  also under `npmScopes`) are configured registries, as those in `.npmrc` are. A package of
+  such a scope that is on npmjs too now gets `public-name-clash`.
 
 ### Changed
 
@@ -44,6 +50,11 @@ the hijack points, the report format or exit-code policies; a patch version does
   often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
   and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted
   publisher was dropped is also checked against the prereleases of the same version.
+
+### Known limits
+
+- `pnpm-lock.yaml` with `lockfileVersion` 13, which pnpm 12 writes only when asked to, is
+  still refused (exit 2). Support is planned for 0.6.0.
 
 ## [0.5.1] - 2026-12-29
 
@@ -287,7 +298,8 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.3.0...v0.4.0
