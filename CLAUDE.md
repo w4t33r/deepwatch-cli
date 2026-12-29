@@ -19,6 +19,7 @@ node --test test/lockfile/npm.test.ts                          # one file
 node --test --test-name-pattern="aliases" "test/**/*.test.ts"  # tests matching a name
 npm run build              # tsc -p tsconfig.build.json: src/ -> dist/
 npm run check-pack         # after build: the npm pack contents match the allowlist in scripts/check-pack.js
+npm run gen:popular        # regenerate src/registry/popular.ts from npm-high-impact
 ```
 
 CI (`.github/workflows/ci.yml`) runs, in order: a check that `CHANGELOG.md` has a `## [X.Y.Z]` section for the `package.json` version, `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`.
