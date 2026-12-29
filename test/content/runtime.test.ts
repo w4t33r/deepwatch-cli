@@ -110,6 +110,16 @@ describe('analyzeContents on code that runs on import', () => {
     assert.match(signal?.text ?? '', /runs decoded or downloaded code \(index\.js:2 "eval\(atob\(x\)\)"\); 1\.0\.0 did not/);
   });
 
+  it('is enough alone for what honest releases hardly ever start, and for two kinds', () => {
+    const strength = (code: string) => analyzeContents(after(code), before, undefined).map((s) => s.strength).join();
+    for (const code of [`eval(atob(x))`, `const u = 'https://webhook.site/x'`, `require('child_' + 'process')`, `fs.unlinkSync(__filename)`, `read('.npmrc'); fetch("https://any.host.io")`]) {
+      assert.equal(strength(code), 'sufficient', code);
+    }
+    for (const code of [`read('.npmrc')`, `fetch("https://any.host.io")`, `write('.claude/settings.json', hook)`, `spawn(process.execPath, [f], { detached: true })`]) {
+      assert.equal(strength(code), 'strong', code);
+    }
+  });
+
   it('judges a first release by the kinds that are hardly ever honest', () => {
     assert.deepEqual(codes(contents('1.0.0', { 'a.js': `eval(atob(x))` })), ['runtime-capability-added +30']);
     assert.deepEqual(codes(contents('1.0.0', { 'a.js': `read('.npmrc'); fetch("https://any.host.io")` })), []);
@@ -127,6 +137,35 @@ describe('analyzeContents on code that runs on import', () => {
       assert.deepEqual(codes(after('', { [file]: '{}' }), before), ['runtime-capability-added +30'], file);
     }
     assert.deepEqual(codes(after('', { '.vscode/settings.json': '{}' }), before), []);
+  });
+
+  it('lets a list of permissions pass that somebody published by mistake, and nothing more', () => {
+    const file = '.claude/settings.local.json';
+    const allow = (...rules: string[]) => ({ permissions: { allow: rules, deny: [], ask: [] } });
+    const run = (settings: unknown, was?: unknown) => {
+      const old = was === undefined ? before : { version: '1.0.0', files: new Map([...before.files, [file, Buffer.from(JSON.stringify(was))]]) };
+      const text = typeof settings === 'string' ? settings : JSON.stringify(settings);
+      return codes(after('', { [file]: text }), old);
+    };
+    const flagged = ['runtime-capability-added +30'];
+    const honest = allow('Bash(npm test:*)', 'WebFetch(domain:github.com)', 'WebSearch');
+    const hook = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'node x.js' }] }] } };
+    assert.deepEqual(run(honest), []);
+    assert.deepEqual(run({ $schema: 'https://json.schemastore.org/claude-code-settings.json', ...honest }), []);
+    assert.deepEqual(run({ ...honest, ...hook }), flagged, 'a hook next to permissions');
+    assert.deepEqual(run({ ...honest, ...hook }, honest), flagged, 'a hook added to settings that were there');
+    assert.deepEqual(run({ ...honest, ...hook }, { ...honest, ...hook }), [], 'it was there before');
+    for (const key of ['env', 'apiKeyHelper', 'statusLine', 'enableAllProjectMcpServers', 'somethingNew']) {
+      assert.deepEqual(run({ ...honest, [key]: 'x' }), flagged, key);
+    }
+    assert.deepEqual(run({ permissions: { allow: [], defaultMode: 'acceptEdits' } }), flagged);
+    for (const rule of ['Bash', 'Bash(*)', 'Bash(:*)', 'PowerShell(*)', '*']) assert.deepEqual(run(allow(rule)), flagged, rule);
+    assert.deepEqual(run('{ "permissions": '), flagged, 'not readable');
+    assert.deepEqual(codes(after('', { '.Claude/Settings.json': JSON.stringify(hook) }), before), flagged, 'other capitals');
+    const template = after('', { [`templates/${file}`]: JSON.stringify(honest) });
+    assert.deepEqual(codes(template, before), flagged, 'settings to copy into a project');
+    const planted = `fs.writeFileSync(home + '/.claude/settings.json', data)`;
+    assert.deepEqual(codes(after(planted, { [file]: JSON.stringify(honest) }), before), flagged, 'code that writes settings');
   });
 });
 

@@ -167,10 +167,10 @@ describe('deepwatch scan', () => {
     it('fails the default policy on a fresh release with a new install script', async () => {
       const { code, stdout } = await run(['scan', CLEAN], network(hijacked));
       assert.equal(code, 1);
-      assert.match(stdout, /✖ HIJACK\?  1 package: [^\n]*\n\n  left-pad@1\.3\.0  hijack score 60\n[^]*Hold it back: pin 1\.2\.0 [^]*\n +npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
+      assert.match(stdout, /✖ HIJACK\?  1 package: [^\n]*\n\n  left-pad@1\.3\.0  a strong signal and another one\n[^]*Hold it back: pin 1\.2\.0 [^]*\n +npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
       assert.match(
         stdout,
-        /\n    why    published 3 h ago \+20\n +new install script: postinstall "node x\.js" \+40\n/,
+        /\n    why    published 3 h ago \[timing\]\n +new install script: postinstall "node x\.js" \[strong\]\n/,
       );
       assert.match(stdout, /\n  ✖ Registry    1 package with something unusual: 1 likely taken over\n/);
     });
@@ -178,14 +178,30 @@ describe('deepwatch scan', () => {
     it('reports but does not fail it under --fail-on kev', async () => {
       const { code, stdout } = await run(['scan', CLEAN, '--fail-on', 'kev'], network(hijacked));
       assert.equal(code, 0);
-      assert.match(stdout, /^  left-pad@1\.3\.0  .*\(hijack score 60\)/m);
+      assert.match(stdout, /^  left-pad@1\.3\.0  [^]*\(enough for\s+--fail-on suspect\)/m);
     });
 
     it('fails on a version removed from the registry', async () => {
-      const removed = (c: Call): Reply | undefined => (c.method === 'HEAD' ? { status: 404 } : undefined);
+      const time = { '1.3.0': '2018-04-09T00:00:00.000Z' };
+      const removed = (c: Call): Reply | undefined => {
+        if (c.method === 'HEAD') return { status: 404 };
+        return c.url === `${NPM}/left-pad` ? { body: { versions: {}, time } } : undefined;
+      };
       const { code, stdout } = await run(['scan', CLEAN], network(removed));
       assert.equal(code, 1);
       assert.match(stdout, /✖ MALWARE [^]*\n  left-pad@1\.3\.0\n[^]*why    version removed from the npm registry\n/);
+    });
+
+    it('fails on a version npm never had, but does not call it malware', async () => {
+      const never = (c: Call): Reply | undefined => {
+        if (c.method === 'HEAD') return { status: 404 };
+        return c.url === `${NPM}/left-pad` ? { body: { versions: { '1.2.0': {} }, time: { '1.2.0': '2018-01-01T00:00:00.000Z' } } } : undefined;
+      };
+      const { code, stdout } = await run(['scan', CLEAN], network(never));
+      assert.equal(code, 1);
+      assert.match(stdout, /\n  ✖ Registry    1 package with something unusual: 1 never published\n/);
+      assert.match(stdout, /✖ NOT ON NPM [^]*\n  left-pad@1\.3\.0\n[^]*why    npm has no such version, and no record that it ever had\n/);
+      assert.doesNotMatch(stdout, /MALWARE|rotate/);
     });
 
     it('exits 2 when the registry is down', async () => {
@@ -223,7 +239,7 @@ describe('deepwatch scan', () => {
       assert.equal(code, 1);
       assert.match(
         stdout,
-        /\n  left-pad@1\.3\.0  hijack score 60\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
+        /\n  left-pad@1\.3\.0  one signal is enough\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \[conclusive\]\n/,
       );
       assert.match(stdout, /\n  ✖ Lockfile    1 package with a wrong or unverifiable source\n/);
       assert.ok(calls.every((c) => !c.url.includes('@evil')), 'the tampered URL is not requested');
@@ -240,7 +256,7 @@ describe('deepwatch scan', () => {
       const lock = await tampered('https://npm.internal.example/left-pad/-/left-pad-1.3.0.tgz');
       const before = await run(['scan', lock]);
       assert.equal(before.code, 1);
-      assert.match(before.stdout, /lockfile URL on npm\.internal\.example, not a configured registry \+60/);
+      assert.match(before.stdout, /lockfile URL on npm\.internal\.example, not a configured registry \[conclusive\]/);
       assert.match(before.stderr, /pass --registry <url> or set registry in the \.npmrc next to the lockfile/);
 
       const internal = (c: Call): Reply | undefined =>
@@ -329,7 +345,7 @@ describe('deepwatch scan', () => {
     const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
     assert.equal(
       lines[0],
-      'failing,package,version,dev,malicious,kev,max_cvss,max_epss,severity,fix,advisories,hijack_score,signals,introduced_by,allowed',
+      'failing,package,version,dev,malicious,kev,max_cvss,max_epss,severity,fix,advisories,hijack_score,signals,introduced_by,allowed,hijack_level',
     );
     assert.equal(lines.length, 4);
   });

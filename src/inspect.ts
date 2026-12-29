@@ -11,13 +11,14 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
 import { binSignal } from './lockfile/bin.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
   asScanned,
   lookup,
   nearbyVersions,
   packageExists,
+  settle,
   shadowsOf,
   type PackageDocs,
   type ProvenanceSource,
@@ -27,15 +28,16 @@ import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
-import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
+import { buildFindings, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
+import { hijackText } from './tiers.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 /**
  * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
- * (unlike a scan), but the hijack score and the verdict are the ones a scan would give.
+ * (unlike a scan), but the hijack signals and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
@@ -110,7 +112,7 @@ export interface Inspection {
   };
   /** Whether the tarball was read; its signals are in `finding`. */
   contents: { checked: boolean; note?: string };
-  /** Score, signals and advisories as a scan would report them; absent when nothing was found. */
+  /** Signals and advisories as a scan would report them; absent when nothing was found. */
   finding?: Finding;
   failOn: FailOn;
   failed: boolean;
@@ -166,18 +168,24 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
   warnings.push(...confusion.warnings);
-  const facts = typeof found.facts === 'object' ? found.facts : undefined;
-  let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
+  const facts = typeof found.facts === 'object' ? settle(found.facts, osv.byPackage.has(id)) : undefined;
+  let status: Inspection['registry']['status'] = facts?.removed
+    ? 'removed'
+    : facts && !facts.neverPublished
+      ? 'published'
+      : 'not-found';
   if (found.facts === 'no-access') status = 'no-access';
   if ((status === 'removed' || status === 'not-found') && !(await packageExists(name, registryOpts, base))) {
     status = 'unknown-package';
   }
+  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
+  // A scan only warns about an unknown package when the lockfile names no registry.
+  const judged = facts?.neverPublished === 'package' ? lock?.pkg?.resolved?.startsWith('http') : lock?.pkg !== undefined;
   if (status === 'unknown-package') {
-    if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
+    if (osv.advisories.size === 0 && !(facts && judged)) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
   }
-  // A version in a lockfile is not a typing mistake here: it is judged as a scan judges it.
-  if (status === 'removed' && !lock?.pkg && osv.advisories.size === 0 && neverPublished(version, found.docs)) {
+  if (status === 'not-found' && facts?.neverPublished && !judged) {
     throw new InputError(`${name} has no version ${version}, and ${base} has no record that it ever had`);
   }
   if (status === 'no-access') warnings.push(`${base} refused access to ${name}`);
@@ -197,8 +205,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     warnings.push(...intel.warnings);
   }
 
-  // A name the registry never had was not removed: no registry signal for it.
-  const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
+  const scanned = facts ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
   // At any age, as a scan does from the lockfile.
   const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
@@ -232,7 +239,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     const own = opts.allowlist.filter((e) => e.package === id);
     warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
   }
-  if (finding) warnings.push(...unjudged([finding], opts.failOn));
+  if (finding) warnings.push(...unjudged([finding], opts.failOn), ...noLongerFailing([finding], opts.failOn));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -254,18 +261,6 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     failed: finding?.failing ?? false,
     warnings,
   };
-}
-
-/**
- * Whether the registry has no trace of a version it does not have: a typing mistake, not a
- * removal. npm keeps the publish time of a removed version, except when it replaced the whole
- * package with a `-security` placeholder (flatmap-stream): there a missing time proves nothing.
- */
-function neverPublished(version: string, docs: PackageDocs | undefined): boolean {
-  const full = docs?.full;
-  if (!isObject(full) || !isObject(full['time']) || !isObject(full['versions'])) return false;
-  if (Object.keys(full['versions']).some((v) => v.endsWith('-security'))) return false;
-  return full['time'][version] === undefined && full['versions'][version] === undefined;
 }
 
 /** `name@version` with an exact version; anything else is an InputError. */
@@ -304,8 +299,8 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   warnings.push(...parsed.warnings);
   const config = await allowedRegistries(path, [], env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(path, warnings);
-  const specs = new Set([...parsed.specs, ...manifest.specs]);
+  const manifest = await manifestDeps(path, warnings, parsed.folders);
+  const { specs, direct } = projectDeps(parsed, manifest);
   const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id);
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
@@ -320,7 +315,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
-    signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
+    signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
   };
 }
 
@@ -499,12 +494,12 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     }
   }
 
-  out.push('', `${c.bold('Hijack score')} ${i.finding?.hijackScore ?? 0}`);
+  out.push('', `${c.bold('Hijack signals')}${i.finding?.hijack ? `  ${hijackText(i.finding.hijack, i.finding.signals)}` : ''}`);
   const why = i.finding?.signals ?? [];
   out.push(...(why.length > 0 ? why.map((s) => `  ${clean(signalText(s))}`) : ['  no signal of a takeover']));
   for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn });
+    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn, generatedAt: i.generatedAt });
     const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
     out.push(
       '',

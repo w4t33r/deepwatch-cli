@@ -58,8 +58,40 @@ const RULES: Record<RuleKind, RegExp> = {
   'self-delete': rule(`\\b(?:unlink|rm)(?:Sync)?\\(~__filename\\b`),
 };
 
-/** Folders whose settings an editor or an agent obeys when it opens the project. */
-const EDITOR_FILE = /(?:^|\/)(?:\.claude\/settings[\w.-]*\.json|\.vscode\/tasks\.json|\.cursor\/(?:hooks\.json|rules\/.+))$/;
+/** Folders whose settings an editor or an agent obeys when it opens the project; Windows and macOS ignore capitals. */
+const EDITOR_FILE = /(?:^|\/)(?:\.claude\/settings[\w.-]*\.json|\.vscode\/tasks\.json|\.cursor\/(?:hooks\.json|rules\/.+))$/i;
+
+/**
+ * Whether a file is settings that make an editor or an agent run something. People publish
+ * their own `.claude/settings.local.json` by mistake: a list of permissions they gave
+ * starts nothing. Only in the package's own folder: settings elsewhere in it may be a template
+ * for the user's project. Whatever else is in there counts, and so does what cannot be read.
+ */
+function runsCommands(file: string, data: Uint8Array | undefined): boolean {
+  if (data === undefined || !EDITOR_FILE.test(file)) return false;
+  return !/^\.claude\/[^/]+$/.test(file) || !onlyPermissions(readText(data));
+}
+
+/** `{ "permissions": { "allow": [...], "deny": [...], "ask": [...] } }` that does not allow every command. */
+function onlyPermissions(text: string): boolean {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObject(doc) || !isObject(doc['permissions'])) return false;
+  if (Object.keys(doc).some((k) => k !== 'permissions' && k !== '$schema')) return false;
+  return Object.entries(doc['permissions']).every(
+    ([list, rules]) =>
+      /^(?:allow|deny|ask)$/.test(list) &&
+      Array.isArray(rules) &&
+      rules.every((r) => typeof r === 'string' && (list !== 'allow' || !ANY_COMMAND.test(r))),
+  );
+}
+
+/** `Bash`, `Bash(*)`, `Bash(:*)`, `*`: a shell without a word to say which commands. */
+const ANY_COMMAND = /^\s*(?:Bash|PowerShell|\*)\s*(?:\([^\w]*\))?\s*$/i;
 
 const CODE = /\.(?:c|m)?js$/;
 
@@ -113,11 +145,13 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
     if (found === undefined) known.set(kind, (found = before.some((d) => does(readText(d)))));
     return found;
   };
+  // Settings that were there already count when only now they run something.
+  const ranBefore = (file: string) => runsCommands(file, previous?.files.get(file));
   const add = (kind: RuntimeKind, file: string, text: string, index: number) =>
     hits.set(kind, { kind, label: LABELS[kind], file, text, index });
 
   for (const [file, data] of changedFiles(current, previous)) {
-    if (EDITOR_FILE.test(file) && !previous?.files.has(file) && !hits.has('editor-hook')) add('editor-hook', file, readText(data), 0);
+    if (runsCommands(file, data) && !ranBefore(file) && !hits.has('editor-hook')) add('editor-hook', file, readText(data), 0);
     if (!CODE.test(file)) continue;
     const text = readText(data);
     for (const [kind, pattern] of Object.entries(RULES) as Array<[RuleKind, RegExp]>) {
@@ -145,6 +179,10 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
   // An address that malware uses is a new address too: one fact, counted once.
   if (hits.has('drop-host')) hits.delete('new-host');
   return [...hits.values()];
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Different domains looked up per file: each is a search through the previous version. */
