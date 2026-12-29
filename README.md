@@ -8,7 +8,7 @@ Checks your lockfile **before** you install: what to fix first, and which packag
 it was just hijacked. For npm, pnpm, Yarn and Bun.
 
 ```sh
-npx deepwatch-cli@0.5.1 scan
+npx deepwatch-cli@0.5.2 scan
 ```
 
 Vulnerability scanners know what someone has already reported. A package taken over an hour
@@ -42,7 +42,7 @@ deepwatch is young (0.x): the report format may still change between minor versi
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.5.1 scan          # run once, without installing
+npx deepwatch-cli@0.5.2 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -50,7 +50,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.5.1`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.5.2`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -65,7 +65,7 @@ deepwatch --version
 ```
 
 ```
-deepwatch 0.5.1  package-lock.json
+deepwatch 0.5.2  package-lock.json
 
   ✔ Lockfile    6 packages, no sign of tampering
   ✖ Advisories  4 packages with known problems: 2 with malware
@@ -484,8 +484,8 @@ to the private registry in `.npmrc` closes that gap. These findings alone do not
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.5.1 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.5.1 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.5.2 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.5.2 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -501,7 +501,7 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.5.1 scan --json report.json
+- run: npx deepwatch-cli@0.5.2 scan --json report.json
 - run: npm ci
 ```
 
@@ -534,7 +534,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - run: npx deepwatch-cli@0.5.1 scan --sarif deepwatch.sarif
+  - run: npx deepwatch-cli@0.5.2 scan --sarif deepwatch.sarif
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''
     with:
