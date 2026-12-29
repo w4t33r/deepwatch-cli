@@ -362,9 +362,40 @@ describe('entries that package managers read differently than they look', () => 
     assert.equal(p?.source, 'remote');
   });
 
+  it('pnpm: refuses a key it cannot install the named package by', () => {
+    const lock = (key: string, rest: string) =>
+      parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  '${key}':\n    resolution: ${rest}\n    name: a\n    version: 1.0.0\nsnapshots:\n  '${key}': {}\n`);
+    const hash = '{integrity: sha512-a}';
+    for (const spec of ['v1.0.0', '=1.0.0', '1.0', '^1.0.0', 'latest', '1.0.0/x', 'x/y', 'file:x', 'https://x.example/b.tgz', 'npm:b@1.0.0']) {
+      assert.throws(() => lock(`b@${spec}`, hash), /has no exact version/, spec);
+    }
+    assert.throws(() => lock('a@latest', '{tarball: https://x.example/a.tgz}'), /has no exact version/);
+    const url = 'https://x.example/a.tgz';
+    assert.deepEqual(lock(`b@${url}`, `{tarball: ${url}}`).map((p) => [p.name, p.version, p.source]), [['a', '1.0.0', 'remote']]);
+  });
+
+  it('pnpm: reads the URLs of binary resolutions', () => {
+    const lock = (key: string, resolution: string) =>
+      parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  '${key}':\n    resolution: ${resolution}\n    version: 24.0.0\nsnapshots:\n  '${key}': {}\n`)
+        .map((p) => [p.name, p.source, p.resolved]);
+    const binary = (url: string) => `{type: binary, archive: tarball, url: '${url}', integrity: sha512-a, bin: bin/node}`;
+    const all = (...urls: string[]) => `{type: variations, variants: [${urls.map((u) => `{resolution: ${binary(u)}, targets: [{os: linux, cpu: x64}]}`).join(', ')}]}`;
+    const node = 'https://nodejs.org/download/release/v24.0.0/node-v24.0.0-linux-x64.tar.gz';
+    const other = 'https://x.example/node.tgz';
+    assert.deepEqual(lock('node@runtime:24.0.0', all(node, node)), [['node', 'remote', undefined]]);
+    assert.deepEqual(lock('node@runtime:24.0.0', all(node, other)), [['node', 'remote', other]]);
+    assert.deepEqual(lock('a@runtime:24.0.0', binary(node)), [['a', 'remote', node]]);
+    assert.deepEqual(lock('a@file:x', binary(other)), [['a', 'remote', other]]);
+    for (const bad of ['{type: variations, variants: []}', '{type: x, url: y}', `{type: git, repo: x, commit: y, tarball: '${other}'}`]) {
+      assert.throws(() => lock('a@file:x', bad), InputError, bad);
+    }
+  });
+
   it('npm: refuses a URL as a version, and checks the registry copy whatever other copies say', () => {
     const lock = (packages: object) => JSON.stringify({ lockfileVersion: 3, packages });
-    assert.throws(() => parseLockfile('package-lock.json', lock({ 'node_modules/a': { version: 'https://x.example/a.tgz' } })), /for a version/);
+    for (const version of ['https://x.example/a.tgz', 'latest', '>=1', '1.x', '^1.0.0', 'v1.0.0']) {
+      assert.throws(() => parseLockfile('package-lock.json', lock({ 'node_modules/a': { version } })), /for a version/, version);
+    }
     const url = 'https://registry.npmjs.org/a/-/a-1.0.0.tgz';
     const copies = { 'node_modules/b/node_modules/a': { version: '1.0.0', resolved: 'file:a' }, 'node_modules/a': { version: '1.0.0', resolved: url, integrity: 'sha512-a' } };
     for (const order of [copies, Object.fromEntries(Object.entries(copies).reverse())]) {
