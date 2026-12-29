@@ -21,6 +21,8 @@ import { readTgz, TarError } from './tar.ts';
  */
 
 const VERSION = '0.0.1-security';
+/** Only npm makes these packages: the same version on another registry says nothing. */
+const NPMJS = 'https://registry.npmjs.org/';
 const FILES = ['README.md', 'package.json'];
 /** Anything else in package.json could run code, add a command or bring in a dependency. */
 const FIELDS: ReadonlySet<string> = new Set([
@@ -54,8 +56,12 @@ export async function withoutPlaceholders(
 }
 
 async function isEmpty(p: LockedPackage, http: HttpOptions | undefined): Promise<boolean> {
+  const url = tarballUrl(p);
+  if (!url.startsWith(NPMJS)) return false;
+  // An integrity that cannot be compared is not a match. Yarn 2+ records none for the tarball.
+  if (p.integrity && !/(^|\s)sha(512|384|256|1)-[A-Za-z0-9+/=]+(\s|$)/.test(p.integrity)) return false;
   try {
-    const bytes = await fetchBytes(tarballUrl(p), http, MAX_BYTES);
+    const bytes = await fetchBytes(url, http, MAX_BYTES);
     return integrityMismatch(bytes, p.integrity) === undefined && isEmptyPackage(bytes, p.name);
   } catch (err) {
     if (err instanceof ServiceError || err instanceof TooLargeError || err instanceof TarError) return false;

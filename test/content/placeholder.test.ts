@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { isEmptyPackage } from '../../src/content/placeholder.ts';
+import type { OsvResult } from '../../src/advisories/osv.ts';
+import { isEmptyPackage, withoutPlaceholders } from '../../src/content/placeholder.ts';
 import { inspect } from '../../src/inspect.ts';
 import { scan } from '../../src/scan.ts';
+import type { LockedPackage } from '../../src/types.ts';
 import { fakeFetch } from '../helpers/fake-fetch.ts';
 import { header, tar, tgz } from '../helpers/tarball.ts';
 
@@ -67,7 +69,7 @@ describe('isEmptyPackage', () => {
 });
 
 describe('a placeholder that OSV calls malware', () => {
-  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean } = {}) {
+  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean; offline?: boolean } = {}) {
     const version = over.version ?? VERSION;
     const net = fakeFetch((c) => {
       if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
@@ -86,7 +88,7 @@ describe('a placeholder that OSV calls malware', () => {
     await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry } }));
     const common = {
       lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'),
-      http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, ...(over.content === false && { content: false }),
+      http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, ...(over.content === false && { content: false }), ...(over.offline && { offline: true }),
     };
     const report = await scan(common);
     const single = await inspect({ ...common, spec: `fs@${version}` });
@@ -107,6 +109,8 @@ describe('a placeholder that OSV calls malware', () => {
     assert.equal((await both(EMPTY, { integrity: sri(evil) })).malicious, true, 'the lockfile installs other bytes');
     assert.equal((await both(undefined)).malicious, true, 'not readable');
     assert.equal((await both(EMPTY, { content: false })).malicious, true, 'not allowed to read it');
+    assert.equal((await both(EMPTY, { offline: true })).malicious, true, 'offline');
+    assert.equal((await both(EMPTY, { integrity: 'md5-AAAA' })).malicious, true, 'an integrity that cannot be compared');
     assert.equal((await both(EMPTY, { version: '1.0.0' })).malicious, true, 'another version');
   });
 
@@ -115,5 +119,21 @@ describe('a placeholder that OSV calls malware', () => {
     const got = await both(EMPTY, { resolved });
     assert.equal(got.malicious, true);
     assert.ok(!got.calls.includes(resolved));
+  });
+});
+
+describe('withoutPlaceholders', () => {
+  const pkg = { name: 'fs', version: VERSION, integrity: sri(EMPTY), dev: false, optional: false };
+  const osv = { byPackage: new Map([[`fs@${VERSION}`, ['MAL-1']]]), advisories: new Map([['MAL-1', { malicious: true }]]) } as unknown as OsvResult;
+  const run = async (resolved: string) => {
+    const net = fakeFetch(() => ({ bytes: EMPTY }));
+    const got = await withoutPlaceholders(osv, [{ ...pkg, resolved } as LockedPackage], { fetch: net.fetch, attempts: 1, backoffMs: 0 });
+    return { malware: got.osv.byPackage.size === 1, calls: net.calls.length };
+  };
+
+  it('believes only the npm registry, even when another one is trusted', async () => {
+    assert.deepEqual(await run(URL), { malware: false, calls: 1 });
+    assert.deepEqual(await run(URL.replace('npmjs.org', 'yarnpkg.com')), { malware: false, calls: 1 });
+    assert.deepEqual(await run(URL.replace('registry.npmjs.org', 'npm.example.com')), { malware: true, calls: 0 });
   });
 });

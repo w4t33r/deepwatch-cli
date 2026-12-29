@@ -146,9 +146,9 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       ...(opts.http && { http: opts.http }),
     }),
   ]);
-  // Reads a tarball, like the content check: not with that turned off, not from an untrusted URL.
+  // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
   const { osv, warnings: placeholders } =
-    opts.content === false ? { osv: known, warnings: [] } : await withoutPlaceholders(known, registry.filter(trusted), opts.http);
+    opts.content === false || opts.offline ? { osv: known, warnings: [] } : await withoutPlaceholders(known, registry.filter(trusted), opts.http);
   warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];

@@ -168,7 +168,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   ]);
   // As a scan does.
   const { osv, warnings: placeholders } =
-    opts.content === false || lock?.signals.some(isUrlSignal) ? { osv: known, warnings: [] } : await withoutPlaceholders(known, [pkg], opts.http);
+    opts.content === false || opts.offline || lock?.signals.some(isUrlSignal) ? { osv: known, warnings: [] } : await withoutPlaceholders(known, [pkg], opts.http);
   warnings.push(...confusion.warnings, ...placeholders);
   const facts = typeof found.facts === 'object' ? found.facts : undefined;
   let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';

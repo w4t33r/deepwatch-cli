@@ -195,7 +195,8 @@ and always fails, except with `--fail-on none`.
 
 OSV may list every version of a name as malware, npm's empty placeholder
 (`fs@0.0.1-security`) included. deepwatch reads the tarball of such a version, and when it holds
-no code, a warning replaces the malware finding. With `--no-content` it stays malware.
+no code, a warning replaces the malware finding. With `--no-content` or `--offline`, or from
+any registry but npm's own, it stays malware.
 
 ## Hijack signals
 
