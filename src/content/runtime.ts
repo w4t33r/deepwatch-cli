@@ -81,6 +81,8 @@ const ADDED = rule(`(?:${PIECE}~\\+~){1,20}${PIECE}`, 'g');
 const PIECES = new RegExp(PIECE, 'g');
 /** A literal that is `http://` or `https://` and more in base64. */
 const BASE64_URL = /['"`](aHR0c(?:HM6Ly|Dov)[\w+/-]{4,2000})={0,2}['"`]/g;
+/** `http://www.w3.org/2000/svg` and the like name an XML format; nothing is fetched from there. */
+const NAMESPACE_HOST = /^(?:www\.)?w3\.org$/i;
 /** Ends of host names malware uses; an open pattern would take `'index' + '.js'` for one. */
 const HOST_NAME =
   /^(?:(?:https?|wss?):\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|xyz|top|site|online|info|biz|club|shop|store|live|fun|pro|icu|lat|homes|space|cloud|tech|link|click|ru|su|cn|cc|co|me|to|tk|ml|ga|cf|gg|pw|ws|la|in|fr|de|nl|eu|uk|us)(?=$|[/:?])/i;
@@ -176,7 +178,7 @@ function hiddenName(text: string): number | undefined {
   for (const m of text.matchAll(BASE64_URL)) {
     const url = Buffer.from(m[1] as string, 'base64').toString('latin1');
     const host = /^https?:\/\/([\w.-]{1,253})/.exec(url)?.[1];
-    if (host !== undefined && !LOCAL_HOST.test(host)) return m.index;
+    if (host !== undefined && !LOCAL_HOST.test(host) && !NAMESPACE_HOST.test(host)) return m.index;
   }
   for (const pattern of [JOINED, ADDED]) {
     for (const m of text.matchAll(pattern)) {
