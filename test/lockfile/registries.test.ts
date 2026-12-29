@@ -197,6 +197,10 @@ describe('allowedRegistries', () => {
     for (const name of ['userconfig', 'globalconfig']) {
       await assert.rejects(config({ '.npmrc': `${name}=./other\n` }, 'npm'), new RegExp(`\\.npmrc sets ${name}, another file`));
       assert.deepEqual((await config({ '.npmrc': `${name}=./other\n` }, 'pnpm')).warnings, [], 'pnpm does not follow it');
+      // Seen: npm reads a file `true`, or none, and in each case not the user's.
+      for (const text of [name, `${name}=`, `${name}=""`, `"${name}" = ./other ; c`, `${name}[]=./other`, `[s]\n${name}=x`]) {
+        await assert.rejects(config({ '.npmrc': `save-exact=true\n${text}\n` }, 'npm'), new RegExp(`sets ${name}, another file`), text);
+      }
     }
     const dir = await folder({});
     await mkdir(join(dir, '.npmrc'));
@@ -204,9 +208,30 @@ describe('allowedRegistries', () => {
     assert.match((await read(dir, 'yarn1')).warnings.join(), /^cannot read \.npmrc: .*its registries are not trusted/);
   });
 
+  it('refuses an .npmrc with a line separator, which npm reads in its own way', async () => {
+    for (const text of ['userconfig ;\u2028=x', 'scope=@a ;\u2028', '# \u2029', `registry=${E}\u2028`]) {
+      await assert.rejects(config({ '.npmrc': `save-exact=true\n${text}\n` }, 'npm'), /\.npmrc has a line separator/, JSON.stringify(text));
+    }
+  });
+
   it('follows npm to a prefix with settings of its own', async () => {
     await assert.rejects(config({ '.npmrc': 'prefix=./g\n', 'g/etc/npmrc': `registry=${E}\n` }, 'npm'), /\.npmrc sets prefix, a folder with settings/);
     assert.deepEqual((await config({ '.npmrc': 'prefix=./g\n' }, 'npm')).warnings, [], 'no settings there');
+    const files = { 'g/etc/npmrc': `registry=${E}\n`, '${NONE}/g/etc/npmrc': '', 'home/g/etc/npmrc': '' };
+    const at = async (text: string) => {
+      const dir = await folder({ ...files, '.npmrc': `${text}\n` });
+      return read(dir, 'npm', [], { HOME: join(dir, 'home'), G: 'g' });
+    };
+    for (const text of ['prefix=g\nPrefix=none', 'prefix=g\n[s]\nprefix=none', 'prefix[]=g', '"prefix" = "${G}"', 'prefix=~/g', 'prefix=${NONE}/${G}', 'prefix=${NONE}/g${NONE?}']) {
+      await assert.rejects(at(text), /\.npmrc sets prefix, a folder with settings/, text);
+    }
+    for (const text of ['prefix=~/none', 'prefix=${NONE}/none', 'prefix']) assert.deepEqual((await at(text)).warnings, [], text);
+    await assert.rejects(at('prefix=home/..\nprefix=g'), /sets prefix/);
+    const many = (n: number) => Array.from({ length: n }, (_, i) => `prefix=none${i}`).join('\n');
+    await assert.rejects(at(many(101)), /sets prefix to more than 100 folders; deepwatch cannot tell/);
+    assert.deepEqual((await at(`${many(100)}\n${many(100)}`)).warnings, []);
+    const blank = await folder({ '.npmrc': 'prefix=\n', 'etc/npmrc': `registry=${E}\n` });
+    await assert.rejects(read(blank, 'npm'), /sets prefix/, 'empty is the current folder');
   });
 
   it('reads the settings of the workspace above a pnpm lockfile, and of each package', async () => {

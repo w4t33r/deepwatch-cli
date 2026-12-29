@@ -1,5 +1,5 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve } from 'node:path';
 
 import { withoutEnd } from '../text.ts';
 import type { Env } from '../types.ts';
@@ -132,6 +132,7 @@ export async function inProject(s: Pick<FolderSetting, 'value' | 'from'>, projec
       paths.push(join(home, s.value.slice(1)));
     }
     for (const path of paths) {
+      if (isOnOtherComputer(path, root)) continue;
       const target = await realPath(path);
       if (!tops.some((top) => isWithin(top, path)) && !real.some((top) => isWithin(top, target))) continue;
       if (await holdsFiles(path)) return 'full';
@@ -151,6 +152,15 @@ async function holdsFiles(path: string): Promise<boolean> {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code !== 'ENOENT';
   }
+}
+
+/**
+ * Whether Windows would open a path on the network (`\\host\share`) and the project itself is not there.
+ * Settings of the project must not lead to one: looking there logs in to that host with the user's name.
+ */
+export function isOnOtherComputer(path: string, root: string, parsed = parse): boolean {
+  const top = (p: string) => parsed(p).root.toLowerCase();
+  return /^[\\/]{2}/.test(top(path)) && top(path) !== top(root);
 }
 
 /** Whether a path is a folder or in it. */
