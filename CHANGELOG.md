@@ -9,6 +9,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ### Security
 
+- `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
+  read differently than pnpm and Yarn do. Package managers do not write such files.
 - Lockfile entries are read the way the package manager installs them. Several forms that
   package managers accept but do not write themselves made a scan look at another version or URL
   than the one installed. They are now checked as installed, or refused (exit 2).
