@@ -56,6 +56,10 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
   signal `never-published`, but is no longer called malware with the advice to rotate
   tokens (#66).
+- A `.claude/settings*.json` in the package's own folder that only lists permissions, which
+  people publish by mistake, no longer counts as settings that run commands
+  (`runtime-capability-added`). A hook added to such a file that an earlier version already
+  had is now reported, and so are settings in a folder written with other capitals.
 
 ## [0.5.2] - 2026-12-29
 

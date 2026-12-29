@@ -45,7 +45,7 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 6: signals have a strength (tiers.ts). */
+/** 6: signals have a strength (tiers.ts), and agent settings that only list permissions do not count (runtime.ts). */
 const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
