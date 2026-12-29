@@ -7,6 +7,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-29
+
 ### Fixed
 
 - `scan package.json` says that it is not a lockfile and which file to pass, instead of
