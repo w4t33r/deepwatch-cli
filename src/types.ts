@@ -36,13 +36,28 @@ export type SignalCode =
   | 'lockfile-http'
   | 'lockfile-no-integrity';
 
-/**
- * Something about a package that a takeover or a tampered lockfile tends to show,
- * with the points it adds to the package's hijack score.
- */
+/** How much a signal says (tiers.ts has the rule). */
+export type Strength = 'conclusive' | 'sufficient' | 'strong' | 'weak' | 'timing' | 'info';
+
+/** What a weak signal is about: two of one group are one piece of evidence. */
+export type SignalGroup =
+  | 'provenance'
+  | 'publisher'
+  | 'dependency'
+  | 'name'
+  | 'growth'
+  | 'binary'
+  | 'transport'
+  | 'integrity';
+
+/** Something about a package that a takeover or a tampered lockfile tends to show. */
 export interface Signal {
   code: SignalCode;
   text: string;
+  strength: Strength;
+  /** Only for a weak signal. */
+  group?: SignalGroup;
+  /** @deprecated Only adds to `hijackScore`, which decides nothing. Both go in 0.7.0. */
   points: number;
   /** For lockfile URL signals: the URL as `host/path`, to search the lockfile's history. */
   url?: string;
