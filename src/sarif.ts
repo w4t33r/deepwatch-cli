@@ -6,8 +6,9 @@ import { actionFor } from './actions.ts';
 import { md, repoPath } from './github.ts';
 import { ratingText } from './report.ts';
 import type { Report } from './scan.ts';
-import { isFailing, remaining, SUSPECT_THRESHOLD, type FailOn, type Finding, type RatedAdvisory } from './score.ts';
+import { isFailing, remaining, type FailOn, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
+import { isSuspect } from './tiers.ts';
 import type { Signal, SignalCode } from './types.ts';
 
 /**
@@ -17,7 +18,7 @@ import type { Signal, SignalCode } from './types.ts';
  * instead of showing up as an open alert.
  *
  * A result is one problem of one package: an advisory, or a signal. Registry
- * signals that are weak even together (a fresh release, and nothing else) are left out:
+ * signals that are not enough together (a fresh release, and nothing else) are left out:
  * they come and go with every release, and the JSON report has them. Lockfile problems
  * always count.
  */
@@ -28,6 +29,7 @@ export const RESULT_LIMIT = 5000;
 /** What each signal means, and its `security-severity` (9+ critical, 7+ high, 4+ medium). */
 const RULES: Record<SignalCode, { title: string; severity: number }> = {
   removed: { title: 'Version removed from the npm registry', severity: 9.5 },
+  'never-published': { title: 'Version that npm never had', severity: 7 },
   fresh: { title: 'Release younger than the cooldown', severity: 4 },
   'new-install-script': { title: 'New install script', severity: 7.5 },
   'provenance-dropped': { title: 'Provenance dropped', severity: 7 },
@@ -59,6 +61,9 @@ const RULES: Record<SignalCode, { title: string; severity: number }> = {
   'lockfile-http': { title: 'Lockfile URL uses plain http', severity: 6 },
   'lockfile-no-integrity': { title: 'No integrity hash in the lockfile', severity: 5 },
 };
+
+/** In place of the step with the entry to copy: its braces would be placeholders here. */
+const ACCEPT = 'Or accept the risk for this version only with --allowlist.';
 
 const ADVISORY_SEVERITY = { CRITICAL: 9.5, HIGH: 8, MODERATE: 5.5, LOW: 2 } as const;
 
@@ -109,7 +114,7 @@ export function toSarif(report: Report, workspace: string, cwd: string): { sarif
     const text = [
       `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}: ${p.text}.`,
       ...(action.via ? [`It ${action.via.startsWith('comes') ? '' : 'is '}${action.via}.`] : []),
-      ...(p.level === 'error' ? action.steps : p.fix ? [`Upgrade to ${p.fix}.`] : []),
+      ...(p.level === 'error' ? action.steps.map((s) => (action.allowEntry && s.endsWith(action.allowEntry) ? ACCEPT : s)) : p.fix ? [`Upgrade to ${p.fix}.`] : []),
     ].join(' ');
     return {
       ruleId: p.rule.id,
@@ -160,14 +165,10 @@ interface Problem {
 }
 
 function problemsOf(f: Finding, failOn: FailOn): Problem[] {
-  const fails = (part: { hijackScore: number } | RatedAdvisory) =>
-    'hijackScore' in part
-      ? isFailing({ malicious: false, kev: false, hijackScore: part.hijackScore, advisories: [] }, failOn)
-      : isFailing({ malicious: part.malicious, kev: part.kev !== undefined, hijackScore: 0, advisories: [part] }, failOn);
-  const bySignals = fails({ hijackScore: f.hijackScore });
-  // Strong signals count under any policy: `--fail-on none` is a way to only report.
-  const strong = bySignals || f.hijackScore >= SUSPECT_THRESHOLD;
-  const signals = f.signals.filter((s) => strong || s.code.startsWith('lockfile-'));
+  const fails = (a: RatedAdvisory) => isFailing({ malicious: a.malicious, kev: a.kev !== undefined, advisories: [a] }, failOn);
+  const bySignals = isFailing({ malicious: false, kev: false, ...(f.hijack && { hijack: f.hijack }), advisories: [] }, failOn);
+  // They count under any policy: `--fail-on none` is a way to only report.
+  const signals = f.signals.filter((s) => isSuspect(f.hijack) || s.code.startsWith('lockfile-'));
   return [
     ...signals.map((s): Problem => ({
       finding: f,

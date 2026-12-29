@@ -3,15 +3,116 @@
 All notable changes to deepwatch. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change
-the hijack points, the report format or exit-code policies; a patch version does not.
+what the hijack signals weigh, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
+
+### Changed
+
+- **The hijack signals decide by their strength, no longer by a sum of points.** Each one is
+  conclusive (fails alone), sufficient (code that looks like malware: fails alone too), strong
+  (fails with any other), weak (fails with a weak one of another kind) or timing (only confirms a
+  strong one); the README has the [rule and the tables](README.md#what-fails). On 3,780
+  releases of popular packages this fails 0.8% within an hour of publishing, instead of 2.8%.
+- A release within the cooldown without provenance, when the version before had it, still fails.
+  The report now says what is known and what is not, and prints the `--allowlist` entry that
+  accepts the risk for that one version; the reason is left for you to write.
+- What the [package contents](README.md#package-contents) show fails without a second signal, also
+  after the cooldown: obfuscated code, a payload in `binding.gyp`, install-time code that newly does
+  what malware does, and code that on import newly runs decoded code, contacts an address malware
+  uses, hides a name, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
+  proof, the report says so, and `--allowlist` can accept it. A new executable alone still does not fail.
+- `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
+- `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
+  one fact, because every young package grows.
+- Findings and the versions whose contents are read are ordered by that strength.
+- The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
+- A CVSS 4.0 score is shown as `CVSS-B` or, with the threat metric, `CVSS-BT`, as the standard
+  asks. The JSON has it as `nomenclature` in `cvss`. The scores and `--fail-on cvss:` are the same.
 
 ### Added
 
 - Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
   `eval(await res.text())`) or builds code through `Function.constructor` counts as running
-  downloaded code (`runtime-capability-added`, +30, first releases included).
+  downloaded code (`runtime-capability-added`, sufficient, first releases included).
+- Code that runs on import is also checked for hidden names: a host or a module name put
+  together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
+  sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
+- JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes
+  that decided), and `strength` and, for a weak one, `group` on a signal. CSV: `hijack_level`, the
+  last column.
+
+### Deprecated
+
+- JSON `hijackScore` and `points`, and CSV `hijack_score`: still filled in, but they decide
+  nothing, and go in 0.7.0.
+
+### Migration
+
+- A script that compares `hijackScore` with 50: use `hijack.level` (`conclusive` and `suspect` are
+  what `--fail-on suspect` fails on), or just `failing` and the exit code.
+- `--fail-on suspect`, `cvss:<n>` and `epss:<n>` keep their names, and what they fail on changes.
+  Until 0.7.0 a warning names each package that the old score would have failed and that is now
+  only reported.
+- `--fail-on` has taken no plain number since the 0-100 risk score went: `--fail-on 50` is an
+  error (exit code 2), as before. There is no option to set a limit on `hijackScore`.
+- An `--allowlist` stays valid. The verdict is worked out again from the signals it leaves.
+
+### Fixed
+
+- `scan` and `inspect --lockfile` tell a version or package that npm never had from a removed
+  one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
+  signal `never-published`, but is no longer called malware with the advice to rotate
+  tokens (#66).
+- A `.claude/settings*.json` in the package's own folder that only lists permissions, which
+  people publish by mistake, no longer counts as settings that run commands
+  (`runtime-capability-added`). A hook added to such a file that an earlier version already
+  had is now reported, and so are settings in a folder written with other capitals.
+
+## [0.5.2] - 2026-12-29
+
+### Security
+
+- `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
+  read differently than pnpm and Yarn do. Package managers do not write such files.
+- Lockfile entries are read the way the package manager installs them. Several forms that
+  package managers accept but do not write themselves made a scan look at another version or URL
+  than the one installed. They are now checked as installed, or refused (exit 2).
+- With a `package.json` next to the lockfile, only the URLs, git repositories and aliases that
+  the project's `package.json` files, overrides and catalogs name count as asked for. What the
+  lockfile repeats of them is no longer trusted: not every package manager checks it.
+- `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
+  because npm installs from that one.
+- Warnings no longer print values from `.npmrc` or an unreadable `package.json`: a registry
+  setting that is not a URL was shown with its variables filled in, which could put a token
+  into a CI log.
+
+### Added
+
+- Warnings for what a scan does not check: folders installed as packages (`file:vendor/x`, npm
+  links that are not workspaces), and a lockfile in which no package has an integrity hash.
+- A warning that names the registries trusted only because the project's own `.npmrc` or
+  `.yarnrc.yml` lists them. `--registry <url>` confirms one.
+- For a `yarn.lock`, the registries in the `.yarnrc.yml` next to it (`npmRegistryServer`,
+  also under `npmScopes`) are configured registries, as those in `.npmrc` are. A package of
+  such a scope that is on npmjs too now gets `public-name-clash`.
+
+### Changed
+
+- `lockfile-name-mismatch` covers every entry of a `yarn.lock`, not only direct dependencies.
+- A package that Yarn 2+ patches is checked under its own name, also when it is installed under
+  another one (`typescript` as a patched `@typescript/typescript6`).
+
+### Fixed
+
+- The advice for a version removed from npm no longer states that every machine with it is
+  compromised when no advisory calls it malware: authors withdraw broken releases too. It
+  still fails the scan. The advice for a new install script no longer says that it ran.
+
+### Known limits
+
+- `pnpm-lock.yaml` with `lockfileVersion` 13, which pnpm 12 writes only when asked to, is
+  still refused (exit 2). Support is planned for 0.6.0.
 
 ## [0.5.1] - 2026-12-29
 
@@ -255,7 +356,8 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.3.0...v0.4.0
