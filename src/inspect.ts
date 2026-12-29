@@ -4,6 +4,7 @@ import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
+import { withoutPlaceholders } from './content/placeholder.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -162,13 +163,18 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
   const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
-  const [osv, found, confusion] = await Promise.all([
+  const [known, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
-  warnings.push(...confusion.warnings);
-  const facts = typeof found.facts === 'object' ? settle(found.facts, osv.byPackage.has(id)) : undefined;
+  // As a scan does.
+  const { osv, warnings: placeholders } =
+    opts.content === false || opts.offline || lock?.signals.some(isUrlSignal)
+      ? { osv: known, warnings: [] }
+      : await withoutPlaceholders(known, [locked], { ...http, ...(lock?.entries.length && { entries: lock.entries }) });
+  warnings.push(...confusion.warnings, ...placeholders);
+  const facts = typeof found.facts === 'object' ? settle(found.facts, known.byPackage.has(id)) : undefined;
   let status: Inspection['registry']['status'] = facts?.removed
     ? 'removed'
     : facts && !facts.neverPublished
@@ -305,6 +311,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
     pkg: parsed.packages.find((p) => `${p.name}@${p.version}` === id),
+    entries,
     copies: entries.map((e) => ({
       path: e.path,
       ...(e.resolved !== undefined && { resolved: e.resolved }),

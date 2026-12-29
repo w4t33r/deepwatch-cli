@@ -18,5 +18,12 @@ export interface Advisory {
   /** A MAL- advisory, or one tagged CWE-506 (embedded malicious code). */
   malicious: boolean;
   /** npm packages this advisory affects, with the versions that fix it. */
-  npm: Array<{ name: string; fixed: string[] }>;
+  npm: Array<{ name: string; fixed: string[]; affected?: AffectedRange[] }>;
+}
+
+/** From `introduced` up to, but not including, `fixed`, or up to and including `last`. */
+export interface AffectedRange {
+  introduced: string;
+  fixed?: string;
+  last?: string;
 }

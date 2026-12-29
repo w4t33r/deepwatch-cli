@@ -196,6 +196,12 @@ the lowest score that GitHub's level stands for (HIGH is 7). An advisory that a 
 no number for is named in a warning. Malware (a `MAL-` advisory or CWE-506) has no rating
 and always fails, except with `--fail-on none`.
 
+OSV may list every version of a name as malware, npm's empty placeholder
+(`fs@0.0.1-security`) included. deepwatch reads the tarball of such a version, and when it is
+npm's own and holds no code, a warning replaces the malware finding. Every copy in the
+lockfile has to come from npm's registry and have the hash of that tarball. It stays malware
+with `--no-content` or `--offline`, and in a Yarn 2+ lockfile, which records no such hash.
+
 ## Hijack signals
 
 Advisories only cover what someone has already reported. A package taken over an
@@ -206,6 +212,9 @@ a version within the cooldown is compared with the last one that came out at lea
 cooldown before it (with the version right before, if there is none), and `npm diff` and
 the version to pin name that one too. Past the cooldown it is the version right before:
 telling when each one came out takes the full packument, which is only read within it.
+A release is always compared with an earlier release, and with a prerelease only when
+there is no other: nightly builds often come from another workflow. Only a dropped provenance or
+trusted publisher is also looked for in the prereleases between the two (`2.0.0-rc.2` for `2.0.0`).
 
 | Signal | Strength |
 | --- | --- |
@@ -309,12 +318,12 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | conclusive |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network, or to both read the host or user name and use the network | sufficient |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
 | Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
 | A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
-| A new executable (ELF, Mach-O, Windows PE) not named `.js` | weak: binary |
+| A new executable (ELF, Mach-O, Windows PE) not named `.js`, unless it takes the place of one that differs only in the version number in its name | weak: binary |
 
 Code run at install time is what the install hooks name (`node install.js`,
 `sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the

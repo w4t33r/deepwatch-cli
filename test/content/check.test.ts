@@ -130,6 +130,8 @@ describe('integrityMismatch', () => {
     assert.equal(integrityMismatch(bytes, sri(bytes)), undefined);
     assert.equal(integrityMismatch(bytes, `sha1-AAAA ${sri(bytes)}`), undefined, 'sha512 wins');
     assert.equal(integrityMismatch(bytes, sri(new Uint8Array([9]))), 'sha512');
+    assert.equal(integrityMismatch(bytes, `${sri(bytes)}?x`), undefined);
+    assert.equal(integrityMismatch(bytes, `${sri(new Uint8Array([9]))}?x`), 'sha512', 'an option hides nothing');
     assert.equal(integrityMismatch(bytes, '10/abcdef'), undefined, 'a Yarn 2+ checksum');
     assert.equal(integrityMismatch(bytes, undefined), undefined);
   });
