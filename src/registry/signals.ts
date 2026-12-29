@@ -91,15 +91,13 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
 
   const builtFrom = current.provenanceSource;
   const before = previous?.provenanceSource;
-  if (
-    previous &&
-    builtFrom &&
-    before &&
-    (builtFrom.repository !== before.repository || builtFrom.workflow !== before.workflow)
-  ) {
+  if (previous && builtFrom && before && (!sameRepository(builtFrom, before) || builtFrom.workflow !== before.workflow)) {
+    const reused = builtFrom.repository === before.repository && !sameRepository(builtFrom, before);
     signals.push({
       code: 'provenance-source-changed',
-      text: `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}`,
+      text:
+        `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}` +
+        (reused ? ', another repository that had the same name' : ''),
       points: SIGNAL_POINTS.provenanceSourceChanged,
     });
   } else if (previous && builtFrom && before) {
@@ -247,6 +245,20 @@ function oddBuild(now: ProvenanceSource, version: string, before: ProvenanceSour
   return odd(now.ref, version) && !odd(before.ref, previous)
     ? `from branch ${clean(now.ref.slice('refs/heads/'.length), 60)}`
     : undefined;
+}
+
+/**
+ * GitHub's id decides when both builds have one: a renamed or moved repository is still the
+ * same (prisma/prisma, now prisma/orm), and a deleted name that somebody registered again is
+ * not. Without ids, only the name can tell.
+ */
+function sameRepository(a: ProvenanceSource, b: ProvenanceSource): boolean {
+  if (a.repositoryId === undefined || b.repositoryId === undefined) return a.repository === b.repository;
+  return host(a) === host(b) && a.repositoryId === b.repositoryId;
+}
+
+function host(s: ProvenanceSource): string {
+  return s.repository.slice(0, s.repository.indexOf('/'));
 }
 
 function source(s: { repository: string; workflow: string }): string {

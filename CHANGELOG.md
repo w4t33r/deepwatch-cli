@@ -18,6 +18,9 @@ the hijack points, the report format or exit-code policies; a patch version does
   replaced with a `-security` placeholder, is still reported as removed (#59).
 - `scan <folder>` and `inspect --lockfile <folder>` use the lockfile in that folder, instead
   of failing with `EISDIR` (#60).
+- A GitHub repository that was renamed or moved to another owner is no longer reported as
+  `provenance-source-changed`: the attestation records the repository's id, which stays the
+  same. A new repository under the old name is now reported.
 
 ## [0.5.0] - 2026-12-22
 

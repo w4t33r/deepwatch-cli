@@ -589,13 +589,28 @@ describe('readProvenance', () => {
     const payload = Buffer.from(
       JSON.stringify({
         predicate: {
-          invocation: { environment: { GITHUB_EVENT_NAME: 'push' }, configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
+          invocation: { environment: { GITHUB_EVENT_NAME: 'push', GITHUB_REPOSITORY_ID: '42' }, configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
         },
       }),
     ).toString('base64');
     const doc = { attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] };
-    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml', ref: 'refs/heads/main', event: 'push' });
+    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml', ref: 'refs/heads/main', event: 'push', repositoryId: '42' });
     assert.equal(readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload: '!!' } } }] }), undefined);
+  });
+});
+
+describe('readProvenance ids', () => {
+  it('reads the repository id of SLSA v1, and only a number', () => {
+    const read = (id: unknown) => {
+      const buildDefinition = {
+        externalParameters: { workflow: { repository: 'https://github.com/Acme/Lib', path: 'release.yml' } },
+        internalParameters: { github: { repository_id: id } },
+      };
+      const payload = Buffer.from(JSON.stringify({ predicate: { buildDefinition } })).toString('base64');
+      return readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload } } }] });
+    };
+    assert.deepEqual(read('42'), { repository: 'github.com/acme/lib', workflow: 'release.yml', repositoryId: '42' });
+    for (const id of [undefined, '', 'x', { a: 1 }]) assert.equal(read(id)?.repositoryId, undefined);
   });
 });
 
