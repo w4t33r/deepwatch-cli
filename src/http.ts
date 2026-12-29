@@ -17,6 +17,8 @@ export interface HttpOptions {
 
 /** The longest wait a server can ask for with Retry-After. */
 const MAX_RETRY_AFTER_MS = 30_000;
+/** A longer JSON document is refused: no registry has one, and a hostile one could fill the memory. */
+const MAX_JSON_BYTES = 256 * 1024 * 1024;
 
 /**
  * Fetch and read the body with a per-attempt timeout. Retries network errors, a body cut
@@ -79,7 +81,9 @@ export function fetchJson(
   const headers = new Headers(init.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
   return fetchBody(url, { ...init, headers }, opts, async (res) => {
-    const text = await res.text();
+    const body = await readUpTo(res, MAX_JSON_BYTES);
+    if (body === undefined) throw new ServiceError(`${url}: the response is larger than ${MAX_JSON_BYTES} bytes`);
+    const text = new TextDecoder().decode(body);
     try {
       return JSON.parse(text) as unknown;
     } catch (err) {
@@ -106,16 +110,23 @@ export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: numbe
         throw new TooLargeError(`${url}: ${announced} bytes, more than ${maxBytes}`);
       }
     }
-    if (maxBytes === undefined || !res.body) return new Uint8Array(await res.arrayBuffer());
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for await (const chunk of res.body) {
-      total += chunk.length;
-      if (total > maxBytes) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
-      chunks.push(chunk);
-    }
-    return new Uint8Array(Buffer.concat(chunks));
+    const body = await readUpTo(res, maxBytes);
+    if (body === undefined) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
+    return body;
   });
+}
+
+/** The whole body, or undefined as soon as it is longer than `maxBytes`. */
+async function readUpTo(res: Response, maxBytes: number | undefined): Promise<Uint8Array | undefined> {
+  if (maxBytes === undefined || !res.body) return new Uint8Array(await res.arrayBuffer());
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    total += chunk.length;
+    if (total > maxBytes) return undefined;
+    chunks.push(chunk);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
 }
 
 export interface HeadResult {

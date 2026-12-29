@@ -62,6 +62,9 @@ describe('checkConfusion', () => {
     const again = npmjs();
     await run([fromArt('lodash', '4.17.21')], again, [], dir);
     assert.equal(again.calls.length, 0, 'a mirror is cached');
+    await run([fromArt('@acme/ui', '1.0.0')], npmjs(), [], dir);
+    const later = await run([fromArt('@acme/ui', '1.0.0')], npmjs(), ['@acme'], dir);
+    assert.equal(later.signals.size, 1, 'but not for a scope that is private now');
   });
 
   it('flags an internal name that someone published on npmjs, higher than ours', async () => {

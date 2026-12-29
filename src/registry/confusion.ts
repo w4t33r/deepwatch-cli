@@ -65,9 +65,10 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
   await mapLimit(candidates, opts.concurrency ?? 8, async (p) => {
     const id = `${p.name}@${p.version}`;
     const own = tarballUrl(p);
-    if (mirrors.has(own)) return;
     const scope = p.name.startsWith('@') ? p.name.slice(0, p.name.indexOf('/')).toLowerCase() : undefined;
     const internal = scope !== undefined && scopes.has(scope);
+    // The scope may have become private since.
+    if (!internal && mirrors.has(own)) return;
     const host = clean(new URL(own).host, 60);
 
     const base = p.name.slice(p.name.lastIndexOf('/') + 1);
