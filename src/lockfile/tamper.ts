@@ -232,6 +232,8 @@ export interface RegistryConfig {
   registries: string[];
   /** Scopes an .npmrc sends to a registry other than npmjs or yarnpkg, e.g. `@corp`. */
   privateScopes: string[];
+  /** Another registry than npmjs or yarnpkg is configured, and not for one scope only. */
+  privateDefault: boolean;
   warnings: string[];
 }
 
@@ -250,16 +252,22 @@ export async function allowedRegistries(
   const warnings: string[] = [];
   const found = [...DEFAULT_REGISTRIES];
   const privateScopes = new Set<string>();
+  const isPrivate = (base: string) => !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'));
+  let privateDefault = false;
   for (const url of extra) {
     const base = normalizeBase(url);
     if (base === undefined) throw new InputError(`--registry must be an http(s) URL, got "${url}"`);
     found.push(base);
+    privateDefault ||= isPrivate(base);
   }
   const fromEnv = env['npm_config_registry'] ?? env['NPM_CONFIG_REGISTRY'];
   if (fromEnv) {
     const base = normalizeBase(fromEnv);
     if (base === undefined) warnings.push(`npm_config_registry is not an http(s) URL; ignored`);
-    else found.push(base);
+    else {
+      found.push(base);
+      privateDefault ||= isPrivate(base);
+    }
   }
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
   const files = [join(dirname(lockfile), '.npmrc'), ...(userconfig ? [userconfig] : [])];
@@ -277,15 +285,17 @@ export async function allowedRegistries(
     for (const p of problems) warnings.push(`${file}: ${p}`);
     for (const { scope, url } of scopes) {
       const base = normalizeBase(url);
-      if (base !== undefined && !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'))) privateScopes.add(scope);
+      if (base !== undefined && isPrivate(base)) privateScopes.add(scope);
     }
+    const scoped = scopes.map((s) => s.url);
     for (const url of urls) {
       const base = normalizeBase(url);
+      if (base !== undefined && isPrivate(base) && !scoped.includes(url)) privateDefault = true;
       if (base === undefined) warnings.push(`${file}: registry "${clean(url, 80)}" is not an http(s) URL; ignored`);
       else found.push(base);
     }
   }
-  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
+  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), privateDefault, warnings };
 }
 
 /**
