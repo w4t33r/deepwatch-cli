@@ -339,6 +339,11 @@ describe('entries that package managers read differently than they look', () => 
     assert.deepEqual(got('a@file:./a.tgz', '1.0.0', 'a@file:./a.tgz#./a.tgz::hash=1&locator=app%40workspace%3A.'), [
       ['a', '1.0.0', 'file', 'file:./a.tgz'],
     ]);
+    const twice = 'a@npm:1.0.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fa%2F-%2Fa-1.0.0.tgz&__archiveUrl=https%3A%2F%2Fx.example%2Fa.tgz';
+    assert.throws(() => berry('a@npm:^1.0.0', '1.0.0', twice), /two URLs/);
+    assert.deepEqual(got('a@patch:a@workspace%3Ax#a.patch', '1.0.0', 'a@patch:a@workspace%3Ax#a.patch::version=1.0.0&hash=1'), [
+      ['a', '1.0.0', 'file', undefined],
+    ]);
   });
 
   it('Bun: keeps every URL and refuses duplicate keys', () => {

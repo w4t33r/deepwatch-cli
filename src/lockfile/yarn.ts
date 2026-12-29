@@ -250,14 +250,17 @@ function berryLocator({ name, spec }: { name: string; spec: string }, resolution
   if (spec.startsWith('npm:')) {
     // `npm:1.0.0::__archiveUrl=https%3A%2F%2F...`: the URL Yarn downloads instead.
     const [version, ...params] = spec.slice('npm:'.length).split('::');
-    const url = new URLSearchParams(params.join('&')).get('__archiveUrl');
-    return { source: 'registry', name, version: version as string, ...(url !== null && { url }) };
+    const [url, ...more] = new URLSearchParams(params.join('&')).getAll('__archiveUrl');
+    if (more.length > 0) throw new InputError(`yarn.lock: two URLs in "${resolution}"`);
+    return { source: 'registry', name, version: version as string, ...(url !== undefined && { url }) };
   }
   if (spec.startsWith('patch:')) {
     // patch:<inner resolution, encoded>#<patch file>: what is patched comes from there.
     const inner = splitNameSpec(decode((spec.slice('patch:'.length).split('#')[0] as string), resolution));
     if (!inner) throw new InputError(`yarn.lock: cannot read what "${resolution}" patches`);
-    return berryLocator(inner, resolution);
+    const locator = berryLocator(inner, resolution);
+    // A patched workspace is a package from a folder, not one of the project's own.
+    return locator.source === undefined ? { ...locator, source: 'file' } : locator;
   }
   if (isGitSpec(spec) || /#commit=/.test(spec)) return { source: 'git', name, url: spec };
   if (/^(file|link|portal|exec):/.test(spec)) return { source: 'file', name, url: spec.replace(/(?:#|::).*$/, '') };
