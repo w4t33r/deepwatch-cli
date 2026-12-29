@@ -20,7 +20,7 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - What the [package contents](README.md#package-contents) show fails without a second signal, also
   after the cooldown: obfuscated code, a payload in `binding.gyp`, install-time code that newly does
   what malware does, and code that on import newly runs decoded code, contacts an address malware
-  uses, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
+  uses, hides a name, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
   proof, the report says so, and `--allowlist` can accept it. A new executable alone still does not fail.
 - `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
@@ -29,9 +29,17 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   by their provenance, from a repository of the same GitHub account.
 - Findings and the versions whose contents are read are ordered by that strength.
 - The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
+- A CVSS 4.0 score is shown as `CVSS-B` or, with the threat metric, `CVSS-BT`, as the standard
+  asks. The JSON has it as `nomenclature` in `cvss`. The scores and `--fail-on cvss:` are the same.
 
 ### Added
 
+- Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
+  `eval(await res.text())`) or builds code through `Function.constructor` counts as running
+  downloaded code (`runtime-capability-added`, sufficient, first releases included).
+- Code that runs on import is also checked for hidden names: a host or a module name put
+  together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
+  sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
 - JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes
   that decided), and `strength` and, for a weak one, `group` on a signal. CSV: `hijack_level`, the
   last column.
@@ -62,6 +70,11 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already
   had is now reported, and so are settings in a folder written with other capitals.
+- A GitHub repository that was renamed, or whose owner was, is no longer reported as
+  `provenance-source-changed`: the attestation records the ids of both, which stay the same.
+  A repository that went to another owner still is, and a new one under the old name is now.
+  Nor is a workflow that npm's first provenance format wrote with the repository and branch
+  around its path.
 
 ## [0.5.2] - 2026-12-29
 

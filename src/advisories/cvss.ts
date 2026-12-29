@@ -5,6 +5,8 @@ export interface Cvss {
   /** 0..10, one decimal. */
   score: number;
   version: '3.0' | '3.1' | '4.0';
+  /** For 4.0, what the score covers: base metrics, or base and threat. The standard asks to show it with the number. */
+  nomenclature?: 'CVSS-B' | 'CVSS-BT';
   vector: string;
 }
 
@@ -49,7 +51,7 @@ export function cvssOf(vector: string): Cvss | undefined {
   if (version !== '4.0') return { score: baseScore3(metrics), version, vector };
   const threat = metrics.get('E') ?? 'X';
   if (!['X', 'A', 'P', 'U'].includes(threat)) return undefined;
-  return { score: score4(metrics, threat), version, vector };
+  return { score: score4(metrics, threat), version, nomenclature: threat === 'X' ? 'CVSS-B' : 'CVSS-BT', vector };
 }
 
 const IMPACT_3: Readonly<Record<string, number>> = { H: 0.56, L: 0.22, N: 0 };
