@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import { addNpmMalware, inRange, isFromNpmjs, queryNpmMalware } from '../../src/advisories/npm.ts';
@@ -159,13 +159,13 @@ describe('scan and inspect with npm malware', () => {
   after(async () => {
     for (const d of dirs) await rm(d, { recursive: true, force: true });
   });
-  const network = (bulk: (c: Call) => Reply) =>
+  const network = (bulk: (c: Call) => Reply, everyName = false) =>
     fakeFetch((c) => {
       if (c.url === BULK) return bulk(c);
       if (c.url.endsWith('/v1/querybatch')) return { body: { results: (c.body as { queries: unknown[] }).queries.map(() => ({})) } };
       if (c.method === 'HEAD' && c.url.startsWith(`${NPM}/`) && /hidden|@corp/.test(c.url)) return { status: 404 };
       if (c.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
-      if (c.url === `${NPM}/art-template`) return { body: { time: { '4.13.5': '2024-01-01T00:00:00Z' }, versions: { '4.13.5': { dist: {} } } } };
+      if (c.url === `${NPM}/art-template` || (everyName && c.url.startsWith(`${NPM}/`))) return { body: { time: { '4.13.5': '2024-01-01T00:00:00Z' }, versions: { '4.13.5': { dist: {} } } } };
       return { status: 404 };
     });
   const npmLock = (packages: Record<string, string>) =>
@@ -197,7 +197,7 @@ describe('scan and inspect with npm malware', () => {
   });
   const NOT_ASKED = /malware list was not asked/;
   const notAsked = (n: number) =>
-    `npm's own malware list was not asked about ${n} package(s): the project uses another registry for them (OSV was asked)`;
+    `npm's own malware list was not asked about ${n} package(s): the project uses another registry for them, or registry settings that deepwatch cannot read (OSV was asked)`;
   const asked = (net: ReturnType<typeof fakeFetch>) => net.calls.filter((c) => c.url === BULK).map((c) => c.body);
 
   it('both fail a version only GitHub calls malware, and say who does', async () => {
@@ -259,6 +259,41 @@ describe('scan and inspect with npm malware', () => {
     assert.deepEqual(asked(closed), []);
     assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(2)]);
     assert.deepEqual(shown.warnings.filter((w) => NOT_ASKED.test(w)), [notAsked(1)]);
+  });
+
+  it('Yarn: sends npm no name from a registry that .yarnrc.yml sets', async () => {
+    // npmjs has all three by name: only the settings tell that they come from elsewhere.
+    const names = ['art-template', '@acme/x', '@open/y'];
+    const lock = [
+      '__metadata:', '  version: 8', '  cacheKey: 10', '',
+      ...names.flatMap((n) => [`"${n}@npm:^4.0.0":`, '  version: 4.13.5', `  resolution: "${n}@npm:4.13.5"`, '  checksum: 10/ab', '  languageName: node', '  linkType: hard', '']),
+    ].join('\n');
+    const corp = "npmRegistryServer: 'https://npm.corp.example'";
+    const cases: Array<[string, string, string[]]> = [
+      ['nothing set', '', names],
+      ['npmjs itself', "npmRegistryServer: 'https://registry.npmjs.org'\n", names],
+      ['one scope', `npmScopes:\n  acme:\n    ${corp}\n`, ['art-template', '@open/y']],
+      ['the default', `${corp}\n`, []],
+      ['the default and a scope, the same', `${corp}\nnpmScopes:\n  acme:\n    ${corp}\n`, []],
+      ['a variable that is not set', "npmRegistryServer: '${CORP_REGISTRY}'\n", []],
+      ['not a URL', "npmRegistryServer: 'npm.corp.example'\n", []],
+      ['a file that cannot be read', `${corp}\n\tx: &a 1\n`, []],
+    ];
+    for (const [what, yarnrc, sent] of cases) {
+      const at = await setup('yarn.lock', lock);
+      await writeFile(join(dirname(at.lockfile), '.yarnrc.yml'), yarnrc);
+      const net = network(() => ({ body: {} }), true);
+      const report = await scan({ ...common(net), ...at });
+      assert.deepEqual(asked(net).flatMap((b) => Object.keys(b as object)).sort(), [...sent].sort(), what);
+      const left = names.length - sent.length;
+      assert.deepEqual(report.warnings.filter((w) => NOT_ASKED.test(w)), left > 0 ? [notAsked(left)] : [], what);
+      for (const n of names) {
+        const one = network(() => ({ body: {} }), true);
+        const shown = await inspect({ ...common(one), cacheDir: at.cacheDir, spec: `${n}@4.13.5`, lockfile: at.lockfile });
+        assert.deepEqual(asked(one), sent.includes(n) ? [{ [n]: ['4.13.5'] }] : [], `inspect, ${what}: ${n}`);
+        assert.equal(shown.warnings.some((w) => NOT_ASKED.test(w)), !sent.includes(n), `inspect, ${what}: ${n}`);
+      }
+    }
   });
 
   it('inspect --registry: asks npmjs nothing and says so', async () => {

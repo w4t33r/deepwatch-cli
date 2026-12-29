@@ -29,7 +29,7 @@ const NAMES_PER_REQUEST = 1000;
 const ADVISORY_URL = /^https:\/\/github\.com\/advisories\/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$/;
 
 export interface NpmjsRules {
-  /** Scopes an .npmrc sends to a private registry (RegistryConfig.privateScopes). */
+  /** Scopes an .npmrc or .yarnrc.yml sends to a private registry (RegistryConfig.privateScopes). */
   privateScopes: readonly string[];
   /** Another registry than npmjs is configured for unscoped names (RegistryConfig.privateDefault). */
   privateDefault: boolean;
@@ -60,7 +60,7 @@ export function askableAtNpmjs<T extends LockedPackage>(pkgs: readonly T[], rule
   const ask = pkgs.filter((p) => isFromNpmjs(p, rules));
   const elsewhere = pkgs.filter((p) => !isFromNpmjs(p, { ...rules, known: () => true })).length;
   if (elsewhere === 0) return { ask, warnings: [] };
-  const why = 'the project uses another registry for them (OSV was asked)';
+  const why = 'the project uses another registry for them, or registry settings that deepwatch cannot read (OSV was asked)';
   return { ask, warnings: [`npm's own malware list was not asked about ${elsewhere} package(s): ${why}`] };
 }
 
