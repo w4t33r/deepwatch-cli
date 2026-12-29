@@ -276,7 +276,8 @@ terminal escape sequences.
 
 A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
 new account: moving to it is a hardening. The provenance repository and workflow are
-read from the attestation the registry links to, and so are the branch and the event; deepwatch does not verify its
+read from the attestation the registry links to, and so are the branch, the event and GitHub's ids of
+the repository and its owner, which tell a renamed repository from another one; deepwatch does not verify its
 signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
