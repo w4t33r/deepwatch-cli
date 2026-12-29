@@ -9,6 +9,7 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ### Fixed
 
+- The version recommended as a fix for several advisories could itself be affected by one of them.
 - `scan` and `inspect --lockfile` tell a version or package that npm never had from a removed
   one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
   signal `never-published` (+60), but is no longer called malware with the advice to rotate

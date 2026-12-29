@@ -1,4 +1,4 @@
-import { fixedVersions } from './advisories/osv.ts';
+import { fixedVersions, isAffected } from './advisories/osv.ts';
 import { bestCvss, type Cvss } from './advisories/cvss.ts';
 import type { Advisory, GhsaSeverity } from './advisories/types.ts';
 import { InputError } from './errors.ts';
@@ -165,6 +165,7 @@ export function rateAdvisory(
   intel: Intel | undefined,
 ): RatedAdvisory {
   const out: RatedAdvisory = { id: adv.id, cves: adv.cves, malicious: adv.malicious };
+  RATED.set(out, { adv, name: pkg.name });
   if (adv.summary !== undefined) out.summary = adv.summary;
   if (adv.severity !== undefined) out.severity = adv.severity;
   const fix = nearestFix(pkg.version, fixedVersions(adv, pkg.name));
@@ -274,14 +275,23 @@ export function remaining(f: Finding): Finding {
   };
 }
 
-/** The highest of the per-advisory fixes, if every advisory has one (malware never does). */
+/** The advisory behind a rating and the package it is about: its ranges are not in the report. */
+const RATED = new WeakMap<RatedAdvisory, { adv: Advisory; name: string }>();
+
+/**
+ * The lowest of the per-advisory fixes that no advisory affects, if every advisory has one
+ * (malware never does). A later range of one may hold the version that fixes another.
+ */
 function fixForAll(rated: readonly RatedAdvisory[]): string | undefined {
-  let best: string | undefined;
-  for (const a of rated) {
-    if (a.fix === undefined) return undefined;
-    if (best === undefined || (compareVersions(a.fix, best) ?? 0) > 0) best = a.fix;
-  }
-  return best;
+  const own = rated.flatMap((a) => a.fix ?? []);
+  if (own.length < rated.length) return undefined;
+  const highest = own.reduce((a, b) => ((compareVersions(b, a) ?? 0) > 0 ? b : a), own[0] as string);
+  const known = rated.flatMap((a) => RATED.get(a) ?? []);
+  return known
+    .flatMap(({ adv, name }) => fixedVersions(adv, name))
+    .filter((v) => (compareVersions(v, highest) ?? -1) >= 0)
+    .sort((a, b) => compareVersions(a, b) ?? 0)
+    .find((v) => !known.some(({ adv, name }) => isAffected(adv, name, v)));
 }
 
 function compare(a: string, b: string): number {
