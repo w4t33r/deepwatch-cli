@@ -367,7 +367,7 @@ describe('allowedRegistries', () => {
       assert.doesNotMatch(warnings.join(), /s3cret/);
     }
     await writeFile(join(dir, '.npmrc'), '');
-    assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], warnings: [] }, 'npm does not read it');
+    assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], privateDefault: false, warnings: [] }, 'npm does not read it');
     await yarnrc("npmRegistryServer: 'https://registry.npmjs.org'\n");
     assert.deepEqual((await read('yarn.lock')).warnings, []);
     for (const [text, warning] of [["npmRegistryServer: '${NONE}'", /uses \$\{NONE\}, which is not set/], ['npmRegistryServer: *a', /its registries are not trusted/]] as const) {

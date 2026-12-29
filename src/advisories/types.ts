@@ -19,6 +19,8 @@ export interface Advisory {
   malicious: boolean;
   /** npm packages this advisory affects, with the versions that fix it. */
   npm: Array<{ name: string; fixed: string[]; affected?: AffectedRange[] }>;
+  /** GitHub calls it malware and OSV does not (advisories/npm.ts). Absent for an OSV advisory. */
+  source?: 'github';
 }
 
 /** From `introduced` up to, but not including, `fixed`, or up to and including `last`. */

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 
+import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
@@ -136,7 +137,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
   const step = opts.onProgress ?? (() => {});
   step(`Looking up ${registry.length} packages`);
-  const [listed, facts, confusion] = await Promise.all([
+  const [fromOsv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -152,12 +153,18 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       ...(opts.http && { http: opts.http }),
     }),
   ]);
+  // After the registry check, which tells whether npmjs has a package the lockfile gives no URL for.
+  const known = (id: string) => facts.facts.has(id);
+  const npmjs = askableAtNpmjs(registry.filter(trusted), { ...config, known });
+  const npm = await queryNpmMalware(npmjs.ask, opts.http);
+  const listed = addNpmMalware(fromOsv, npm);
+  // After both malware sources: either may list a placeholder.
   // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
   const { osv, warnings: placeholders } =
     opts.content === false || opts.offline
       ? { osv: listed, warnings: [] }
       : await withoutPlaceholders(listed, registry.filter(trusted), { ...(opts.http && { http: opts.http }), entries: parsed.entries });
-  warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
+  warnings.push(...facts.warnings, ...confusion.warnings, ...npmjs.warnings, ...npm.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { rank: number[] }> = [];
   for (const [id, f] of facts.facts) {

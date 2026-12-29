@@ -50,6 +50,7 @@ function registry(ageHours: number, override: (c: Call) => Reply | undefined = (
     const special = override(call);
     if (special) return special;
     if (call.url === `${OSV}/v1/querybatch`) return { body: { results: [{}] } };
+    if (call.url === `${NPM}/-/npm/v1/security/advisories/bulk`) return { body: {} };
     if (call.method === 'HEAD' && call.url === `${NPM}/lib/-/lib-1.0.1.tgz`) {
       return { headers: { 'last-modified': hoursAgo(ageHours).toUTCString() } };
     }

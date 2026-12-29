@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
+import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
@@ -27,7 +28,7 @@ import {
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { allowedText, badge, ratingText, signalText } from './report.ts';
+import { advisoryUrl, allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
 import { buildFindings, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
@@ -163,18 +164,28 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
   const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
-  const [known, found, confusion] = await Promise.all([
+  const [fromOsv, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
-  // As a scan does.
+  const raw = typeof found.facts === 'object' ? found.facts : undefined;
+  // Asked when a scan of this lockfile would ask, and warned about when it would warn.
+  const rules = {
+    privateScopes: lock?.privateScopes ?? [],
+    privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
+    known: () => raw !== undefined && raw.neverPublished !== 'package',
+  };
+  const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [lock?.pkg ?? pkg], rules);
+  const npm = await queryNpmMalware(npmjs.ask, opts.http);
+  const listed = addNpmMalware(fromOsv, npm);
+  // As a scan does, after both malware sources.
   const { osv, warnings: placeholders } =
     opts.content === false || opts.offline || lock?.signals.some(isUrlSignal)
-      ? { osv: known, warnings: [] }
-      : await withoutPlaceholders(known, [locked], { ...http, ...(lock?.entries.length && { entries: lock.entries }) });
-  warnings.push(...confusion.warnings, ...placeholders);
-  const facts = typeof found.facts === 'object' ? settle(found.facts, known.byPackage.has(id)) : undefined;
+      ? { osv: listed, warnings: [] }
+      : await withoutPlaceholders(listed, [locked], { ...http, ...(lock?.entries.length && { entries: lock.entries }) });
+  warnings.push(...confusion.warnings, ...npmjs.warnings, ...npm.warnings, ...placeholders);
+  const facts = raw && settle(raw, listed.byPackage.has(id));
   let status: Inspection['registry']['status'] = facts?.removed
     ? 'removed'
     : facts && !facts.neverPublished
@@ -321,6 +332,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     })),
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
+    privateDefault: config.privateDefault,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
     signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
   };
@@ -477,8 +489,8 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
   for (const a of advisories) {
     const head = `${a.id}${a.malicious ? ' MALWARE' : ''}`;
     out.push(`  ${clean(head)}: ${clean(a.summary ?? '', 100)}`);
-    out.push(`    https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`);
-    if (!a.malicious) out.push(`    ${clean(ratingText(a))}`);
+    out.push(`    ${clean(advisoryUrl(a))}`);
+    if (!a.malicious || a.source !== undefined) out.push(`    ${clean(ratingText(a))}`);
   }
 
   out.push('', c.bold('Contents'));

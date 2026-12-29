@@ -98,12 +98,24 @@ describe('isEmptyPackage', () => {
   });
 });
 
-describe('a placeholder that OSV calls malware', () => {
-  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean; offline?: boolean; second?: object } = {}) {
+/** Which sources call every version of `fs` malware. */
+type By = 'osv' | 'npm' | 'both';
+const GHSA = 'GHSA-2222-3333-4444';
+/** The answers of the two malware sources; undefined for any other URL. */
+function advisories(url: string, by: By): { body: unknown } | undefined {
+  if (url.endsWith('/v1/querybatch')) return { body: { results: [by === 'npm' ? {} : { vulns: [{ id: 'MAL-1' }] }] } };
+  if (url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
+  if (url !== `${NPM}/-/npm/v1/security/advisories/bulk`) return undefined;
+  const entry = { url: `https://github.com/advisories/${GHSA}`, title: 'Malware in fs', vulnerable_versions: '>=0', cwe: ['CWE-506'] };
+  return { body: by === 'osv' ? {} : { fs: [entry] } };
+}
+
+describe('a placeholder that is called malware', () => {
+  async function both(served: Uint8Array | undefined, over: { by?: By; integrity?: string | null; resolved?: string; version?: string; content?: boolean; offline?: boolean; second?: object } = {}) {
     const version = over.version ?? VERSION;
     const net = fakeFetch((c) => {
-      if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
-      if (c.url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
+      const listed = advisories(c.url, over.by ?? 'osv');
+      if (listed) return listed;
       if (c.method === 'HEAD') return { status: 200, headers: { 'last-modified': 'Tue, 23 Aug 2016 17:56:58 GMT' } };
       if (c.url.endsWith('.tgz')) return served ? { bytes: served } : { status: 503 };
       if (c.url === `${NPM}/fs`) {
@@ -113,8 +125,8 @@ describe('a placeholder that OSV calls malware', () => {
     });
     const dir = await tempDir();
     const lockfile = join(dir, 'package-lock.json');
-    const integrity = over.integrity ?? sri(served ?? EMPTY);
-    const entry = { version, resolved: over.resolved ?? URL.replace(VERSION, version), integrity };
+    const integrity = over.integrity === undefined ? sri(served ?? EMPTY) : over.integrity;
+    const entry = { version, resolved: over.resolved ?? URL.replace(VERSION, version), ...(integrity !== null && { integrity }) };
     await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry, ...(over.second && { 'node_modules/b/node_modules/fs': over.second }) } }));
     const common = {
       lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'),
@@ -124,13 +136,39 @@ describe('a placeholder that OSV calls malware', () => {
     const single = await inspect({ ...common, spec: `fs@${version}` });
     const scanned = report.findings.some((f) => f.malicious);
     assert.equal(single.finding?.malicious ?? false, scanned, 'inspect and scan agree');
-    return { malicious: scanned, failing: report.summary.failing, warnings: report.warnings.join('\n'), calls: net.calls.map((c) => c.url) };
+    const cleared = (list: string[]) => list.filter((w) => w.includes('is an empty placeholder'));
+    assert.deepEqual(cleared(single.warnings), cleared(report.warnings), 'and say the same');
+    return { malicious: scanned, cleared: cleared(report.warnings), failing: report.summary.failing, warnings: report.warnings.join('\n'), calls: net.calls.map((c) => c.url) };
   }
 
   it('is not malware once its tarball is known to be empty, and a warning says so', async () => {
     const got = await both(EMPTY);
     assert.deepEqual([got.malicious, got.failing], [false, 0]);
     assert.match(got.warnings, /fs@0\.0\.1-security is an empty placeholder with no code, so MAL-1 is not applied/);
+  });
+
+  it('is not malware either when npm lists it, alone or with OSV, and the warning has the advisory id', async () => {
+    for (const [by, id] of [['npm', GHSA], ['both', 'MAL-1']] as const) {
+      const got = await both(EMPTY, { by });
+      assert.deepEqual([got.malicious, got.failing, got.cleared.length], [false, 0, 1], by);
+      assert.ok(got.cleared[0]?.includes(` so ${id} is not applied`), got.cleared[0]);
+    }
+  });
+
+  it('stays malware without a hash or with other contents, whichever source lists it', async () => {
+    const evil = tgz({ ...files({ scripts: { postinstall: 'node x.js' } }), 'x.js': '1' });
+    const second = { version: VERSION, resolved: URL };
+    for (const by of ['osv', 'npm', 'both'] as const) {
+      const kept = {
+        'no hash': await both(EMPTY, { by, integrity: null }),
+        'a second copy without a hash': await both(EMPTY, { by, second }),
+        'other contents': await both(evil, { by }),
+        'the hash of other contents': await both(EMPTY, { by, integrity: sri(evil) }),
+      };
+      for (const [label, got] of Object.entries(kept)) {
+        assert.deepEqual([got.malicious, got.failing, got.cleared], [true, 1, []], `${label}, ${by}`);
+      }
+    }
   });
 
   it('stays malware when the version number is all it has in common', async () => {
@@ -212,12 +250,12 @@ describe('withoutPlaceholders', () => {
 
 describe('a placeholder in a yarn.lock, which records no hash of the tarball', () => {
   const lock = `__metadata:\n  version: 8\n  cacheKey: 10\n\n"fs@npm:${VERSION}":\n  version: ${VERSION}\n  resolution: "fs@npm:${VERSION}"\n  checksum: 10/${'a'.repeat(128)}\n  languageName: node\n  linkType: hard\n`;
-  const run = async () => {
+  const run = async (by: By) => {
     const dir = await tempDir();
     for (const [name, text] of Object.entries({ 'yarn.lock': lock, 'package.json': `{"dependencies":{"fs":"${VERSION}"}}` })) await writeFile(join(dir, name), text);
     const net = fakeFetch((c) => {
-      if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
-      if (c.url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
+      const listed = advisories(c.url, by);
+      if (listed) return listed;
       if (c.method === 'HEAD') return { status: 200, headers: { 'last-modified': 'Tue, 23 Aug 2016 17:56:58 GMT' } };
       if (c.url === `${NPM}/fs`) return { body: { time: { [VERSION]: '2016-08-23T17:56:58Z' }, versions: { [VERSION]: { name: 'fs', version: VERSION, dist: {} } } } };
       return c.url.endsWith('.tgz') ? { bytes: EMPTY } : { status: 404 };
@@ -229,6 +267,6 @@ describe('a placeholder in a yarn.lock, which records no hash of the tarball', (
   };
 
   it('stays malware: settings outside the project may name another registry', async () => {
-    assert.equal(await run(), 'malware');
+    for (const by of ['osv', 'npm', 'both'] as const) assert.equal(await run(by), 'malware', by);
   });
 });

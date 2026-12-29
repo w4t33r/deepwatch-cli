@@ -13,7 +13,7 @@ import { readTgz, TarError } from './tar.ts';
 
 /**
  * npm keeps some names as an empty package, version `0.0.1-security`: the name of a removed
- * package, or one that is easily asked for by mistake (`fs`, `http`). OSV may call every
+ * package, or one that is easily asked for by mistake (`fs`, `http`). OSV or GitHub may call every
  * version of such a name malware, the empty one included, and many lockfiles have it.
  *
  * Anyone can publish a version with that number, so the number proves nothing. The tarball
@@ -46,7 +46,10 @@ export interface PlaceholderOptions {
   entries?: readonly PlaceholderCopy[];
 }
 
-/** `osv` without the malware advisories of verified placeholders, and a warning that names them. */
+/**
+ * `osv` without the malware advisories of verified placeholders, and a warning that names them.
+ * `osv` must have npm's advisories in it already (`addNpmMalware`): added later, they would stay.
+ */
 export async function withoutPlaceholders(
   osv: OsvResult,
   pkgs: readonly LockedPackage[],
@@ -64,7 +67,7 @@ export async function withoutPlaceholders(
     const rest = ids.filter((a) => !isMalware(a));
     if (rest.length > 0) byPackage.set(id, rest);
     else byPackage.delete(id);
-    const left = ids.filter(isMalware).join(', ');
+    const left = [...new Set(ids.filter(isMalware).map((a) => osv.advisories.get(a)?.id ?? a))].join(', ');
     return [`${clean(id, 80)} is an empty placeholder with no code, so ${left} is not applied; the dependency does nothing and can be removed`];
   });
   return { osv: { ...osv, byPackage }, warnings: warnings.flat() };

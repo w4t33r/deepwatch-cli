@@ -92,7 +92,7 @@ export function signalText(s: Pick<Signal, 'text' | 'strength'>): string {
 
 /** `CVSS 7.5 HIGH, EPSS 0.12%, in CISA KEV since 2021-12-10`; missing numbers are named. */
 export function ratingText(a: RatedAdvisory): string {
-  if (a.malicious) return 'malware';
+  if (a.malicious) return a.source === 'github' ? 'malware according to GitHub, not OSV' : 'malware';
   const delta = a.epssDelta30d ?? 0;
   return [
     a.cvss ? cvssText(a.cvss.score, a.cvss.nomenclature) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
@@ -101,6 +101,12 @@ export function ratingText(a: RatedAdvisory): string {
       : 'no EPSS score',
     ...(a.kev ? [`in CISA KEV since ${clean(a.kev.dateAdded, 20)}${a.kev.knownRansomware ? ', used by ransomware' : ''}`] : []),
   ].join(', ');
+}
+
+/** The page of an advisory, at the database that has it. */
+export function advisoryUrl(a: Pick<RatedAdvisory, 'id' | 'source'>): string {
+  const base = a.source === 'github' ? 'https://github.com/advisories' : 'https://osv.dev/vulnerability';
+  return `${base}/${encodeURIComponent(a.id)}`;
 }
 
 /** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number; `CVSS-B 9.3 CRITICAL` for 4.0. */
