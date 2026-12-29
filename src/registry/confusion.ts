@@ -187,7 +187,7 @@ function likelyVersions(locked: string, doc: unknown, versions: readonly string[
   const found = new Set<unknown>([versions.includes(locked) ? locked : undefined, tags['latest']]);
   for (const range of ranges) {
     found.add(range.at(-1));
-    found.add(range.findLast((v) => !v.includes('-')));
+    found.add(range.filter((v) => !v.includes('-')).at(-1));
   }
   return [...found].filter((v) => typeof v === 'string');
 }
