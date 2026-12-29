@@ -16,6 +16,11 @@ function parse(version: string): Parsed | undefined {
   };
 }
 
+/** `1.0.0-rc.1`, but not `1.0.0+build-1`. */
+export function isPrerelease(version: string): boolean {
+  return (parse(version)?.pre.length ?? 0) > 0;
+}
+
 /** Negative, zero or positive like a sort comparator; undefined if either is not semver. */
 export function compareVersions(a: string, b: string): number | undefined {
   const pa = parse(a);

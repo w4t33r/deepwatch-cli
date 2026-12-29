@@ -47,7 +47,7 @@ export interface ContentResult {
 const CACHE_FILE = 'content.json';
 /**
  * 6: signals have a strength (tiers.ts); hidden names and evaluated answers of a server count,
- * and agent settings that only list permissions do not (runtime.ts).
+ * and agent settings that only list permissions (runtime.ts) or a renamed executable do not.
  */
 const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
@@ -171,7 +171,8 @@ export function integrityMismatch(bytes: Uint8Array, integrity: string | undefin
   const order = ['sha512', 'sha384', 'sha256', 'sha1'];
   const hashes = integrity
     .split(/\s+/)
-    .map((h) => /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/=]+)$/.exec(h))
+    // Options (`?...`) change nothing about the hash, and installers compare it.
+    .map((h) => /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/=]+)(?:\?\S*)?$/.exec(h))
     .filter((m): m is RegExpExecArray => m !== null)
     .sort((a, b) => order.indexOf(a[1] as string) - order.indexOf(b[1] as string));
   const best = hashes[0];

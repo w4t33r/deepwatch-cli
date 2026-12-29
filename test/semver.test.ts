@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { compareVersions, isBreakingBump, nearestFix } from '../src/semver.ts';
+import { compareVersions, isBreakingBump, isPrerelease, nearestFix } from '../src/semver.ts';
+
+describe('isPrerelease', () => {
+  it('goes by the prerelease part, not by a hyphen in the build part', () => {
+    assert.equal(isPrerelease('1.0.0-rc.1'), true);
+    assert.equal(isPrerelease('1.0.0'), false);
+    assert.equal(isPrerelease('1.0.0+build-1'), false);
+  });
+});
 
 describe('compareVersions', () => {
   it('orders by major, minor, patch numerically', () => {
