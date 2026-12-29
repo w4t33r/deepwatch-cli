@@ -7,6 +7,11 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Security
+
+- `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
+  read differently than pnpm and Yarn do. Package managers do not write such files.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
