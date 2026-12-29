@@ -32,6 +32,9 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Added
 
+- Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
+  `eval(await res.text())`) or builds code through `Function.constructor` counts as running
+  downloaded code (`runtime-capability-added`, sufficient, first releases included).
 - Code that runs on import is also checked for hidden names: a host or a module name put
   together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
   sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
@@ -67,6 +70,11 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   had is now reported, and so are settings in a folder written with other capitals.
 - An executable with the version in its name (`lib/sharp-linux-x64-0.35.6.node`) no longer
   counts as `new-binary` on every release. One that comes next to the old ones still does.
+- A GitHub repository that was renamed, or whose owner was, is no longer reported as
+  `provenance-source-changed`: the attestation records the ids of both, which stay the same.
+  A repository that went to another owner still is, and a new one under the old name is now.
+  Nor is a workflow that npm's first provenance format wrote with the repository and branch
+  around its path.
 
 ## [0.5.2] - 2026-12-29
 

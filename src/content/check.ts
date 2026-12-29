@@ -46,8 +46,8 @@ export interface ContentResult {
 
 const CACHE_FILE = 'content.json';
 /**
- * 6: signals have a strength (tiers.ts); hidden names count, and agent settings that only
- * list permissions (runtime.ts) or a renamed executable do not.
+ * 6: signals have a strength (tiers.ts); hidden names and evaluated answers of a server count,
+ * and agent settings that only list permissions (runtime.ts) or a renamed executable do not.
  */
 const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;

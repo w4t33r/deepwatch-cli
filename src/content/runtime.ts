@@ -33,6 +33,12 @@ const RULES: Record<RuleKind, RegExp> = {
       `|\\bnew\\s{1,20}Function~\\(~['"]require['"]` +
       `|\\bFunction~\\(~(?:atob|Buffer\\.from)\\b` +
       `|\\.then~\\(~eval~\\)` +
+      // `new Function.constructor('require', code)`: honest code has no reason for the detour.
+      `|\\bFunction~\\.~constructor~\\)?~\\(` +
+      // The answer of a server: `eval(res.data.content)`, `eval(await res.text())`, `eval(JSON.parse(body).code)`.
+      // Not `eval(e.data)`: a worker gets its code that way.
+      `|\\beval~\\(~\\(?~(?:await\\s{1,20})?(?:res|resp|response|r|reply|answer|result)(?:\\.data)?\\.(?:data|body|content|code|text|cookie|payload)\\b` +
+      `|\\beval~\\(~JSON\\.parse~\\(` +
       // A shell command that decodes its payload: `echo ... | base64 --decode | bash`.
       `|\\bbase64\\s{1,20}(?:-d|-D|--decode)\\b`,
   ),
