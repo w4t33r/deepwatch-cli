@@ -8,7 +8,7 @@ Checks your lockfile **before** you install: what to fix first, and which packag
 it was just hijacked. For npm, pnpm, Yarn and Bun.
 
 ```sh
-npx deepwatch-cli@0.6.1 scan
+npx deepwatch-cli@0.6.2 scan
 ```
 
 Vulnerability scanners know what someone has already reported. A package taken over an hour
@@ -35,7 +35,7 @@ deepwatch is young (0.x): the report format may still change between minor versi
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.6.1 scan          # run once, without installing
+npx deepwatch-cli@0.6.2 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -43,7 +43,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.6.1`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.6.2`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -58,7 +58,7 @@ deepwatch --version
 ```
 
 ```
-deepwatch 0.6.1  package-lock.json
+deepwatch 0.6.2  package-lock.json
 
   ✔ Lockfile    6 packages, no sign of tampering
   ✖ Advisories  4 packages with known problems: 2 with malware
@@ -130,7 +130,7 @@ which scanner runs. In GitHub Actions:
 - uses: actions/setup-node@v7
   with:
     node-version: '24'
-- run: npx --yes deepwatch-cli@0.6.1 scan "$GITHUB_WORKSPACE"
+- run: npx --yes deepwatch-cli@0.6.2 scan "$GITHUB_WORKSPACE"
   working-directory: ${{ runner.temp }}
 - run: npm ci
 ```
@@ -138,7 +138,7 @@ which scanner runs. In GitHub Actions:
 Or as one step after the checkout, without Node to set up:
 
 ```yaml
-- uses: w4t33r/deepwatch-cli@<commit SHA>   # v0.6.1
+- uses: w4t33r/deepwatch-cli@<commit SHA>   # v0.6.2
 ```
 
 [GitHub Action](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/github-action.md#github-action) has its inputs, and says why to pin the commit.

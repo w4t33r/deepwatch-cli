@@ -75,10 +75,10 @@ to the root of the repository, with variables from `.env.yarn` and the files tha
 `injectEnvironmentFiles` names. A setting there that names a registry but cannot be read for sure
 is an error too (exit `2`): a variable that is not set, a file in UTF-16, a `.yarnrc` in which a
 line is not one whole setting (Yarn can read that in more than one way), an `.npmrc` for npm that
-names another settings file, or a package from a registry with a prefix of its own in
-`pnpm-workspace.yaml`. With Yarn 1, a file that cannot be read as text is a warning, and its
-registries are not trusted. A setting of pnpm or Bun that may name a registry and that deepwatch
-does not know is a warning. When a script runner hands the project's own setting on as
+sets `userconfig`, `globalconfig` or a `prefix` whose folder has npm settings, or a package from a
+registry with a prefix of its own in `pnpm-workspace.yaml`. With Yarn 1, a file that cannot be
+read as text is a warning, and its registries are not trusted. A setting of pnpm or Bun that may
+name a registry and that deepwatch does not know is a warning. When a script runner hands the project's own setting on as
 `$npm_config_registry`, as `npm run` does, it still counts as the project's.
 
 The same files can set a proxy, which then sees every download while the URLs stay those of npmjs.
@@ -86,6 +86,9 @@ Together with TLS checks turned off (`strict-ssl=false`), an own certificate aut
 or a registry over `http://`, that is an error (exit `2`); a proxy or weaker TLS alone is a
 warning, and so is npmjs or yarnpkg over `http://`. If you need both, set them in your own npm
 settings or in the environment.
+
+On Windows, deepwatch opens no network path (`\\server\share`) that these files name. Where npm
+or Yarn would read settings there, that is an error (exit `2`).
 
 They can also put the package manager's cache or store in a folder of the project (`cache`,
 `store-dir`, `storeDir`, `cache-folder`, `cacheFolder`, `globalFolder`, `BUN_INSTALL_CACHE_DIR`

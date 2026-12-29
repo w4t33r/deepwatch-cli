@@ -11,7 +11,7 @@ import type { Installer, ParsedLockfile } from './index.ts';
 import { describeNetwork, networkSetting, networkSettings, type NetworkSetting } from './network.ts';
 import { namedRegistries } from './registry-files.ts';
 import {
-  corepackProblems, inProject, isNoFolder, listsFolder, lockfileWarnings, namesFolder, namesLockfile, switchesLockfile, type FolderSetting, type Project,
+  corepackProblems, inProject, isNoFolder, isOnOtherComputer, listsFolder, lockfileWarnings, namesFolder, namesLockfile, switchesLockfile, type FolderSetting, type Project,
 } from './storage.ts';
 import { DEFAULT_REGISTRIES, normalizeBase } from './tamper.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
@@ -124,9 +124,11 @@ export async function allowedRegistries(
   const user: Setting[] = [];
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
   if (userconfig && resolve(userconfig) !== join(root, '.npmrc')) {
-    const { settings, scopes: named, network: connection, folders: stores, problem } = await readNpmrc(userconfig, userconfig, env);
+    const npmrc = await readNpmrc(userconfig, userconfig, env);
+    const { settings, scopes: named, network: connection, folders: stores } = npmrc;
     for (const scope of named) scopes.push(scope);
     const own = handed.userconfig(resolve(userconfig));
+    const problem = npmrc.problem ?? (own && installer === 'npm' ? await otherConfig(npmrc, root, basename(userconfig), homeOf(env)) : undefined);
     if (problem !== undefined) {
       if (own && readsNpmrc(installer)) throw new InputError(`${problem}; deepwatch cannot tell where the packages come from`);
       warnings.push(`${problem}; its registries are not trusted`);
@@ -386,13 +388,16 @@ async function projectSettings(
     if (typeof text === 'string') yarnrcs.push({ file: label(file), folder, text });
     else if (text) cannotTell(text.problem);
   }
-  const injected = yarnrcs.flatMap(({ file, folder, text }) => injectedFiles(text, env, file).map((path) => resolve(folder, path)));
+  const injected = yarnrcs.flatMap(({ file, folder, text }) => injectedFiles(text, env, file).map((path) => {
+    const at = resolve(folder, path);
+    return isOnOtherComputer(at, root) ? cannotTell(`${file}: injectEnvironmentFiles names a file on another computer`) : at;
+  }));
   const envs = await envsOf(installer, root, env, injected);
   for (const folder of new Set(folders)) {
     const file = join(folder, '.npmrc');
     for (const vars of envs) {
       const npmrc = await readNpmrc(file, label(file), vars);
-      const problem = npmrc.problem ?? (installer === 'npm' ? await otherConfig(npmrc, root, label(file)) : undefined);
+      const problem = npmrc.problem ?? (installer === 'npm' ? await otherConfig(npmrc, root, label(file), home) : undefined);
       if (problem !== undefined && readsNpmrc(installer)) cannotTell(problem);
       if (problem !== undefined && installer === 'yarn1') warnings.push(`${problem}; its registries are not trusted`);
       settings.push(...npmrc.settings);
@@ -578,10 +583,17 @@ async function workspaceList(file: string): Promise<unknown> {
 }
 
 /** Another file with settings that npm goes on to read because this .npmrc says so. */
-async function otherConfig({ moved, prefix }: Npmrc, root: string, file: string): Promise<string | undefined> {
+async function otherConfig({ moved, prefixes }: Npmrc, root: string, file: string, home: string): Promise<string | undefined> {
   if (moved !== undefined) return `${file} sets ${moved}, another file with settings`;
-  if (prefix === undefined || !(await exists(resolve(root, prefix, 'etc/npmrc')))) return undefined;
-  return `${file} sets prefix, a folder with settings of its own`;
+  const places = new Set(prefixes);
+  // Each one is a question to the disk.
+  if (places.size > 100) return `${file} sets prefix to more than 100 folders`;
+  for (const prefix of places) {
+    const folder = /^~[\\/]/.test(prefix) ? resolve(home, prefix.slice(2)) : resolve(root, prefix);
+    if (isOnOtherComputer(folder, root)) return `${file} sets prefix, a folder on another computer that may have settings of its own`;
+    if (await exists(join(folder, 'etc/npmrc'))) return `${file} sets prefix, a folder with settings of its own`;
+  }
+  return undefined;
 }
 
 /** Files that set variables for the package manager: Bun reads them for itself too, which ones depends on NODE_ENV. */
@@ -651,7 +663,7 @@ async function handedOn(root: string, env: Env): Promise<{ registry(base: string
       if (s.scope === undefined && base !== undefined) registries.add(new URL(base).host);
     }
     if (npmrc.moved !== undefined) moved = true;
-    if (npmrc.problem !== undefined || (await otherConfig(npmrc, folder, '.npmrc')) !== undefined) unsure = true;
+    if (npmrc.problem !== undefined || (await otherConfig(npmrc, folder, '.npmrc', homeOf(env))) !== undefined) unsure = true;
     const yarnrc = await readText(join(folder, '.yarnrc'), '.yarnrc');
     if (typeof yarnrc === 'string' ? /registry/i.test(yarnrc) : yarnrc !== undefined) unsure = true;
   }
@@ -694,15 +706,18 @@ interface Npmrc {
   folders: Array<[string, string]>;
   /** `userconfig` or `globalconfig`, when it names another file with settings. */
   moved?: string;
-  /** A folder whose `etc/npmrc` npm reads. */
-  prefix?: string;
+  /** Folders whose `etc/npmrc` npm may read: every `prefix`, because which one counts is up to npm. */
+  prefixes?: string[];
 }
 
 async function readNpmrc(path: string, name: string, env: Env): Promise<Npmrc & { problem?: string }> {
   const text = await readText(path, name);
   const nothing = { settings: [], scopes: [], network: [], hooks: [], folders: [] };
   if (text === undefined) return nothing;
-  return typeof text === 'string' ? npmrcSettings(text, env, name) : { ...nothing, problem: text.problem };
+  if (typeof text !== 'string') return { ...nothing, problem: text.problem };
+  // npm takes them for the end of a line in some places, and leaves out a line that has one in others.
+  if (/[\u2028\u2029]/.test(text)) return { ...nothing, problem: `${name} has a line separator that no editor writes (U+2028 or U+2029)` };
+  return npmrcSettings(text, env, name);
 }
 
 /**
@@ -720,9 +735,7 @@ export function npmrcSettings(text: string, env: Env, file = '.npmrc'): Npmrc {
     inSection ||= /^\s*\[/.test(raw);
     const at = raw.indexOf('=');
     const name = iniText(at < 0 ? raw : raw.slice(0, at));
-    const expanded = expandNpm(name, env);
-    // npm leaves a variable that is not set as it is written.
-    const key = (expanded.missing === undefined ? expanded.text : name).replace(/\[\]$/, '');
+    const key = expandNpm(name, env).asNpm.replace(/\[\]$/, '');
     // A name alone means `true`.
     const written = at < 0 ? 'true' : iniText(raw.slice(at + 1));
     if (namesLockfile(key)) out.folders.push([key, written]);
@@ -731,15 +744,16 @@ export function npmrcSettings(text: string, env: Env, file = '.npmrc'): Npmrc {
       if (written !== 'true') out.folders.push([key, written]);
       else if (!inSection && /^\s*[\w-]+\s*(?:=\s*true\s*)?$/.test(raw)) on.set(key, out.folders.push([key, written]) - 1);
     }
+    // Empty is the current folder, and hides the user's file.
+    if (/^(?:user|global)config$/i.test(key)) out.moved = key.toLowerCase();
+    if (/^prefix$/i.test(key)) (out.prefixes ??= []).push(expandNpm(written, env).asNpm);
     if (at < 0) continue;
     const value = expandNpm(iniText(raw.slice(at + 1)), env);
-    if (/^(?:user|global)config$/i.test(key) && value.text !== '') out.moved = key.toLowerCase();
     if (/^scope$/i.test(key)) {
       if (!inSection) out.scopes = [];
       if (value.missing !== undefined) out.scopes.push(undefined);
       else if (value.text !== '') out.scopes.push(plainScope(value.text));
     }
-    if (/^prefix$/i.test(key) && value.text !== '') out.prefix = value.text;
     if (/cache|store|mirror/i.test(key)) out.folders.push([key, iniText(raw.slice(at + 1))]);
     const connection = networkSetting(file, key, value.missing === undefined ? value.text : `\${${value.missing}}`);
     if (connection) out.network.push(connection);
@@ -778,7 +792,7 @@ function iniText(raw: string): string {
   return text.replace(/\\([;#\\])|[;#].*$/g, (_, escaped?: string) => escaped ?? '').trim();
 }
 
-function expandNpm(text: string, env: Env): { text: string; missing?: string; expanded: boolean } {
+function expandNpm(text: string, env: Env): { text: string; asNpm: string; missing?: string; expanded: boolean } {
   let missing: string | undefined;
   let expanded = false;
   const out = text.replace(/\$\{([^${}?]+)(\?)?\}/g, (_, name: string, optional?: string) => {
@@ -787,7 +801,10 @@ function expandNpm(text: string, env: Env): { text: string; missing?: string; ex
     if (value === undefined && optional === undefined) missing ??= clean(name, 40);
     return value ?? '';
   });
-  return { text: out, expanded, ...(missing !== undefined && { missing }) };
+  // npm leaves a variable that is not set as it is written, and so one with a backslash in front.
+  const asNpm = text.replace(/(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}/g, (all: string, slashes: string, name: string, optional?: string) =>
+    slashes.length % 2 === 1 ? all.slice((slashes.length + 1) / 2) : slashes.slice(slashes.length / 2) + (env[name] ?? (optional === undefined ? `\${${name}}` : '')));
+  return { text: out, asNpm, expanded, ...(missing !== undefined && { missing }) };
 }
 
 /**
