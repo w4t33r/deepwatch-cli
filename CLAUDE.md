@@ -22,7 +22,7 @@ npm run check-pack         # after build: the npm pack contents match the allowl
 npm run gen:popular        # regenerate src/registry/popular.ts from npm-high-impact
 ```
 
-CI (`.github/workflows/ci.yml`) runs, in order: a check that `CHANGELOG.md` has a `## [X.Y.Z]` section for the `package.json` version, `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`. A second job uses the action from the checkout (`uses: ./`), without setting up Node or installing anything.
+CI (`.github/workflows/ci.yml`) runs, in order: a check that `CHANGELOG.md` has a `## [X.Y.Z]` section for the `package.json` version, `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`. The job `other-systems` runs `check` on macOS and Windows. The job `action` uses the action from the checkout (`uses: ./`), without setting up Node or installing anything.
 
 ## TypeScript constraints
 
