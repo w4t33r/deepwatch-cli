@@ -276,7 +276,8 @@ terminal escape sequences.
 
 A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
 new account: moving to it is a hardening. The provenance repository and workflow are
-read from the attestation the registry links to, and so are the branch and the event; deepwatch does not verify its
+read from the attestation the registry links to, and so are the branch, the event and GitHub's ids of
+the repository and its owner, which tell a renamed repository from another one; deepwatch does not verify its
 signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
@@ -308,7 +309,7 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | conclusive |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network, or to both read the host or user name and use the network | sufficient |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
 | Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
 | A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
@@ -337,7 +338,8 @@ only for what an honest release rarely starts doing, in new and changed `.js` fi
 only counts what no file of the previous version did:
 
 - runs decoded or downloaded code (`eval(atob(...))`, `new Function('require', ...)`,
-  `.then(eval)`, `base64 --decode` in a shell command);
+  `.then(eval)`, `eval(res.data)`, `Function.constructor(...)`,
+  `base64 --decode` in a shell command);
 - starts a Node process that outlives it (`detached`);
 - reads tokens or credentials;
 - contacts an address malware uses: Telegram bots, webhook.site, raw pastes and gists,
