@@ -11,8 +11,9 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 - A GitHub repository that was renamed, or whose owner was, is no longer reported as
   `provenance-source-changed`: the attestation records the ids of both, which stay the same.
-  A repository that went to another owner still is, and a new one under the old name is now. Nor is a workflow that npm's
-  first provenance format wrote with the repository and branch around its path.
+  A repository that went to another owner still is, and a new one under the old name is now.
+  Nor is a workflow that npm's first provenance format wrote with the repository and branch
+  around its path.
 
 ## [0.5.2] - 2026-12-29
 
