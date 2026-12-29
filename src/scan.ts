@@ -10,7 +10,7 @@ import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
+import { allowedRegistries, folderWarning, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
@@ -124,6 +124,9 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     const list = other.map((p) => `${p.name}@${p.version} (${p.source})`).join(', ');
     warnings.push(`${other.length} package(s) not from the registry were not checked: ${list}`);
   }
+
+  const folders = folderWarning(parsed, manifest);
+  if (folders !== undefined) warnings.push(folders);
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };

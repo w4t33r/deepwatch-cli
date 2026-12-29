@@ -82,6 +82,11 @@ export function tarballPath(spec: string): string | undefined {
   return path;
 }
 
+/** A folder on disk: `file:vendor/a`, `link:../a`, `./a`; not a tarball. */
+export function isFolderSpec(spec: string): boolean {
+  return /^(?:file:|link:|portal:|\.{0,2}\/|~\/)/.test(spec) && tarballPath(spec) === undefined;
+}
+
 /** A spec the registry answers: a version, range or tag, or an `npm:` alias. */
 export function isRegistrySpec(spec: string): boolean {
   return spec.startsWith('npm:') || (!/[:/]/.test(spec) && tarballPath(spec) === undefined);

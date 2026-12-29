@@ -1,11 +1,11 @@
 import { glob, readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
-import type { DirectEntry, Entry } from './collect.ts';
-import { isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
+import type { DirectEntry, Entry, LockfileData } from './collect.ts';
+import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -332,15 +332,23 @@ const MAX_WORKSPACES = 1000;
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
-): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }> }> {
+): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }>; workspaces: string[] }> {
   const root = dirname(lockfile);
-  const out = { specs: [] as string[], names: [] as string[], pairs: [] as Array<{ name: string; spec: string }> };
+  const out = {
+    specs: [] as string[],
+    names: [] as string[],
+    pairs: [] as Array<{ name: string; spec: string }>,
+    /** Folders of the project's workspaces, relative to the lockfile. */
+    workspaces: [] as string[],
+  };
   const manifest = await readManifest(join(root, 'package.json'), warnings);
   if (!manifest) return out;
   const manifests = [manifest];
   for (const file of await workspaceManifests(root, manifest['workspaces'], warnings)) {
     const workspace = await readManifest(file, warnings);
-    if (workspace) manifests.push(workspace);
+    if (!workspace) continue;
+    manifests.push(workspace);
+    out.workspaces.push(relative(root, dirname(file)).replaceAll('\\', '/'));
   }
   for (const m of manifests) {
     for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
@@ -359,6 +367,23 @@ export async function manifestDeps(
     out.specs.push(...nestedStrings(forced));
   }
   return out;
+}
+
+/**
+ * A warning that names the folders installed as packages, which nothing here reads: those a
+ * package.json asks for, and those an npm lockfile links besides the workspaces.
+ */
+export function folderWarning(
+  lock: Pick<LockfileData, 'links'>,
+  manifest: { pairs: ReadonlyArray<{ name: string; spec: string }>; workspaces: readonly string[] },
+): string | undefined {
+  const own = new Set(manifest.workspaces);
+  const found = new Map<string, string>();
+  for (const { name, folder } of lock.links) if (!own.has(folder)) found.set(name, folder);
+  for (const { name, spec } of manifest.pairs) if (isFolderSpec(spec) && !found.has(name)) found.set(name, spec);
+  if (found.size === 0) return undefined;
+  const list = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => `${name} (${folder})`);
+  return `${found.size} folder(s) installed as packages were not checked, review their files: ${list.join(', ')}`;
 }
 
 async function readManifest(file: string, warnings: string[]): Promise<Record<string, unknown> | undefined> {

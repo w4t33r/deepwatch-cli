@@ -15,6 +15,7 @@ import {
   allowedRegistries,
   DEFAULT_REGISTRIES,
   lockfileSignals,
+  folderWarning,
   manifestDeps,
   namesPackage,
   npmrcRegistries,
@@ -368,5 +369,25 @@ describe('manifestDeps', () => {
     await writeFile(join(dir, 'package.json'), '{ broken');
     assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), []);
     assert.equal(warnings.length, 1);
+  });
+});
+
+describe('folderWarning', () => {
+  it('names folders installed as packages, but not the workspaces', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'packages/one'), { recursive: true });
+    await writeFile(join(dir, 'packages/one/package.json'), JSON.stringify({ dependencies: { up: '../../up', pack: 'file:pack.tgz' } }));
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/*'], dependencies: { v: 'file:vendor/v', one: '*', a: '^1.0.0' } }));
+    const link = (resolved: string) => ({ resolved, link: true });
+    const lock = parseLockfile('package-lock.json', JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': {}, 'node_modules/v': link('vendor/v'), 'node_modules/one': link('packages/one'), 'node_modules/a': link('vendor/a') },
+    }));
+    const manifest = await manifestDeps(join(dir, 'package-lock.json'), []);
+    assert.equal(
+      folderWarning(lock, manifest),
+      '3 folder(s) installed as packages were not checked, review their files: a (vendor/a), up (../../up), v (vendor/v)',
+    );
+    assert.equal(folderWarning({ links: [] }, { pairs: [{ name: 'a', spec: '^1.0.0' }], workspaces: [] }), undefined);
   });
 });

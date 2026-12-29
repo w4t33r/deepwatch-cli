@@ -7,6 +7,11 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Added
+
+- Warnings for what a scan does not check: folders installed as packages (`file:vendor/x`, npm
+  links that are not workspaces), and a lockfile in which no package has an integrity hash.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

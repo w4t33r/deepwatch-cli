@@ -38,6 +38,8 @@ export interface LockfileData {
    * records no roots: there the tarball URL must name the package.
    */
   direct: DirectEntry[];
+  /** Folders installed as packages (npm `link` entries, workspaces included): name and folder. */
+  links: Array<{ name: string; folder: string }>;
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }
@@ -72,6 +74,7 @@ export class PackageCollector {
   readonly #specs = new Set<string>();
   readonly #direct = new Set<string>();
   readonly #directEntries: DirectEntry[] = [];
+  readonly #links: LockfileData['links'] = [];
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -117,6 +120,11 @@ export class PackageCollector {
     this.#direct.add(typeof spec === 'string' ? realName(name, spec) : name);
   }
 
+  /** Record a folder installed as a package. */
+  link(name: string, folder: string): void {
+    this.#links.push({ name, folder });
+  }
+
   /** Record which entry a dependency of the project gets. */
   directEntry(name: string, spec: unknown, to: string | undefined): void {
     if (typeof spec === 'string' && to !== undefined) this.#directEntries.push({ name, spec, to });
@@ -144,6 +152,7 @@ export class PackageCollector {
       specs: new Set(this.#specs),
       directNames: new Set(this.#direct),
       direct: [...this.#directEntries],
+      links: [...this.#links],
       ...(this.#graph && { graph: this.#graph }),
     };
   }

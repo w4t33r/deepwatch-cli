@@ -428,7 +428,7 @@ which is also how some malware fetches its payload from outside the registry.
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
 source and of the name apply to it. Yarn 1 records no roots, but there the tarball URL must
 name the package. A git repository is compared by host and path, not by commit, and local
-folders are not checked: their files are in the repository. Text from the lockfile, the
+folders are only named in a warning: their files are in the repository. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
 ## Typosquatting
