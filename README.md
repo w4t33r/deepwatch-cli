@@ -560,13 +560,22 @@ somebody else. These findings alone do not fail
 
 ## In CI
 
-Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
+Run deepwatch before installing dependencies, from an empty folder outside the project, and keep
+the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.5.2 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.5.2 scan --offline --json report.json   # finds the lockfile
+set -e                                           # stop at the first command that fails
+project="$PWD"
+cd "$(mktemp -d)"
+npx --yes deepwatch-cli@0.5.2 update             # once a day, or when the cache is empty
+npx --yes deepwatch-cli@0.5.2 scan "$project" --offline --json "$project/report.json"
+cd "$project"
 npm ci                                           # only runs if the scan passed
 ```
+
+Inside the project, `npx` follows the project's own npm settings and installed packages, so the
+project would have a say in which scanner runs. With a folder as argument, `scan` finds the
+lockfile in it. `--yes` lets `npx` download deepwatch without asking.
 
 In GitHub Actions:
 
@@ -580,7 +589,8 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.5.2 scan --json report.json
+- run: npx --yes deepwatch-cli@0.5.2 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
+  working-directory: ${{ runner.temp }}   # outside the project, see above
 - run: npm ci
 ```
 
@@ -613,7 +623,11 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - run: npx deepwatch-cli@0.5.2 scan --sarif deepwatch.sarif
+  - uses: actions/setup-node@v7
+    with:
+      node-version: '24'
+  - run: npx --yes deepwatch-cli@0.5.2 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
+    working-directory: ${{ runner.temp }}
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''
     with:
