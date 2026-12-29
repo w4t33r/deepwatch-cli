@@ -6,6 +6,7 @@ import type { Intel } from './intel/cache.ts';
 import { enrichCve, type CveIntel } from './intel/enrich.ts';
 import { compareVersions, nearestFix } from './semver.ts';
 import { clean } from './text.ts';
+import { hijackOf, hijackRank, hijackScore, isSuspect, type Hijack } from './tiers.ts';
 import type { LockedPackage, Signal } from './types.ts';
 
 export interface RatedAdvisory {
@@ -47,7 +48,9 @@ export interface Finding {
   epss?: number;
   /** Lockfile problems and registry hijack signals (new install script, fresh release, ...). */
   signals: Signal[];
-  /** Sum of the signal points, capped at 100: a heuristic of deepwatch, not a CVSS score. */
+  /** What the signals say together (tiers.ts); absent when none of them counts. */
+  hijack?: Hijack;
+  /** @deprecated Sum of the signal points, capped at 100. Decides nothing since 0.6.0, and goes in 0.7.0: use `hijack`. */
   hijackScore: number;
   malicious: boolean;
   kev: boolean;
@@ -79,9 +82,6 @@ export interface Finding {
 /** `cvss:7` and `epss:0.1` also fail on everything that `suspect` does. */
 export type FailOn = 'none' | 'malware' | 'kev' | 'suspect' | `cvss:${number}` | `epss:${number}`;
 
-/** Hijack score at which `--fail-on suspect` fails: two strong signals, or a removal. */
-export const SUSPECT_THRESHOLD = 50;
-
 /** `--fail-on`: none | malware | kev | suspect | cvss:<0.1-10> | epss:<0-1>. */
 export function parseFailOn(value: string): FailOn {
   if (value === 'none' || value === 'malware' || value === 'kev' || value === 'suspect') return value;
@@ -102,7 +102,7 @@ export function limitOf(failOn: FailOn): { metric: 'cvss' | 'epss'; min: number 
 }
 
 export function isFailing(
-  f: Pick<Finding, 'malicious' | 'kev' | 'hijackScore'> & { advisories: readonly RatedAdvisory[] },
+  f: Pick<Finding, 'malicious' | 'kev' | 'hijack'> & { advisories: readonly RatedAdvisory[] },
   failOn: FailOn,
 ): boolean {
   if (failOn === 'none') return false;
@@ -110,7 +110,7 @@ export function isFailing(
   if (failOn === 'malware') return false;
   if (f.kev) return true;
   if (failOn === 'kev') return false;
-  if (f.hijackScore >= SUSPECT_THRESHOLD) return true;
+  if (isSuspect(f.hijack)) return true;
   return f.advisories.some((a) => meetsLimit(a, failOn));
 }
 
@@ -154,6 +154,25 @@ export function unjudged(findings: readonly Finding[], failOn: FailOn): string[]
   return [`no ${limit.metric.toUpperCase()} score, so --fail-on ${failOn} could not judge: ${shown}${more}`];
 }
 
+/** The score from which `suspect` failed before 0.6.0. */
+const OLD_LIMIT = 50;
+
+/**
+ * Until `hijackScore` goes, a warning about the packages it would have failed and the
+ * signals do not: a policy must not let more through than before without saying so.
+ */
+export function noLongerFailing(findings: readonly Finding[], failOn: FailOn): string[] {
+  if (failOn === 'none' || failOn === 'malware' || failOn === 'kev') return [];
+  const passed = findings.filter((f) => !f.failing && remaining(f).hijackScore >= OLD_LIMIT).map((f) => `${f.name}@${f.version}`);
+  if (passed.length === 0) return [];
+  const shown = passed.slice(0, 5).map((p) => clean(p, 120)).join(', ');
+  const more = passed.length > 5 ? ` and ${passed.length - 5} more` : '';
+  return [
+    `before 0.6.0, --fail-on ${failOn} also failed on ${shown}${more}: their signals are now only reported, ` +
+      'because their strength decides and not the sum of their points',
+  ];
+}
+
 /**
  * What the public sources say about one advisory for one installed package: CVSS (how bad),
  * EPSS (how likely to be exploited) and CISA KEV (already exploited). They answer different
@@ -190,7 +209,7 @@ export function rateAdvisory(
 
 /**
  * Every package that has advisories or signals, most serious first: malware, KEV, then the
- * hijack score, CVSS and EPSS, each one only deciding between equals of the one before.
+ * hijack signals, CVSS and EPSS, each one only deciding between equals of the one before.
  * `signals` maps `name@version` to its lockfile and registry signals.
  */
 export function buildFindings(
@@ -234,11 +253,11 @@ function ofAdvisory(a: RatedAdvisory): number[] {
 
 function ofFinding(f: Finding): number[] {
   const severity = Math.max(0, ...f.advisories.filter((a) => !a.malicious).map(severityOf));
-  return [Number(f.malicious), Number(f.kev), f.hijackScore, severity, f.epss ?? 0];
+  return [Number(f.malicious), Number(f.kev), ...hijackRank(f.signals), severity, f.epss ?? 0];
 }
 
 /** Compares number by number, the higher first. */
-function bySeriousness(a: readonly number[], b: readonly number[]): number {
+export function bySeriousness(a: readonly number[], b: readonly number[]): number {
   for (const [i, x] of a.entries()) if (x !== b[i]) return (b[i] as number) - x;
   return 0;
 }
@@ -247,8 +266,8 @@ function bySeriousness(a: readonly number[], b: readonly number[]): number {
 function totals(
   advisories: RatedAdvisory[],
   signals: Signal[],
-): Pick<Finding, 'cvss' | 'epss' | 'signals' | 'hijackScore' | 'malicious' | 'kev' | 'fix' | 'advisories'> {
-  const hijackScore = Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
+): Pick<Finding, 'cvss' | 'epss' | 'signals' | 'hijack' | 'hijackScore' | 'malicious' | 'kev' | 'fix' | 'advisories'> {
+  const hijack = hijackOf(signals);
   const fix = advisories.length > 0 ? fixForAll(advisories) : undefined;
   const cvss = advisories.flatMap((a) => a.cvss?.score ?? []);
   const epss = advisories.flatMap((a) => a.epss?.epss ?? []);
@@ -256,7 +275,8 @@ function totals(
     ...(cvss.length > 0 && { cvss: Math.max(...cvss) }),
     ...(epss.length > 0 && { epss: Math.max(...epss) }),
     signals,
-    hijackScore,
+    ...(hijack && { hijack }),
+    hijackScore: hijackScore(signals),
     malicious: advisories.some((a) => a.malicious),
     kev: advisories.some((a) => a.kev !== undefined),
     ...(fix !== undefined && { fix }),
@@ -266,7 +286,7 @@ function totals(
 
 /** The finding without what the allowlist accepts: what the verdict and the advice are about. */
 export function remaining(f: Finding): Finding {
-  const { allowed, fix: _fix, cvss: _cvss, epss: _epss, ...rest } = f;
+  const { allowed, hijack: _hijack, fix: _fix, cvss: _cvss, epss: _epss, ...rest } = f;
   if (!allowed) return f;
   const kept = (id: string, url?: string) => !allowed.some((a) => a.id === id && a.url === url);
   return {
