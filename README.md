@@ -523,8 +523,9 @@ internal name looks just like such a mirror, and is not caught; mapping internal
 to the private registry in `.npmrc` closes that gap.
 
 Many organizations publish to GitHub Packages and to npmjs. deepwatch reads the provenance of the
-latest version on npmjs, the highest one and the highest that fits the locked version, on every
-scan. The account comes only from there, never from a package.json; without provenance, or when
+locked version on npmjs, its latest, and the highest release and prerelease that `~`, `^` and any
+range would take, on every scan; every other version from the locked one up must have provenance
+too. The account comes only from there, never from a package.json; without provenance, or when
 it cannot be read, the finding stays strong. Known limits: deepwatch does not verify the signature
 (npm does when a version is published), and an account name that was given up can be taken by
 somebody else. These findings alone do not fail

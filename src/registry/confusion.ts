@@ -136,9 +136,11 @@ function ownSignal(scope: string, host: string): Signal {
 }
 
 /**
- * Whether every version that an install from npmjs could get was built, says its provenance,
- * from a repository of the GitHub account that the scope names. Asked on each scan: with a
- * stolen token, the next version is somebody else's. What cannot be read is a no.
+ * Whether the versions that an install from npmjs could get were built, says their provenance,
+ * from a repository of the GitHub account that the scope names. Any version from the locked one
+ * up may be installed, so each needs provenance; it is read for the ones most likely to be
+ * (`likelyVersions`). Asked on each scan: with a stolen token, the next version is somebody
+ * else's. What cannot be read is a no.
  */
 async function sameOwner(p: LockedPackage, own: string, opts: ConfusionOptions, known?: unknown): Promise<boolean> {
   if (new URL(own).host !== GITHUB_PACKAGES || !p.name.startsWith('@')) return false;
@@ -146,9 +148,13 @@ async function sameOwner(p: LockedPackage, own: string, opts: ConfusionOptions, 
   try {
     const doc = known ?? (await fetchJson(`${NPMJS}/${encodeName(p.name)}`, { headers: { accept: CORGI } }, opts.http));
     const versions = isObject(doc) && isObject(doc['versions']) ? doc['versions'] : {};
-    const installable = installableVersions(p.version, doc, Object.keys(versions));
-    if (installable.length === 0) return false;
-    const sources = await Promise.all(installable.map((v) => provenanceSource(versions[v], NPMJS, opts)));
+    const names = Object.keys(versions);
+    // A version that cannot be compared counts too.
+    const above = names.filter((v) => (compareVersions(v, p.version) ?? 0) >= 0);
+    if (!above.every((v) => hasAttestations(versions[v]))) return false;
+    const likely = likelyVersions(p.version, doc, names);
+    if (likely.length === 0) return false;
+    const sources = await Promise.all(likely.map((v) => provenanceSource(versions[v], NPMJS, opts)));
     return sources.every((s) => {
       if (s === undefined || s === 'broken') return false;
       const [host, account, repository, ...rest] = s.repository.split('/');
@@ -160,12 +166,29 @@ async function sameOwner(p: LockedPackage, own: string, opts: ConfusionOptions, 
   }
 }
 
-/** `latest`, the highest version, and the highest that a range around the locked one allows. */
-function installableVersions(locked: string, doc: unknown, versions: readonly string[]): string[] {
+function hasAttestations(raw: unknown): boolean {
+  return isObject(raw) && isObject(raw['dist']) && isObject(raw['dist']['attestations']);
+}
+
+/**
+ * The locked version, `latest`, and the highest release and the highest version of all, each
+ * for `~`, for `^` and for any range.
+ */
+function likelyVersions(locked: string, doc: unknown, versions: readonly string[]): string[] {
   const tags = isObject(doc) && isObject(doc['dist-tags']) ? doc['dist-tags'] : {};
-  const sorted = [...versions].sort((a, b) => compareVersions(a, b) ?? 0);
-  const compatible = sorted.filter((v) => isBreakingBump(locked, v) === false);
-  return [...new Set([tags['latest'], sorted.at(-1), compatible.at(-1)])].filter((v) => typeof v === 'string');
+  const sorted = versions.filter((v) => compareVersions(v, locked) !== undefined).sort((a, b) => compareVersions(a, b) as number);
+  const minor = /^\d+\.\d+\./.exec(locked)?.[0];
+  const ranges = [
+    sorted.filter((v) => minor !== undefined && v.startsWith(minor)),
+    sorted.filter((v) => isBreakingBump(locked, v) === false),
+    sorted,
+  ];
+  const found = new Set<unknown>([versions.includes(locked) ? locked : undefined, tags['latest']]);
+  for (const range of ranges) {
+    found.add(range.at(-1));
+    found.add(range.findLast((v) => !v.includes('-')));
+  }
+  return [...found].filter((v) => typeof v === 'string');
 }
 
 function encodeName(name: string): string {

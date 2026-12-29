@@ -98,7 +98,22 @@ describe('a package that its owner has on GitHub Packages and on npmjs', () => {
     assert.equal(await clash(published({ '1.0.0': OWN, '1.0.1': undefined }, '1.0.1')), 'strong', 'latest');
     assert.equal(await clash(published({ '1.0.0': OWN, '2.0.0': undefined }, '1.0.0')), 'strong', 'the highest');
     assert.equal(await clash(published({ '1.0.0': OWN, '1.9.0': undefined, '2.0.0': OWN }, '2.0.0')), 'strong', 'the highest that fits');
-    assert.equal(await clash(published({ '1.0.0': undefined, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'weak: name', 'an old one says nothing about them');
+    assert.equal(await clash(published({ '0.9.0': undefined, '1.0.0': OWN, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'weak: name', 'an older one says nothing about them');
+  });
+
+  it('needs provenance on every version from the locked one up', async () => {
+    assert.equal(await clash(published({ '1.0.0': undefined, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'strong', 'the locked one');
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.0.5': undefined, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'strong', 'one in between');
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.5.0-rc.1': undefined, '2.0.0': OWN }, '2.0.0')), 'strong', 'a prerelease');
+  });
+
+  it('reads whose it is for the versions that ~, ^ and any range take, and for the locked one', async () => {
+    const EVIL = 'https://github.com/evil/ds';
+    const all = { '1.0.0': OWN, '1.0.8': OWN, '1.0.9-rc.1': OWN, '1.8.0': OWN, '1.9.0-rc.1': OWN, '2.0.0': OWN, '3.0.0': OWN, '4.0.0-rc.1': OWN };
+    assert.equal(await clash(published(all, '2.0.0')), 'weak: name');
+    for (const v of Object.keys(all)) {
+      assert.equal(await clash(published({ ...all, [v]: EVIL }, '2.0.0')), 'strong', v);
+    }
   });
 
   it('is asked again on every scan', async () => {
