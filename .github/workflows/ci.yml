@@ -31,3 +31,32 @@ jobs:
       - run: npm run build
       - run: npm run check-pack
       - run: node dist/cli.js --version
+
+  # The action as a user runs it: only the runner's own Node, nothing installed.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          json: report.json
+      - name: The report is there
+        shell: bash
+        run: |
+          grep -q '"failed": false' report.json
+      - name: A wrong input fails the step (its error annotation is expected)
+        id: wrong
+        uses: ./
+        continue-on-error: true
+        with:
+          fail-on: nonsense
+      - if: steps.wrong.outcome != 'failure'
+        run: exit 1

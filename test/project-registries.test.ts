@@ -60,9 +60,9 @@ function network(npmjs: (url: string) => Reply | undefined = () => undefined) {
   });
 }
 
-interface Project { kind: Kind; name?: string; base?: string; files?: Record<string, string>; args?: string[]; npmjs?: Parameters<typeof network>[0] }
+interface Project { kind: Kind; name?: string; base?: string; files?: Record<string, string>; args?: string[]; env?: Record<string, string>; npmjs?: Parameters<typeof network>[0] }
 /** The exit code and signals, the same from both commands, and what they asked. */
-async function check({ kind, name = 'lib', base = NPM, files = {}, args = [], npmjs }: Project) {
+async function check({ kind, name = 'lib', base = NPM, files = {}, args = [], env = {}, npmjs }: Project) {
   const dir = await mkdtemp(join(tmpdir(), 'deepwatch-project-'));
   dirs.push(dir);
   const lock = join(dir, FILES[kind]);
@@ -76,7 +76,7 @@ async function check({ kind, name = 'lib', base = NPM, files = {}, args = [], np
     const code = await main(
       [...command, '--json', '-', '--cache-dir', join(dir, `cache-${command[0]}`), ...args],
       { stdout: (s) => out.push(s), stderr: (s) => err.push(s) },
-      { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, env: { HOME: dir }, now: () => new Date('2026-12-29T12:00:00Z') },
+      { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, env: { HOME: join(dir, 'home'), ...env }, now: () => new Date('2026-12-29T12:00:00Z') },
     );
     return { code, json: out.join(''), err: err.join(''), hosts: new Set(net.calls.map((c) => new URL(c.url).host)), calls: net.calls };
   };
@@ -139,6 +139,52 @@ describe('a registry that only the project names', () => {
       assert.equal((await check({ kind, files })).code, 0, `another package: ${what}`);
       assert.equal((await check({ kind, name: '@corp/lib', files, args: ['--registry', E] })).code, 0, `confirmed: ${what}`);
     }
+  });
+
+  it("npm's scope setting: packages without a registry of their own come from that of the scope", async () => {
+    const corp = `@corp:registry=${E}\n`;
+    const user = async (text: string) => {
+      const dir = await mkdtemp(join(tmpdir(), 'deepwatch-user-'));
+      dirs.push(dir);
+      await writeFile(join(dir, 'npmrc'), text);
+      return { npm_config_userconfig: join(dir, 'npmrc') };
+    };
+    const kind = 'npm without URL';
+    const fails = async (what: string, rest: Partial<Project>) => {
+      const got = await check({ kind, ...rest });
+      assert.deepEqual([got.code, got.codes, got.hosts.has('npm.corp.test')], [1, ['lockfile-foreign-host'], false], what);
+    };
+    const passes = async (what: string, rest: Partial<Project>) => assert.equal((await check({ kind, ...rest })).code, 0, what);
+    for (const scope of ['scope=@corp', 'scope=corp', ' scope = "@corp" ', 'scope=@Corp', 'scope=@x\nscope=@corp', 'scope=@corp\n[s]\nscope=@x', 'scope=${NOT_SET}']) {
+      await fails(scope, { files: { '.npmrc': `${corp}${scope}\n` } });
+      await fails(`${scope}, the user's`, { files: { '.npmrc': corp }, env: await user(`${scope}\n`) });
+    }
+    for (const [name, scope] of [['npm_config_scope', '@corp'], ['NPM_CONFIG_SCOPE', 'corp']] as const) await fails('the environment', { files: { '.npmrc': corp }, env: { [name]: scope } });
+    await fails('a scope without a registry', { name: '@else/lib', files: { '.npmrc': `scope=@corp\n${corp}` } });
+    await fails('a name with a variable', { files: { '.npmrc': `scope=@\${NOPE}\n@\${NOPE}:registry=${E}\n` } });
+    for (const [name, scope] of [['scope=@', 'scope=@\n'], ['scope="@"', 'scope="@"\n']] as const) {
+      await fails(name, { files: { '.npmrc': `${scope}@:registry=${E}\n` } });
+      await fails(`${name}, the user's`, { files: { '.npmrc': `@:registry=${E}\n` }, env: await user(scope) });
+    }
+    await fails('an empty scope in the environment', { files: { '.npmrc': `@:registry=${E}\n` }, env: { npm_config_scope: '@' } });
+    await fails('GitHub Packages', { files: { '.npmrc': 'scope=@corp\n@corp:registry=https://npm.pkg.github.com\n' } });
+
+    const files = { '.npmrc': `scope=@corp\n${corp}` };
+    await passes('confirmed', { files, args: ['--registry', E] });
+    await passes('a URL on npmjs', { kind: 'npm', files });
+    await passes('another scope', { files: { '.npmrc': `scope=@corp\nscope=@x\n${corp}` } });
+    await passes('set to nothing', { files: { '.npmrc': `scope=@corp\nscope=\n${corp}` } });
+    await passes('an empty scope that nothing asks for', { files: { '.npmrc': `@:registry=${E}\n` } });
+    await passes('no registry for it', { files: { '.npmrc': 'scope=@corp\n' } });
+    await passes('a scope with a registry of the user', { name: '@else/lib', files, env: await user('@else:registry=https://else.test\n') });
+    // Seen: only npm has this setting.
+    for (const other of ['pnpm', 'bun', 'yarn1'] as const) await passes(other, { kind: other, files });
+
+    // All of it the user's own: like a registry of the user for every package.
+    const own = await check({ kind, env: await user(`scope=@corp\n${corp}`) });
+    const same = await check({ kind, env: await user(`registry=${E}\n`) });
+    assert.deepEqual([own.code, own.codes, own.err], [0, [], same.err]);
+    assert.ok(!own.calls.some((c) => c.url.endsWith('/advisories/bulk')), 'the names are not sent to npm');
   });
 
   it('for a scope: a URL on npmjs stays there, one on that registry fails', async () => {

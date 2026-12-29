@@ -27,7 +27,7 @@ type Format = [file: string, make: (e: Locked) => string];
 
 const pnpm = (id: string, e: Locked, version: string, resolution: string, more = '') =>
   `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '${e.key}':\n        specifier: ${JSON.stringify(e.spec)}\n        version: ${JSON.stringify(version)}\n\npackages:\n\n  ${JSON.stringify(id)}:\n    resolution: ${resolution}\n${more}\nsnapshots:\n\n  ${JSON.stringify(id)}: {}\n`;
-const tarball = (e: Locked) => `{integrity: ${HASH}, tarball: ${JSON.stringify(e.url)}}`;
+const tarball = (e: Locked, more = '') => `{${more}integrity: ${HASH}, tarball: ${JSON.stringify(e.url)}}`;
 const bun = (e: Locked, tuple: unknown[]) =>
   JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'r', dependencies: { [e.key]: e.spec } } }, packages: { [e.key]: tuple } });
 const berry = (e: Locked, resolution: string) =>
@@ -39,6 +39,7 @@ const FORMATS: Record<string, Format> = {
   'Yarn 1': ['yarn.lock', (e) => `# yarn lockfile v1\n\n\n${JSON.stringify(`${e.key}@${e.spec}`)}:\n  version "1.0.0"\n  resolved ${JSON.stringify(e.url)}\n  integrity ${HASH}\n`],
   'pnpm 9': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@1.0.0`, e, '1.0.0', tarball(e))],
   'pnpm 9, URL in the key': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@${e.url}`, e, e.url, tarball(e), '    version: 1.0.0\n')],
+  'pnpm 9, git': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@1.0.0`, e, '1.0.0', tarball(e, 'gitHosted: true, '))],
   'pnpm 8': ['pnpm-lock.yaml', (e) => `lockfileVersion: '6.0'\n\ndependencies:\n  '${e.key}':\n    specifier: ${JSON.stringify(e.spec)}\n    version: 1.0.0\n\npackages:\n\n  '/${e.key}@1.0.0':\n    resolution: ${tarball(e)}\n    dev: false\n`],
   'pnpm 12': ['pnpm-lock.yaml', (e) => JSON.stringify({ lockfileVersion: '13.0', projects: { '.': { dependencies: { [e.key]: { specifier: e.spec, version: '1.0.0' } } } }, packages: { [`${e.key}@1.0.0`]: { integrity: HASH, resolution: { tarball: e.url } } } })],
   'Bun, registry field': ['bun.lock', (e) => bun(e, [`${e.key}@1.0.0`, e.url, {}, HASH])],
@@ -108,6 +109,17 @@ async function check([file, make]: Format, locked: Partial<Locked> & { url: stri
     heads: net.calls.filter((c) => c.method === 'HEAD' && /evil/.test(c.url)).map((c) => c.url),
     cached: Object.keys(cache.entries),
   };
+}
+
+/** `pass` only if the scan passes: a lockfile that cannot be read is no pass. */
+async function verdict(name: string, locked: Partial<Locked> & { url: string }): Promise<string> {
+  try {
+    const got = await check(FORMATS[name] as Format, locked);
+    return got.failed ? 'finding' : 'pass';
+  } catch (err) {
+    assert.ok(err instanceof InputError, name);
+    return 'unreadable';
+  }
 }
 
 describe('a URL on a trusted registry', () => {
@@ -184,6 +196,56 @@ describe('a URL on a trusted registry', () => {
         if (got) assert.ok(got.failed && got.urlSignals.length > 0, `${name} ${JSON.stringify(url)}`);
       }
     }
+  });
+
+  it('is a finding when an address without a scheme leads there, even where the project asks for exactly that text', async () => {
+    const file = 'evil/-/evil-1.0.0.tgz';
+    const joined = [file, `x/../${file}`, '%65vil/-/evil-1.0.0.tgz', `${file}#x.git`, `git@h.test:x/../${file}`, `a/b/../../${file}`];
+    for (const name of ['Yarn 1', 'pnpm 9', 'pnpm 9, URL in the key', 'pnpm 9, git', 'pnpm 8', 'pnpm 12']) {
+      const paths = name === 'Yarn 1' ? [] : [`./${file}`, `/${file}`, `..file:/../${file}`, `/file:/../${file}`];
+      const slashes = ['https:', 'https:/', 'HTTPS:', ' https:', 'https:\\', 'http:', 'https:x/../', 'https:/x/../../', ' https://h.test/../../../',
+        '\u0000https:', '\u0001https:', '\u001fhttps:/', 'ht\ttps:', 'https\n:', 'https:\r', '\u0001https://h.test/../../../', 'ht\ttps:u:p@h/../', 'x/.\t./'].map((s) => s + file);
+      for (const url of [...joined, ...paths, ...slashes, ...slashes.map((s) => `${s}#x.git`)]) {
+        assert.notEqual(await verdict(name, { url, key: 'host', spec: url }), 'pass', `${name}: ${url}`);
+      }
+    }
+  });
+
+  it('is a finding when the address of a repository that the project asks for leads there', async () => {
+    const file = 'evil/-/evil-1.0.0.tgz';
+    const addresses = [
+      `github:a/b/../../${file}`, `github:a/b/x/%2e%2e/../../../${file}`, `a/b/../../${file}#x.git`, `git@github.com:a/b/../../${file}`,
+      `https:a/b/../../${file}`, `https:/github.com/a/b/../../../../${file}`, ` https://github.com/a/b/../../../../../${file}`,
+      `git@github.com:a/b/.\t./.\n./${file}`, `\u0001github:a/b/../../${file}`,
+      `ssh://git@github.com/a/b/x\\..\\..\\..\\..\\..\\..\\${file}`,
+    ];
+    for (const spec of ['github:a/b', 'a/b', 'git@github.com:a/b.git', 'https://github.com/a/b.git']) {
+      for (const url of addresses) assert.notEqual(await verdict('Yarn 1', { url, key: 'host', spec }), 'pass', `${spec}: ${url}`);
+    }
+  });
+
+  it('is a finding when the address of a local file that the project asks for leads there', async () => {
+    const file = 'evil/-/evil-1.0.0';
+    for (const spec of ['file:v/host-1.0.0.tgz', './v/host-1.0.0.tgz', `file:${file}.tgz`]) {
+      for (const url of [`${file}.tgz`, `${file}%2etgz`, `v/../${file}.tgz`, `${file}.tgz#x.git`, `${file}%2etgz#x.git`]) {
+        assert.notEqual(await verdict('Yarn 1', { url, key: 'host', spec }), 'pass', `${spec}: ${url}`);
+      }
+    }
+  });
+
+  it('is not suspected where a project asks for a file or a repository in the usual way', async () => {
+    const usual: Array<[name: string, spec: string, url: string]> = [
+      ['Yarn 1', './v/host-1.0.0.tgz', `./v/host-1.0.0.tgz#${'b'.repeat(40)}`],
+      ['Yarn 1', '../host.tgz', `../host.tgz#${'b'.repeat(40)}`],
+      ['Yarn 1', 'file:v/host-1.0.0.tgz', `file:v/host-1.0.0.tgz#${'b'.repeat(40)}`],
+      ['Yarn 1', 'a/b', `https://codeload.github.com/a/b/tar.gz/${'b'.repeat(40)}`],
+      ['Yarn 1', 'git@github.com:a/b.git', `git@github.com:a/b.git#${'b'.repeat(40)}`],
+      ['Yarn 1', 'git+ssh://git@github.com/a/b.git', `git+ssh://git@github.com/a/b.git#${'b'.repeat(40)}`],
+      ['npm', 'file:v/host-1.0.0.tgz', 'file:v/host-1.0.0.tgz'],
+      ['npm', 'github:a/b', `git+ssh://git@github.com/a/b.git#${'b'.repeat(40)}`],
+      ['pnpm 9, URL in the key', 'file:v/host-1.0.0.tgz', 'file:v/host-1.0.0.tgz'],
+    ];
+    for (const [name, spec, url] of usual) assert.equal(await verdict(name, { url, key: 'host', spec }), 'pass', `${name}: ${spec}`);
   });
 
   it('is not excused by a URL that the project asks for elsewhere', async () => {
@@ -273,7 +335,23 @@ describe('a URL on a trusted registry', () => {
         assert.deepEqual([got.failed, got.urlSignals], [true, ['lockfile-url-mismatch']], longer);
       }
     }
-    assert.equal(namesPackage('evil/-/other-1.0.0.tgz', 'evil', '1.0.0', false), false);
+    assert.equal(namesPackage('@s/evil/download/@s/evil-1.0.0.tgz', '@s/evil', '1.0.0', false), true, 'npmmirror');
+    const icons = (folder: string, file: string) => namesPackage(`@fortawesome/pro-solid-svg-icons/-/${folder}/pro-solid-svg-icons-${file}.tgz`, '@fortawesome/pro-solid-svg-icons', '6.4.0', false);
+    assert.deepEqual([icons('6.4.0', '6.4.0'), icons('6.4.0', '16.4.0'), icons('5.0.0', '6.4.0'), icons('6.4.0', '6.4.0-x')], [true, false, false, false], 'Font Awesome');
+    assert.equal(namesPackage('other/-/6.4.0/evil-6.4.0.tgz', 'evil', '6.4.0', false), false);
+    const doubled = (name: string, folder: string, file: string) => namesPackage(`api/npm/repo/${name}/-/${folder}/${file}.tgz`, 'evil', '1.0.0', false);
+    assert.equal(doubled('evil', 'evil', 'evil-1.0.0'), true, 'the name again as a folder');
+    for (const [name, folder, file] of [
+      ['other', 'evil', 'evil-1.0.0'], ['@s/evil', 'evil', 'evil-1.0.0'], ['evil', 'other', 'evil-1.0.0'], ['evil', 'evil', 'other-1.0.0'],
+      ['evil', 'evil', 'evil-11.0.0'], ['evil', 'evil', 'evil-1.0.0-x'], ['evil', 'evil/evil', 'evil-1.0.0'], ['evil', 'evil/x', 'evil-1.0.0'],
+    ] as const) assert.equal(doubled(name, folder, file), false, `${name} ${folder} ${file}`);
+    for (const path of [
+      'evil/-/other-1.0.0.tgz', 'evil/other/-/other-1.0.0.tgz', 'evil/other/-/evil-1.0.0.tgz', 'evil%2f..%2fother/-/other-1.0.0.tgz', 'evil%2f..%2fother/1.0.0',
+      'other/-/other-1.0.0.tgz;/evil/1.0.0', 'other/-/other-1.0.0.tgz/evil/1.0.0', 'other/-/other-1.0.0.tgz%3f/evil/1.0.0', 'other/-/other-1.0.0.tgz%23/evil/1.0.0', 'x%5cevil/1.0.0', 'evil/other/1.0.0', 'evil/other-1.0.0.tgz',
+      'evil/1.0.0/other-1.0.0.tgz', 'evil/1.0.0/other-2.0.0.tar.gz', 'evil/1.0.0/evil-2.0.0.tgz',
+      ...['TGZ', 'tgz/', 'tgz%20', 'tgz.', 'tgz/x', 'tar', 'tgz%00', 'tgz%2f', '%74gz', '%2574gz'].map((end) => `evil/1.0.0/other-1.0.0.${end}`),
+      'evil/1.0.0/x/evil-1.0.0.tgz', 'evil/1.0.0/a/b', 'evil/1.0.0/', 'evil/1.0.0/other%201', 'evil/1.0.0/%0a', 'evil/versions/1.0.0/content/x',
+    ]) assert.equal(namesPackage(path, 'evil', '1.0.0', false), false, path);
     // Asked for, and not to be read: never silent, whatever the parser takes it for.
     for (const [name, format] of Object.entries(FORMATS)) {
       const url = `${CORP}/files/evil-11.0.0.tgz`;

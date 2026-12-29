@@ -1,4 +1,5 @@
 import { InputError } from '../errors.ts';
+import { withoutEnd } from '../text.ts';
 
 export type YamlValue = string | boolean | null | YamlValue[] | { [key: string]: YamlValue };
 
@@ -48,7 +49,7 @@ export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
     const body = raw.replace(/^ */, '');
     if (body === '' || body.startsWith('#')) return;
     if (body.startsWith('\t')) throw new InputError(`${what}: line ${i + 1}: tab in indentation`);
-    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: body.replace(/[ \t]+$/, '') });
+    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: withoutEnd(body, ' \t') });
   });
   return docs.filter((lines) => lines.length > 0).map((lines) => new YamlParser(lines, what).parse());
 }
@@ -135,8 +136,11 @@ class YamlParser {
     if (first === '|' || first === '>') return this.#blockScalar(text, indent, line);
     let full = text;
     if (first === '{' || first === '[' || first === '"' || first === "'") {
-      while (!balanced(full) && this.#peek() && this.#peek()!.indent > indent) {
-        full += ' ' + this.#lines[this.#at++]!.text;
+      const open = new Balance(full);
+      while (!open.closed && this.#peek() && this.#peek()!.indent > indent) {
+        const more = ' ' + this.#lines[this.#at++]!.text;
+        open.add(more);
+        full += more;
       }
       return new FlowParser(full, (msg) => this.#fail(line.no, msg)).parseAll();
     }
@@ -157,7 +161,7 @@ class YamlParser {
     const at = text.indexOf(' #');
     const out = at === -1 ? text : text.slice(0, at);
     if (out.includes('\t')) this.#fail(line.no, 'tab in unquoted text');
-    return out.replace(/ +$/, '');
+    return withoutEnd(out, ' ');
   }
 
   #blockScalar(header: string, indent: number, line: Line): string {
@@ -197,7 +201,7 @@ class YamlParser {
     }
     if (text[0] === '{' || text[0] === '[') return false;
     const comment = text.indexOf(' #');
-    const plain = comment === -1 ? text : text.slice(0, comment).replace(/ +$/, '');
+    const plain = comment === -1 ? text : withoutEnd(text.slice(0, comment), ' ');
     return plain.includes(': ') || plain.endsWith(':');
   }
 
@@ -264,7 +268,7 @@ class FlowParser {
       }
       this.#i++;
     }
-    return plainScalar(this.#s.slice(start, this.#i).replace(/ +$/, ''));
+    return plainScalar(withoutEnd(this.#s.slice(start, this.#i), ' '));
   }
 
   #map(): { [key: string]: YamlValue } {
@@ -338,19 +342,38 @@ function quotedEnd(s: string, start: number): number {
   return -1;
 }
 
-/** Whether quotes and brackets are closed, so a flow value is complete. */
-function balanced(s: string): boolean {
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === '"' || c === "'") {
-      const end = quotedEnd(s, i);
-      if (end === -1) return false;
-      i = end;
-    } else if (c === '{' || c === '[') depth++;
-    else if (c === '}' || c === ']') depth--;
+/**
+ * Whether quotes and brackets are closed, so a flow value is complete. It goes on where it
+ * stopped: reading a value of many lines from its start for each of them takes minutes.
+ */
+class Balance {
+  #depth = 0;
+  #quote = '';
+  #escaped = false;
+
+  constructor(text: string) {
+    this.add(text);
   }
-  return depth <= 0;
+
+  get closed(): boolean {
+    return this.#quote === '' && this.#depth <= 0;
+  }
+
+  add(text: string): void {
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i] as string;
+      if (this.#escaped) this.#escaped = false;
+      else if (this.#quote !== '') {
+        if (this.#quote === '"' && c === '\\') this.#escaped = true;
+        else if (c === this.#quote) {
+          if (c === "'" && text[i + 1] === "'") i++;
+          else this.#quote = '';
+        }
+      } else if (c === '"' || c === "'") this.#quote = c;
+      else if (c === '{' || c === '[') this.#depth++;
+      else if (c === '}' || c === ']') this.#depth--;
+    }
+  }
 }
 
 const ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', n: '\n', t: '\t', r: '\r', '0': '\0' };

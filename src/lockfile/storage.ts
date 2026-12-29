@@ -1,6 +1,7 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 
+import { withoutEnd } from '../text.ts';
 import type { Env } from '../types.ts';
 import type { Installer } from './index.ts';
 
@@ -37,6 +38,65 @@ export function namesFolder(installer: Installer, setting: string): boolean {
 /** Whether a setting of pnpm makes it read another lockfile than the pnpm-lock.yaml of the project. */
 export function namesLockfile(setting: string): boolean {
   return /^(?:lockfiledir|gitbranchlockfile|mergegitbranchlockfiles)$/.test(setting.toLowerCase().replace(/[-_]/g, ''));
+}
+
+/** Settings of npm and pnpm that, turned off, leave the scanned lockfile or a part of the project out. */
+const LOCKFILE_SWITCHES: ReadonlySet<string> = new Set([
+  'package-lock', 'packageLock', 'shrinkwrap', 'lockfile', 'shared-workspace-lockfile', 'sharedWorkspaceLockfile',
+]);
+
+export function switchesLockfile(setting: string): boolean {
+  return LOCKFILE_SWITCHES.has(setting);
+}
+
+/** What an install does with the lockfile because of the settings of one file, for a warning. */
+export function lockfileWarnings(installer: Installer, settings: readonly FolderSetting[], hasWorkspace: boolean): string[] {
+  const off = (s: FolderSetting) => (installer === 'npm' ? /^(?:false|null|undefined)$/ : /^(?:false|null|no|off)$/i).test(s.value);
+  return settings.filter(off).flatMap(({ file, setting }) => {
+    const sets = `${file} turns ${setting} off`;
+    if (installer === 'npm') {
+      if (setting !== 'package-lock' && setting !== 'shrinkwrap') return [];
+      return [`${sets}: \`npm install\` then takes other versions than the lockfile has, which deepwatch did not check. Install with \`npm ci\``];
+    }
+    if (installer !== 'pnpm' || setting === 'shrinkwrap') return [];
+    if (/workspace/i.test(setting)) {
+      return hasWorkspace ? [`${sets}: each package of the workspace has a lockfile of its own, scan those too`] : [];
+    }
+    // `lockfile` is the newer name, and pnpm looks at it first.
+    if (setting !== 'lockfile' && settings.some((s) => s.file === file && s.setting === 'lockfile' && s.value === 'true')) return [];
+    return [
+      `${sets}: \`pnpm install\` then takes other versions than the lockfile has, which deepwatch did not check. ` +
+        'Take the setting out, and install with `pnpm install --frozen-lockfile`',
+    ];
+  });
+}
+
+/** Whether a pattern is quick to compare: the list may be hostile, and some patterns take Node minutes. */
+function isSimple(pattern: string): boolean {
+  return pattern.length <= 200 && !/[()[\]\\]|\.\.|(?:\{.*){3}|(?:\*\*.*){3}|\*[^/]*\*[^/]*\*/s.test(pattern);
+}
+
+/**
+ * Whether a root's list of workspaces has the folder `path` below it; undefined when the list
+ * cannot be read. Each installer has its own rule, seen in real installs.
+ */
+export function listsFolder(installer: Installer, list: unknown, path: string): boolean | undefined {
+  if (!Array.isArray(list) || !list.every((p) => typeof p === 'string' && isSimple(p))) return undefined;
+  // Yarn 1 compares a pattern as it is written, so `./app` and `app/` are no folder for it.
+  const plain = (p: string) => {
+    if (installer === 'yarn1') return p;
+    const below = p.replace(/^(?:\.\/+)+/, '');
+    return withoutEnd(below, '/') || below.slice(0, 1);
+  };
+  let isListed = false;
+  for (const pattern of list as string[]) {
+    const isExcluded = pattern.startsWith('!');
+    if (!posix.matchesGlob(path, plain(isExcluded ? pattern.slice(1) : pattern))) continue;
+    // For npm and Bun the last pattern that fits decides, for the others an exclusion always does.
+    if (isExcluded && installer !== 'npm' && installer !== 'bun') return false;
+    isListed = !isExcluded;
+  }
+  return isListed;
 }
 
 /** Whether the value of a folder setting means that there is none. Not for npm, which takes any text for a path. */

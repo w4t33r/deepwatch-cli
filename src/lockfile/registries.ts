@@ -10,7 +10,9 @@ import type { RegistryRule } from './collect.ts';
 import type { Installer, ParsedLockfile } from './index.ts';
 import { describeNetwork, networkSetting, networkSettings, type NetworkSetting } from './network.ts';
 import { namedRegistries } from './registry-files.ts';
-import { corepackProblems, inProject, isNoFolder, namesFolder, namesLockfile, type FolderSetting, type Project } from './storage.ts';
+import {
+  corepackProblems, inProject, isNoFolder, listsFolder, lockfileWarnings, namesFolder, namesLockfile, switchesLockfile, type FolderSetting, type Project,
+} from './storage.ts';
 import { DEFAULT_REGISTRIES, normalizeBase } from './tamper.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
 
@@ -105,7 +107,7 @@ export async function allowedRegistries(
     return base;
   });
   confirmed.push(...told);
-  const { settings: project, network, hooks, folders, unchecked: checksums } = await projectSettings(lockfile, lock, env, warnings);
+  const { settings: project, scopes, network, hooks, folders, unchecked: checksums } = await projectSettings(lockfile, lock, env, warnings);
   // npm and Yarn hand the project's own settings to the scripts they run, as if the user had set them.
   const handed = await handedOn(root, env);
 
@@ -122,7 +124,8 @@ export async function allowedRegistries(
   const user: Setting[] = [];
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
   if (userconfig && resolve(userconfig) !== join(root, '.npmrc')) {
-    const { settings, network: connection, folders: stores, problem } = await readNpmrc(userconfig, userconfig, env);
+    const { settings, scopes: named, network: connection, folders: stores, problem } = await readNpmrc(userconfig, userconfig, env);
+    for (const scope of named) scopes.push(scope);
     const own = handed.userconfig(resolve(userconfig));
     if (problem !== undefined) {
       if (own && readsNpmrc(installer)) throw new InputError(`${problem}; deepwatch cannot tell where the packages come from`);
@@ -176,6 +179,22 @@ export async function allowedRegistries(
     }
     unknown.push({ s, base });
     if (s.scope !== undefined || installer === 'yarn1') rule('none');
+  }
+
+  // npm takes every package without a registry of its own from the one of the scope that `scope` names.
+  if (installer === 'npm') {
+    for (const [name, value] of Object.entries(env)) if (/^npm_config_scope$/i.test(name) && value) scopes.push(plainScope(value));
+    const named = new Set(scopes);
+    const ofProject = new Set(project);
+    for (const s of [...project, ...user]) {
+      // A scope that cannot be told may be any of them.
+      if (s.scope === undefined || !(named.has(s.scope) || named.has(undefined))) continue;
+      const base = baseOf(s.url);
+      note(undefined, base);
+      const isTrusted = base !== undefined && (!isPrivate(base) || isConfirmed(base, confirmed));
+      if (!isTrusted && ofProject.has(s)) rules.push({ ...(base !== undefined && { base }), file: s.file, trust: 'none' });
+    }
+    for (const s of user) if (s.scope !== undefined && baseOf(s.url)) rules.push({ scope: s.scope, file: s.file, trust: 'confirmed' });
   }
 
   const all = unknown.filter(({ s }) => s.scope === undefined);
@@ -323,6 +342,7 @@ async function projectSettings(
   warnings: string[],
 ): Promise<{
   settings: Setting[];
+  scopes: Npmrc['scopes'];
   network: NetworkSetting[];
   hooks: string[];
   /** Folders of a cache or store. */
@@ -338,17 +358,21 @@ async function projectSettings(
     throw new InputError(`${problem}; deepwatch cannot tell where the packages come from`);
   };
   const settings: Setting[] = [];
+  const scopes: Npmrc['scopes'] = [];
   const network: NetworkSetting[] = [];
   const hooks = new Set<string>();
   const stores: FolderSetting[] = [];
   const lockfiles: FolderSetting[] = [];
+  const switches: FolderSetting[] = [];
   const unchecked: ChecksumSetting[] = [];
   const addStores = (file: string, from: string, found: Iterable<[string, string]>, vars: Env) => {
     const pairs = [...found];
     stores.push(...folderSettings(installer, file, from, pairs, vars));
-    if (installer !== 'pnpm') return;
     for (const [setting, raw] of pairs) {
-      if (namesLockfile(setting)) lockfiles.push({ file, from, setting, value: folderValue(installer, raw, vars) ?? '' });
+      const found = { file, from, setting, value: folderValue(installer, raw, vars) ?? '' };
+      if (installer === 'pnpm' && namesLockfile(setting)) lockfiles.push(found);
+      // Those of a package in the workspace do nothing in an install from its root.
+      if (switchesLockfile(setting) && (from === root || from === workspace)) switches.push(found);
     }
   };
 
@@ -372,6 +396,7 @@ async function projectSettings(
       if (problem !== undefined && readsNpmrc(installer)) cannotTell(problem);
       if (problem !== undefined && installer === 'yarn1') warnings.push(`${problem}; its registries are not trusted`);
       settings.push(...npmrc.settings);
+      for (const scope of npmrc.scopes) scopes.push(scope);
       if (installer !== 'yarn') network.push(...npmrc.network);
       if (installer === 'pnpm') for (const hook of npmrc.hooks) hooks.add(hook);
       addStores(label(file), folder, npmrc.folders, vars);
@@ -426,12 +451,18 @@ async function projectSettings(
     }
   }
   await rejectOtherLockfile(lockfiles, root);
+  warnings.push(...lockfileWarnings(installer, switches, workspace !== undefined));
+  const isShared = !switches.some((s) => /workspace/i.test(s.setting) && /^(?:false|no|off)$/i.test(s.value));
+  if (isShared) warnings.push(...(await workspaceWarning(installer, root, env)));
+  if (/^npm-shrinkwrap\.json$/i.test(basename(lockfile)) && !(await exists(join(root, 'package-lock.json')))) {
+    warnings.push('npm 12 does not read npm-shrinkwrap.json: `npm ci` stops, and `npm install` takes versions that deepwatch did not check. Rename it to package-lock.json');
+  }
   const seen = new Set<string>();
   const unique = settings.filter((s) => {
     const key = JSON.stringify([s.file, s.setting, s.scope, s.url, s.problem]);
     return !seen.has(key) && seen.add(key);
   });
-  return { settings: unique, network, hooks: [...hooks], folders: stores, unchecked };
+  return { settings: unique, scopes, network, hooks: [...hooks], folders: stores, unchecked };
 }
 
 /** Those of the settings that name a folder this installer takes packages from. */
@@ -488,6 +519,62 @@ async function checkoutAbove(root: string, env: Env): Promise<string[]> {
   if (top !== undefined) return folders.slice(0, folders.indexOf(top) + 1);
   const home = folders.indexOf(homeOf(env));
   return home > 0 ? folders.slice(0, home) : folders;
+}
+
+/** The lockfiles of each installer, the one it prefers first. Yarn 2+ keeps to the folder that has a yarn.lock. */
+const LOCKFILES: Partial<Record<Installer, readonly string[]>> = {
+  npm: ['package-lock.json', 'npm-shrinkwrap.json'],
+  pnpm: ['pnpm-lock.yaml'],
+  yarn1: ['yarn.lock'],
+  bun: ['bun.lock', 'bun.lockb'],
+};
+
+/**
+ * A warning when a root further up in the checkout lists this folder as a workspace: an install
+ * here is one of that root, with its lockfile and not with the scanned one.
+ */
+async function workspaceWarning(installer: Installer, root: string, env: Env): Promise<string[]> {
+  const lockfiles = LOCKFILES[installer];
+  if (lockfiles === undefined) return [];
+  for (const folder of await checkoutAbove(root, env)) {
+    const isOwn = folder === root;
+    // npm and Bun look above a folder even if it has workspaces of its own.
+    if (isOwn && (installer === 'npm' || installer === 'bun')) continue;
+    const file = join(folder, installer === 'pnpm' ? 'pnpm-workspace.yaml' : 'package.json');
+    const shown = clean(relative(root, file).replaceAll('\\', '/'), 90);
+    const list = await workspaceList(file);
+    if (list === 'none') continue;
+    if (isOwn) return [];
+    const isListed = list === 'unreadable' ? undefined : listsFolder(installer, list, relative(folder, root).replaceAll('\\', '/'));
+    if (isListed === undefined) return [`${shown} may list this folder as a workspace, which deepwatch cannot tell: an install then uses the lockfile there and not this one`];
+    if (isListed) {
+      const found: string[] = [];
+      for (const name of lockfiles) if (await exists(join(folder, name))) found.push(clean(relative(root, join(folder, name)).replaceAll('\\', '/'), 90));
+      const instead = found[0] === undefined ? 'which has none, and deepwatch did not check what is installed then' : `so scan ${found[0]}`;
+      return [`${shown} lists this folder as a workspace: an install here uses the lockfile of that folder and not this one, ${instead}`];
+    }
+    // The others stop at the first root; npm looks for one that has this folder.
+    if (installer !== 'npm') return [];
+  }
+  return [];
+}
+
+/** The workspaces that a package.json or pnpm-workspace.yaml lists, as written. */
+async function workspaceList(file: string): Promise<unknown> {
+  const text = await readText(file, basename(file));
+  if (text === undefined) return 'none';
+  if (typeof text !== 'string') return 'unreadable';
+  try {
+    const isYaml = file.endsWith('.yaml');
+    const doc: unknown = isYaml ? parseYaml(text, basename(file)) : JSON.parse(text.replace(/^\uFEFF/, ''));
+    if (!isObject(doc)) return 'unreadable';
+    // Without a list, pnpm has the root alone.
+    if (isYaml) return doc['packages'] ?? [];
+    const list = doc['workspaces'];
+    return (isObject(list) ? list['packages'] : list) ?? 'none';
+  } catch {
+    return 'unreadable';
+  }
 }
 
 /** Another file with settings that npm goes on to read because this .npmrc says so. */
@@ -595,6 +682,11 @@ async function readText(path: string, name: string): Promise<string | { problem:
 
 interface Npmrc {
   settings: Setting[];
+  /**
+   * What `scope` may be, e.g. `@corp`: the last value, and every one below a section, which npm
+   * may not read. Undefined for a value that is no plain name.
+   */
+  scopes: Array<string | undefined>;
   network: NetworkSetting[];
   /** The `pnpmfile` that pnpm runs. */
   hooks: string[];
@@ -608,7 +700,7 @@ interface Npmrc {
 
 async function readNpmrc(path: string, name: string, env: Env): Promise<Npmrc & { problem?: string }> {
   const text = await readText(path, name);
-  const nothing = { settings: [], network: [], hooks: [], folders: [] };
+  const nothing = { settings: [], scopes: [], network: [], hooks: [], folders: [] };
   if (text === undefined) return nothing;
   return typeof text === 'string' ? npmrcSettings(text, env, name) : { ...nothing, problem: text.problem };
 }
@@ -619,22 +711,40 @@ async function readNpmrc(path: string, name: string, env: Env): Promise<Npmrc & 
  * unset). Every line counts, also one that a later line or a section would undo.
  */
 export function npmrcSettings(text: string, env: Env, file = '.npmrc'): Npmrc {
-  const out: Npmrc = { settings: [], network: [], hooks: [], folders: [] };
+  const out: Npmrc = { settings: [], scopes: [], network: [], hooks: [], folders: [] };
+  // Where the last `true` of a setting is: those before it do not count.
+  const on = new Map<string, number>();
+  let inSection = false;
   for (const raw of text.split(/[\r\n]+/)) {
     if (/^\s*(?:[;#]|$)/.test(raw)) continue;
+    inSection ||= /^\s*\[/.test(raw);
     const at = raw.indexOf('=');
-    const key = expandNpm(iniText(at < 0 ? raw : raw.slice(0, at)), env).text.replace(/\[\]$/, '');
+    const name = iniText(at < 0 ? raw : raw.slice(0, at));
+    const expanded = expandNpm(name, env);
+    // npm leaves a variable that is not set as it is written.
+    const key = (expanded.missing === undefined ? expanded.text : name).replace(/\[\]$/, '');
     // A name alone means `true`.
-    if (namesLockfile(key)) out.folders.push([key, at < 0 ? 'true' : iniText(raw.slice(at + 1))]);
+    const written = at < 0 ? 'true' : iniText(raw.slice(at + 1));
+    if (namesLockfile(key)) out.folders.push([key, written]);
+    if (switchesLockfile(key)) {
+      // The last one counts. A `true` takes a warning away, so only where it surely is that setting.
+      if (written !== 'true') out.folders.push([key, written]);
+      else if (!inSection && /^\s*[\w-]+\s*(?:=\s*true\s*)?$/.test(raw)) on.set(key, out.folders.push([key, written]) - 1);
+    }
     if (at < 0) continue;
     const value = expandNpm(iniText(raw.slice(at + 1)), env);
     if (/^(?:user|global)config$/i.test(key) && value.text !== '') out.moved = key.toLowerCase();
+    if (/^scope$/i.test(key)) {
+      if (!inSection) out.scopes = [];
+      if (value.missing !== undefined) out.scopes.push(undefined);
+      else if (value.text !== '') out.scopes.push(plainScope(value.text));
+    }
     if (/^prefix$/i.test(key) && value.text !== '') out.prefix = value.text;
     if (/cache|store|mirror/i.test(key)) out.folders.push([key, iniText(raw.slice(at + 1))]);
     const connection = networkSetting(file, key, value.missing === undefined ? value.text : `\${${value.missing}}`);
     if (connection) out.network.push(connection);
     if (/^(?:global-?)?pnpmfile$/i.test(key) && value.text !== '') out.hooks.push(value.text);
-    const m = /^(?:(@[^:=\s]+):)?registry$/i.exec(key);
+    const m = /^(?:(@.*):)?registry$/i.exec(key);
     if (!m || (value.text === '' && value.missing === undefined)) continue;
     out.settings.push({
       file,
@@ -644,7 +754,13 @@ export function npmrcSettings(text: string, env: Env, file = '.npmrc'): Npmrc {
       ...(value.expanded && { fromVariable: true }),
     });
   }
+  out.folders = out.folders.filter(([name], i) => i >= (on.get(name) ?? 0));
   return out;
+}
+
+/** `corp` and `@corp` as `@corp`; undefined for anything that is no name, which could still match one. */
+function plainScope(value: string): string | undefined {
+  return /^(?:@|@?[\w.~-]+)$/.test(value) ? `@${value.replace(/^@/, '')}`.toLowerCase() : undefined;
 }
 
 /** A name or a value of an ini file, as npm's `ini` package reads it. */
@@ -677,11 +793,12 @@ function expandNpm(text: string, env: Env): { text: string; missing?: string; ex
 /**
  * What a .yarnrc is written in: double quotes, or a word without what YAML gives a meaning and
  * without what Yarn takes for two (`1name`, `a:b` as a name).
+ * A lone `-` is only a value: at the start of a line YAML takes it for an item of a list.
  */
 const YARNRC_QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
 const YARNRC_START = String.raw`(?![-?](?: |$)|---|\.\.\.|(?:\d+|true|false)[^\s\d,:])[\w./~$=+^-]`;
 const YARNRC_NAME = String.raw`(?:${YARNRC_QUOTED}|${YARNRC_START}[^\s",:{}\[\]]*)`;
-const YARNRC_VALUE = String.raw`(?:${YARNRC_QUOTED}|${YARNRC_START}(?:[^\s",{}\[\]]*[^\s",:{}\[\]])?(?= |$))`;
+const YARNRC_VALUE = String.raw`(?:${YARNRC_QUOTED}|${YARNRC_START}(?:[^\s",{}\[\]]*[^\s",:{}\[\]])?(?= |$)|-(?= |$))`;
 const YARNRC_LINE = new RegExp(`^(${YARNRC_NAME}(?: *, *${YARNRC_NAME})*)(?: +| *: *)(${YARNRC_VALUE}) *(?:#.*)?$`);
 
 /**

@@ -154,7 +154,7 @@ function find(kind: RuleKind, file: string, text: string): number | undefined {
 export function runtimeHits(current: Contents, previous: Contents | undefined): RuntimeHit[] {
   const hits = new Map<RuntimeKind, RuntimeHit>();
   const code = previous ? [...previous.files].filter(([p]) => isCode(previous, p)) : [];
-  const before = code.map(([, d]) => d);
+  const isKnown = domainsIn(code.map(([, d]) => d));
   const known = new Map<RuleKind, boolean>();
   // Asked only for what the new version does: most releases never get here.
   const didBefore = (kind: RuleKind) => {
@@ -199,8 +199,7 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
       const domain = host.split('.').slice(-2).join('.');
       if (seen.has(domain) || LOCAL_HOST.test(host)) continue;
       seen.add(domain);
-      if (seen.size > HOSTS_MAX) break;
-      if (before.some((d) => Buffer.from(d.buffer, d.byteOffset, d.byteLength).includes(domain))) continue;
+      if (isKnown(domain)) continue;
       add('new-host', file, text, m.index);
       break;
     }
@@ -214,8 +213,37 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Different domains looked up per file: each is a search through the previous version. */
-const HOSTS_MAX = 50;
+/** Names kept of a previous version, so that a hostile one cannot fill the memory. */
+const DOMAINS_MAX = 2_000_000;
+/** Searches through the previous version for a domain that is not in it as a name of its own. */
+const DOMAIN_SEARCHES = 100;
+
+/**
+ * Whether a domain (`example.com`) is anywhere in the files. Their names are collected once, so
+ * that two versions with thousands of files and addresses do not take hours. What is not among
+ * them (part of another word, or past DOMAINS_MAX) is searched for, up to a limit; after that it
+ * counts as new.
+ */
+function domainsIn(files: readonly Uint8Array[]): (domain: string) => boolean {
+  let names: Set<string> | undefined;
+  let searches = 0;
+  return (domain) => {
+    if (!names) {
+      names = new Set();
+      collect: for (const data of files) {
+        // A host name has at most 253 characters.
+        for (const [word] of readText(data).matchAll(/[a-z0-9.-]{3,300}/g)) {
+          const labels = word.split('.');
+          for (let i = 1; i < labels.length; i++) names.add(`${labels[i - 1]}.${labels[i]}`);
+          if (names.size >= DOMAINS_MAX) break collect;
+        }
+      }
+    }
+    if (names.has(domain)) return true;
+    if (++searches > DOMAIN_SEARCHES) return false;
+    return files.some((d) => Buffer.from(d.buffer, d.byteOffset, d.byteLength).includes(domain));
+  };
+}
 
 interface Disguise {
   why: string;

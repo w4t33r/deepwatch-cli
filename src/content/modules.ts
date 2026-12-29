@@ -34,14 +34,31 @@ export const TOO_MANY_NAMES = 'its code and package.json name too many files to 
 type Json = Record<string, unknown>;
 
 /**
+ * A name as file systems compare it that ignore case: those of Windows and macOS, where
+ * `require('./x')` finds `X.JS`. Composed and decomposed accents are one name on macOS.
+ */
+export function foldName(path: string): string {
+  if (/^[\x20-\x7e]*$/.test(path)) return path.toLowerCase();
+  // Upper case as well: some letters share only that, like the long s.
+  return path.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
+}
+
+/**
  * Finds the files that a package's code names, each different name once per folder. After
  * MAX_STEPS it finds nothing more, and `spent` is set: whoever uses it has to say so.
+ *
+ * Every name is looked up twice: as Linux does, and in any case, as Windows and macOS do.
+ * Both answers count, or a file with the exact name could hide what runs elsewhere.
  */
 export class Resolver {
   readonly files: ReadonlyMap<string, Uint8Array>;
-  spent = false;
-  #steps = 0;
-  readonly #max: number;
+  /** Files that are asked for with an extension in another case, by which Node chooses how to read them. */
+  readonly misnamed: Set<string>;
+  readonly #budget: { steps: number; readonly max: number; spent: boolean };
+  /** Finds names in any case; only the outer one has it. */
+  readonly #anyCase?: Resolver;
+  /** The files by foldName; only the inner one has it. */
+  readonly #folded?: ReadonlyMap<string, string>;
   readonly #byName = new Map<string, Map<string, string[]>>();
   readonly #byPath = new Map<string, string | undefined>();
   readonly #manifests = new Map<string, Json | undefined>();
@@ -49,18 +66,44 @@ export class Resolver {
   readonly #patterns = new WeakMap<object, Array<[string, unknown]>>();
   readonly #targets = new WeakMap<object, Target[]>();
   /** Type declarations found only under the condition `types`, which Node takes only when told to (`-C types`). */
-  readonly declarations = new Set<string>();
+  readonly declarations: Set<string>;
 
-  constructor(files: ReadonlyMap<string, Uint8Array>, maxSteps = MAX_STEPS) {
+  constructor(files: ReadonlyMap<string, Uint8Array>, maxSteps = MAX_STEPS, outer?: Resolver) {
     this.files = files;
-    this.#max = maxSteps;
+    this.misnamed = outer?.misnamed ?? new Set();
+    this.declarations = outer?.declarations ?? new Set();
+    this.#budget = outer ? outer.#budget : { steps: 0, max: maxSteps, spent: false };
+    if (outer) this.#folded = new Map([...files.keys()].map((path) => [foldName(path), path]));
+    else this.#anyCase = new Resolver(files, maxSteps, this);
+  }
+
+  get spent(): boolean {
+    return this.#budget.spent;
+  }
+
+  get #views(): readonly Resolver[] {
+    return this.#anyCase ? [this, this.#anyCase] : [this];
+  }
+
+  /** The file with this very name, or in any case the one that has it there. */
+  #find(path: string): string | undefined {
+    if (this.files.has(path)) return path;
+    const found = this.#folded?.get(foldName(path));
+    if (found !== undefined && found.slice(found.lastIndexOf('.')) !== path.slice(path.lastIndexOf('.'))) this.misnamed.add(found);
+    return found;
+  }
+
+  /** The files that `path` names, on one system or the other. */
+  filesNamed(path: string): string[] {
+    return unique(this.#views.map((view) => view.#find(path)));
   }
 
   /** Counts one lookup in text of this length; false when the budget is used up. */
   step(length: number): boolean {
-    this.#steps += 1 + Math.floor(length / 32);
-    if (this.#steps > this.#max) this.spent = true;
-    return !this.spent;
+    const budget = this.#budget;
+    budget.steps += 1 + Math.floor(length / 32);
+    if (budget.steps > budget.max) budget.spent = true;
+    return !budget.spent;
   }
 
   /** The package's own files that `text`, running in or loaded from `dir`, loads or starts. */
@@ -69,26 +112,30 @@ export class Resolver {
     const add = (paths: readonly string[]) => {
       for (const path of paths) if (!isProgram(this.files.get(path))) found.add(path);
     };
-    const own = (path: string | undefined) => add(path === undefined ? [] : [path]);
     // No two `\s*` in a row: a file of spaces would take quadratic time.
     for (const m of text.matchAll(/(?:\brequire\s*\(\s*|\bfrom\s*|\bimport(?:\s*\(\s*|\s*))['"`]([^'"`]+)['"`]/g)) {
-      for (const name of readings(m[1] as string)) add(this.#named(dir, name));
+      for (const name of readings(m[1] as string)) for (const view of this.#views) add(view.#named(dir, name));
     }
     // `require(path.join(__dirname, 'x'))`, `require(__dirname + '/x')`, `new Worker(...)` alike.
     for (const m of text.matchAll(/\b(?:require|import|fork|Worker)\s*\(\s*(?:(?:\w{1,40}\.)?(?:join|resolve)\s*\(\s*)?__dirname\s*[,+]\s*['"`]([^'"`]+)['"`]/g)) {
-      own(this.resolve(dir, m[1] as string));
+      add(this.resolve(dir, m[1] as string));
     }
     // `spawn('node', [path.join(__dirname, 'worker.js')])`: a script named in a string.
     if (STARTS_PROCESSES.test(text)) {
       const names = new Set<string>();
-      for (const m of text.matchAll(/['"`]([\w@.][\w@./-]*\.(?:c|m)?js)['"`]/g)) names.add(m[1] as string);
-      for (const name of names) own(this.resolve(dir, name) ?? this.resolve('', name));
+      for (const m of text.matchAll(/['"`]([\w@.][\w@./-]*\.(?:c|m)?js)['"`]/gi)) names.add(m[1] as string);
+      for (const name of names) for (const view of this.#views) add(unique([view.#resolve(dir, name) ?? view.#resolve('', name)]));
     }
     return found;
   }
 
-  /** The file Node would load for `path` from `dir`: as is, with an extension, or a folder's main. */
-  resolve(dir: string, path: string): string | undefined {
+  /** The files Node would load for `path` from `dir`, on one system or the other. */
+  resolve(dir: string, path: string): string[] {
+    return unique(this.#views.map((view) => view.#resolve(dir, path)));
+  }
+
+  /** As is, with an extension, or a folder's main. */
+  #resolve(dir: string, path: string): string | undefined {
     const base = this.join(dir, path);
     if (base === undefined) return undefined;
     if (!this.#byPath.has(base)) this.#byPath.set(base, this.#fileAt(base));
@@ -102,7 +149,7 @@ export class Resolver {
 
   /** The package.json at `path`, parsed once. */
   manifest(path: string): Json | undefined {
-    if (!this.#manifests.has(path)) this.#manifests.set(path, readJson(this.files.get(path)));
+    if (!this.#manifests.has(path)) this.#manifests.set(path, readJson(this.files.get(this.#find(path) ?? path)));
     return this.#manifests.get(path);
   }
 
@@ -112,7 +159,7 @@ export class Resolver {
     if (!names) this.#byName.set(dir, (names = new Map()));
     let found = names.get(name);
     if (!found) {
-      const file = /^\.{1,2}(?:\/|$)/.test(name) ? this.resolve(dir, name) : undefined;
+      const file = /^\.{1,2}(?:\/|$)/.test(name) ? this.#resolve(dir, name) : undefined;
       found = file !== undefined ? [file] : name.startsWith('.') ? [] : this.#ownFiles(dir, name);
       names.set(name, found);
     }
@@ -120,15 +167,18 @@ export class Resolver {
   }
 
   #fileAt(base: string): string | undefined {
-    const { files } = this;
     if (base !== '') {
-      for (const candidate of [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`]) if (files.has(candidate)) return candidate;
+      for (const candidate of [base, `${base}.js`, `${base}.cjs`, `${base}.mjs`]) {
+        const found = this.#find(candidate);
+        if (found !== undefined) return found;
+      }
     }
     const main = this.manifest(base === '' ? 'package.json' : `${base}/package.json`)?.['main'];
     const mains = typeof main === 'string' ? [main, `${main}.js`, `${main}/index.js`] : [];
     for (const candidate of [...mains, 'index.js', 'index.cjs', 'index.mjs']) {
       const full = this.join(base, candidate);
-      if (full !== undefined && files.has(full)) return full;
+      const found = full === undefined ? undefined : this.#find(full);
+      if (found !== undefined) return found;
     }
     return undefined;
   }
@@ -139,7 +189,7 @@ export class Resolver {
     let at = dir;
     while (at !== '' && !this.#nearest.has(at) && this.step(at.length)) {
       passed.push(at);
-      if (this.files.has(`${at}/package.json`)) this.#nearest.set(at, at);
+      if (this.#find(`${at}/package.json`) !== undefined) this.#nearest.set(at, at);
       else at = folderOf(at);
     }
     const found = this.#nearest.get(at) ?? '';
@@ -190,13 +240,14 @@ export class Resolver {
       // Each `*` becomes the whole name: count before the text is built.
       const stars = star === undefined ? 0 : target.split('*').length - 1;
       const length = target.length + stars * (star?.length ?? 0);
-      if (length > MAX_PATH) this.spent = true;
+      if (length > MAX_PATH) this.#budget.spent = true;
       if (!this.step(length)) break;
       const path = this.join(dir, star === undefined ? target : target.replaceAll('*', () => star));
       // The name that stands for `*` may be written with percent signs as well.
       if (path === undefined) continue;
-      for (const p of readings(path)) {
-        if (!this.files.has(p)) continue;
+      for (const name of readings(path)) {
+        const p = this.#find(name);
+        if (p === undefined) continue;
         if (isType && DECLARATION.test(p)) this.declarations.add(p);
         else out.push(p);
       }
@@ -253,6 +304,10 @@ interface Target {
 }
 
 const DECLARATION = /\.d\.[cm]?ts$/;
+
+function unique(paths: ReadonlyArray<string | undefined>): string[] {
+  return [...new Set(paths)].filter((path) => path !== undefined);
+}
 
 /** The files that a value of `exports` or `imports` names, under any condition. */
 export function packageTargets(value: unknown): string[] {

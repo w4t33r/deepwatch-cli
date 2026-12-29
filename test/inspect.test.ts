@@ -146,6 +146,18 @@ describe('inspect', () => {
     assert.equal(result.failed, true);
   });
 
+  it('compares a removed version with none that came out later', async () => {
+    const at = (version: string) => ({ version, dist: {} });
+    const doc = {
+      versions: { '1.0.8': at('1.0.8'), '1.0.7': at('1.0.7') },
+      time: { '1.0.7': '2026-01-01T00:00:00.000Z', '1.0.9': '2026-02-01T00:00:00.000Z', '1.0.8': '2026-03-01T00:00:00.000Z' },
+    };
+    const previousOf = async (body: unknown) =>
+      (await run('lib@1.0.9', registry(3, (c) => (c.url === `${NPM}/lib` ? { body } : undefined)))).registry.previous?.version;
+    assert.equal(await previousOf(doc), '1.0.7');
+    assert.equal(await previousOf({ ...doc, time: { ...doc.time, '1.0.7': '2026-04-01T00:00:00.000Z' } }), undefined);
+  });
+
   it('is an input error for a version the registry never had', async () => {
     await assert.rejects(
       run('lib@99.0.0', registry(3)),
@@ -161,6 +173,7 @@ describe('inspect', () => {
     };
     const held = await run('lib@0.1.1', registry(3, (c) => (c.url === `${NPM}/lib` ? { body: placeholder } : undefined)));
     assert.equal(held.registry.status, 'removed');
+    assert.equal(held.registry.previous, undefined, 'the placeholder came later');
     assert.equal(held.failed, true);
 
     // OSV knows the version, so it existed.

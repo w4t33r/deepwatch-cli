@@ -1,7 +1,7 @@
 import { clean } from '../text.ts';
 import { withoutComments } from './comments.ts';
 import { MAX_GYP, readGyp } from './gyp.ts';
-import { folderOf, isObject, isProgram, joinPath, MAX_TEXT, readJson, readText, Resolver, STARTS_PROCESSES, TOO_MANY_NAMES, type Contents } from './modules.ts';
+import { foldName, folderOf, isObject, isProgram, joinPath, MAX_TEXT, readJson, readText, Resolver, STARTS_PROCESSES, TOO_MANY_NAMES, type Contents } from './modules.ts';
 
 export type { Contents };
 
@@ -55,7 +55,7 @@ export interface Target {
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
 /** Files followed per version. */
 const MAX_FILES = 2000;
-const JS = /\.(?:c|m)?js$/;
+const JS = /\.(?:c|m)?js$/i;
 /** Files that a program named next to them runs: `spawn('sh', ['./x.sh'])`, `execSync('python x.py')`. */
 const SCRIPT = /\.(?:(?:c|m)?js|(?:ba|z|da)?sh|py|pl|rb|php|ps1|bat|cmd|vbs)$/i;
 const SHELL_FILE = /\.(?:ba|z|da)?sh$/i;
@@ -83,7 +83,8 @@ export function readManifest(contents: Contents): Manifest | undefined {
 }
 
 function parseManifest(files: ReadonlyMap<string, Uint8Array>): Manifest | undefined {
-  const doc = readJson(files.get('package.json'));
+  const named = new Map([...files.keys()].filter((path) => !path.includes('/')).map((path) => [foldName(path), path]));
+  const doc = readJson(files.get('package.json') ?? files.get(named.get('package.json') ?? ''));
   if (!doc) return undefined;
   const scripts: Record<string, string> = Object.create(null);
   if (isObject(doc['scripts'])) {
@@ -100,7 +101,7 @@ function parseManifest(files: ReadonlyMap<string, Uint8Array>): Manifest | undef
     ...(typeof doc['main'] === 'string' && { main: doc['main'] }),
     // `"gypfile": false` tells npm not to build (better-sqlite3 has prebuilt binaries).
     implicitBuild:
-      files.has('binding.gyp') && doc['gypfile'] !== false && hooks['install'] === undefined && hooks['preinstall'] === undefined,
+      named.has('binding.gyp') && doc['gypfile'] !== false && hooks['install'] === undefined && hooks['preinstall'] === undefined,
     dependencies: [...new Set(dependencies)].sort(),
   };
 }
@@ -175,16 +176,17 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
         }
       } else if (target.file !== undefined) {
         if (target.runner === 'other') startsPrograms = true;
-        const path = names.resolve(dir, target.file);
+        const paths = names.resolve(dir, target.file);
         const shown = `${hook} runs ${clean(target.file, 80)}`;
         // A dependency's own files: that package is checked by itself.
         if (/(?:^|\/)node_modules\//.test(target.file)) continue;
-        if (path === undefined) unread.add(`${shown}, which is not in the package`);
-        else if (isProgram(files.get(path))) unread.add(`${shown}, a compiled program`);
-        if (path === undefined) continue;
-        // What an interpreter is told to run, it runs: a shell goes on after a first line it cannot read.
-        if (target.runner) enqueue(path, target.runner === 'shell', target.runner === 'node');
-        else if (!isProgram(files.get(path))) enqueue(path, !JS.test(path) && isShellScript(files.get(path)), false);
+        if (paths.length === 0) unread.add(`${shown}, which is not in the package`);
+        for (const path of paths) {
+          if (isProgram(files.get(path))) unread.add(`${shown}, a compiled program`);
+          // What an interpreter is told to run, it runs: a shell goes on after a first line it cannot read.
+          if (target.runner) enqueue(path, target.runner === 'shell', target.runner === 'node');
+          else if (!isProgram(files.get(path))) enqueue(path, !JS.test(path) && isShellScript(files.get(path)), false);
+        }
       }
     }
   };
@@ -211,8 +213,8 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
     drain(hook);
   }
   // Whether npm builds it by itself or a hook does: with a binding.gyp there is a build.
-  if (manifest && (manifest.implicitBuild || Object.keys(manifest.hooks).length > 0) && files.has('binding.gyp')) {
-    const builds = ['binding.gyp'];
+  if (manifest && (manifest.implicitBuild || Object.keys(manifest.hooks).length > 0)) {
+    const builds = names.filesNamed('binding.gyp');
     for (const path of builds) {
       const data = files.get(path) as Uint8Array;
       if (data.length > MAX_GYP) unread.add(`only the first ${MAX_GYP / 1024 / 1024} MB of ${clean(path, 80)} were read`);
@@ -225,8 +227,9 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       }
       drain(path);
       for (const include of gyp.includes) {
-        const found = joinPath(folderOf(path), include);
-        if (files.has(found) && !builds.includes(found) && builds.length < MAX_FILES) builds.push(found);
+        for (const found of names.filesNamed(joinPath(folderOf(path), include))) {
+          if (!builds.includes(found) && builds.length < MAX_FILES) builds.push(found);
+        }
       }
     }
   }
@@ -273,9 +276,10 @@ export function commandTargets(command: string, from = ''): Target[] {
     else (parts.at(-1) as string[]).push(unquote(m[1] as string));
   }
   for (const words of parts) {
-    while (words[0] !== undefined && (/^\w+=/.test(words[0]) || WRAPPERS.has(baseName(words[0])))) words.shift();
+    while (words[0] !== undefined && (/^\w+=/.test(words[0]) || WRAPPERS.has(baseName(words[0]).toLowerCase()))) words.shift();
     const head = words[0] ?? '';
-    const name = baseName(head).replace(/\.(?:exe|cmd)$/, '');
+    // Windows and macOS find `NODE` as well.
+    const name = baseName(head).toLowerCase().replace(/\.(?:exe|cmd)$/, '');
     if (name === 'cd') {
       if (words[1] !== undefined) dir = joinPath(dir, words[1]);
     } else if (name === 'node' || name === 'nodejs') {
@@ -295,7 +299,7 @@ export function commandTargets(command: string, from = ''): Target[] {
     } else if (OTHER_RUNNERS.test(name)) {
       const file = words.slice(1).find((w) => /\.\w+$/.test(w) && !w.startsWith('-') && !w.includes('://'));
       if (file !== undefined) add({ file, runner: 'other' });
-    } else if (/^\.{1,2}\/|\.(?:c|m)?js$|\.sh$/.test(head)) {
+    } else if (/^\.{1,2}\/|\.(?:c|m)?js$|\.sh$/i.test(head)) {
       add({ file: head });
     }
   }
@@ -352,11 +356,12 @@ function started(names: Resolver, text: string, dir: string): Set<string> {
   const found = new Set<string>();
   for (const word of words) {
     for (const from of new Set([dir, ''])) {
-      const path = names.join(from, word);
-      const data = path === undefined ? undefined : names.files.get(path);
-      if (!data) continue;
-      // Whatever a script begins with; without the extension of one, only a file that says what runs it.
-      if (SCRIPT.test(word) || readText(data.subarray(0, 2)) === '#!') found.add(path as string);
+      const name = names.join(from, word);
+      for (const path of name === undefined ? [] : names.filesNamed(name)) {
+        const data = names.files.get(path) as Uint8Array;
+        // Whatever a script begins with; without the extension of one, only a file that says what runs it.
+        if (SCRIPT.test(word) || readText(data.subarray(0, 2)) === '#!') found.add(path);
+      }
     }
   }
   return found;

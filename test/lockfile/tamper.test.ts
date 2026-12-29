@@ -532,7 +532,7 @@ describe('a URL with credentials', () => {
         assert.deepEqual(found(`${scheme}u:p@${end}`), found(scheme + end), JSON.stringify(scheme + end));
       }
     }
-    assert.deepEqual(found(` https://u:p@${tail}`), {}, 'installers read it as the usual URL');
+    assert.deepEqual(found(` https://u:p@${tail}`), { 'x@1.0.0': ['lockfile-undeclared-url +60'] }, 'Yarn 1 takes it for a path on the registry');
     assert.notDeepEqual(found(' https://u:p@evil.example/x.tgz'), {});
   });
 });

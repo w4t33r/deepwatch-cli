@@ -145,9 +145,11 @@ export async function main(argv: readonly string[], given: Io, deps: Deps = {}):
   }
 }
 
-/** Whether `--help` or `-h` appears anywhere among a subcommand's own arguments. */
+/** Whether `--help` or `-h` is among a subcommand's options. After `--` it is a file name: the help would pass unchecked. */
 function hasHelp(args: readonly string[]): boolean {
-  return args.includes('--help') || args.includes('-h');
+  const end = args.indexOf('--');
+  const options = end === -1 ? args : args.slice(0, end);
+  return options.includes('--help') || options.includes('-h');
 }
 
 /** Prints the top-level usage text, the same as a bare `--help`. */

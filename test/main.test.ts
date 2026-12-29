@@ -682,6 +682,18 @@ describe('the real process', () => {
     assert.match(r.stdout, /^Usage:/);
   });
 
+  it('takes --help after -- for a file or a package: the help would exit 0 without a check', () => {
+    for (const flag of ['-h', '--help']) {
+      for (const command of ['scan', 'inspect', 'update']) {
+        const r = exec(command, '--', flag);
+        assert.equal(r.status, 2, `${command} -- ${flag}`);
+        assert.equal(r.stdout, '');
+      }
+    }
+    assert.match(exec('scan', '--', '-h').stderr, /lockfile not found/);
+    assert.equal(exec('scan', '-h', '--', 'x').status, 0, 'before -- it is the option');
+  });
+
   it('exits 2 on a usage error and on a missing lockfile', () => {
     assert.equal(exec('scan', '--no-such-flag').status, 2);
     const missing = exec('scan', 'definitely-missing-lock.json');

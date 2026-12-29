@@ -12,7 +12,9 @@ const IN_TEMPLATE = /['"`/{}]|<!--|-->|<<?/g;
 const BEFORE_VALUE = /[=(,[{:;!&|?~*%^<>]/;
 /** Words that a value follows, or may follow: after any other name, a `/` divides. */
 const KEYWORD =
-  /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|await|yield|async|let|get|set|static|default|extends|finally|try|if|while|for|with|switch|catch|break|continue|debugger|export|import|from|as|function|class|const|var)$/;
+  /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|await|yield|async|let|get|set|static|default|extends|finally|try|if|while|for|with|switch|catch|break|continue|debugger|export|import|as|function|class|const|var)$/;
+/** Of these, the ones that are never a name of their own and have a value after them. */
+const VALUE_FOLLOWS = /^(?:return|typeof|instanceof|in|delete|void|throw|case|else)$/;
 const LINE_END = /[\r\n\u2028\u2029]/g;
 /** The last line break that also ends a string: a string may contain the other two. */
 const HARD_LINE_END = /[\r\n]/g;
@@ -115,14 +117,27 @@ function slashAt(text: string, start: number, clear: number): 'divides' | 'opens
   if (i < clear) return undefined;
   const c = text[i] as string;
   if (BEFORE_VALUE.test(c)) return 'opens';
+  const word = /[\w$]{1,40}$/.exec(text.slice(Math.max(clear, i - 39), i + 1))?.[0];
+  if (word !== undefined && VALUE_FOLLOWS.test(word) && isKeyword(text, i - word.length, clear)) return 'opens';
   // After a line break a new statement may begin: `let x`, `import 'y'`, `break z`.
   if (/[\r\n]/.test(text.slice(i, start))) return undefined;
   if (c === ']' || c === '"' || c === "'" || c === '`') return 'divides';
-  const word = /[\w$]{1,40}$/.exec(text.slice(Math.max(clear, i - 39), i + 1))?.[0];
   // A longer name, one with other letters or an escape in it, or a private one: not looked at.
   if (word === undefined || KEYWORD.test(word)) return undefined;
   const before = i - word.length;
   return before < clear || /[\s=(,[{:;!&|?~*%^<>+.}\])-]/.test(text[before] as string) ? 'divides' : undefined;
+}
+
+/**
+ * Whether the word after `before` is one of the language: `x.return`, `x. return`, `x.#return`
+ * and a longer name are not. Undecided, so false, when a comment or an unclear line is in between,
+ * and right after a `}`, which may be the end of an escape in a name (`\u{61}in`).
+ */
+function isKeyword(text: string, before: number, clear: number): boolean {
+  let i = before;
+  while (i >= clear && before - i < 200 && (text[i] === ' ' || text[i] === '\n' || text[i] === '\r' || text[i] === '\t')) i--;
+  if (i < clear || (i === before && text[i] === '}')) return false;
+  return /[=(,[{:;!&|?~*%^<>+}\])-]/.test(text[i] as string) || (i < before && /[\w$"'`]/.test(text[i] as string));
 }
 
 /** Past the regular expression that opens at `start`; undefined when its line has no end of it. */

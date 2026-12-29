@@ -1,0 +1,34 @@
+name: deepwatch-cli
+description: Check a lockfile before install, for malware, hijacked releases and known vulnerabilities
+author: w4t33r
+branding:
+  icon: shield
+  color: blue
+
+# Inputs are named after the options of `deepwatch scan`. docs/github-action.md describes them.
+inputs:
+  lockfile:
+    description: The lockfile, or the folder it is in. Default, the root of the repository
+    required: false
+  fail-on:
+    description: What fails the step. One of malware, kev, suspect, cvss:<n>, epss:<n>, none
+    required: false
+    default: suspect
+  registry:
+    description: Your own registries that packages may come from, besides npmjs. One that only a file of the project names is not trusted without this. One per line
+    required: false
+  allowlist:
+    description: File with accepted risks. A pull request can edit it, so have changes to it reviewed
+    required: false
+  sarif:
+    description: File to write the findings to as SARIF, for GitHub code scanning
+    required: false
+  json:
+    description: File to write the full report to as JSON
+    required: false
+
+# The runner starts its own Node 24 with this file. Node strips the types, and there are no
+# dependencies: nothing is built or installed, and nothing comes from the scanned project.
+runs:
+  using: node24
+  main: action/main.ts

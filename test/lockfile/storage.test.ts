@@ -203,7 +203,7 @@ describe('settings files as the package managers read them', () => {
       ['a "b"', [['a', 'b']]], ['"a" b # c', [['a', 'b']]], ['a: b', [['a', 'b']]], ['a:b', [['a', 'b']]], ['--*.a true', [['--*.a', 'true']]],
       ['x, "a" "b"', [['x', 'b'], ['a', 'b']]], ['x 1\ra "b"', [['x', '1'], ['a', 'b']]], ['"\\u0061": "b"', [['a', 'b']]],
       ['"@x:registry" "https://a.test"', [['@x:registry', 'https://a.test']]], ['registry https://a.test/', [['registry', 'https://a.test/']]],
-      ['# a "b"\n\n  # c\na "b"#c', [['a', 'b']]], ['a : ./b#c # d', [['a', './b#c']]], ['yarn-path ".yarn/releases/yarn-1.22.22.cjs"', [['yarn-path', '.yarn/releases/yarn-1.22.22.cjs']]],
+      ['# a "b"\n\n  # c\na "b"#c', [['a', 'b']]], ['a : ./b#c # d', [['a', './b#c']]], ['a -\nb: - # c', [['a', '-'], ['b', '-']]], ['yarn-path ".yarn/releases/yarn-1.22.22.cjs"', [['yarn-path', '.yarn/releases/yarn-1.22.22.cjs']]],
     ] as const) {
       assert.deepEqual(yarnrcPairs(line), want, line);
     }
@@ -215,7 +215,7 @@ describe('settings files as the package managers read them', () => {
       'cache-folder:\n  "./.c"', 'cache-folder:\n ./.c', '"cache-folder":\n./.c', 'cache-folder: /ci\n  /../.c', 'env:\n  a "b"', 'cache-folder', 'cache-folder:',
       // Yarn takes these for other words, or for more of them.
       'cache-folder "/ci"x', 'cache-folder /ci"/../.c"', 'cache-folder"./.c"', 'cache-folder: /ci\t#/../.c', 'cache-folder: /ci\u00a0#/../.c', 'cache-folder: /ci\u2028#/../.c',
-      'a:b cache-folder:./.c', 'a 1cache-folder:./.c', 'a: truecache-folder:./.c', 'a b:', 'a: >-', '<<<<<<< a',
+      'a:b cache-folder:./.c', 'a 1cache-folder:./.c', 'a: truecache-folder:./.c', 'a b:', 'a: >-', '<<<<<<< a', '- a', '- "a"', '-', 'a - b', 'a - b ./.c', 'a -\n  b',
     ];
     for (const text of lines) {
       for (const whole of [text, `x "y"\n${text}\nstrict-ssl true`]) {

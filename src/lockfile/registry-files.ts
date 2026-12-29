@@ -2,13 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { InputError } from '../errors.ts';
-import { clean } from '../text.ts';
+import { clean, withoutEnd } from '../text.ts';
 import type { Env } from '../types.ts';
 import type { Installer } from './index.ts';
 import { networkSettings, type NetworkSetting } from './network.ts';
-import { namesFolder, namesLockfile } from './storage.ts';
+import { namesFolder, namesLockfile, switchesLockfile } from './storage.ts';
 import { parseToml, type TomlTable, type TomlValue } from './toml.ts';
-import { parseYaml, type YamlValue } from './yaml.ts';
+import { parseYaml, whereUnreadable, type YamlValue } from './yaml.ts';
 
 /**
  * The registries that `pnpm-workspace.yaml` and `bunfig.toml` name. pnpm and Bun fetch from
@@ -37,7 +37,7 @@ export interface RegistrySettings {
   network: NetworkSetting[];
   /** Files with code that pnpm runs to change what it installs. */
   hooks: string[];
-  /** Folders of a cache or store, and settings that name another lockfile: each with its value as written. */
+  /** Folders of a cache or store, and settings about the lockfile: each with its value as written. */
   folders: Array<[string, string]>;
   warnings: string[];
 }
@@ -102,6 +102,8 @@ const PNPM_OTHERS: ReadonlySet<string> = new Set([
 const PNPM_HARMLESS: ReadonlySet<string> = new Set([
   'registrySupportsTimeField', 'packageManagerRegistries', 'lockfileIncludeTarballUrl', 'projectScopedOptionalPeers',
 ]);
+/** A setting about the lockfile that is turned off. `lockfile` alone is no reason to read a file: it also has the format. */
+const LOCKFILE_OFF = /(?:^[^\S\r\n\u2028\u2029]*|[{,]\s*)["']?(?:package-?lock|(?:shared-?workspace-?)?lockfile)["']?\s*:\s*["']?(?:false|no|off|[!&*])/im;
 /** What an entry of `registries` keyed by URL may say. */
 const DECLARATION_FIELDS: ReadonlySet<string> = new Set([
   'serverType', 'supportsTimeField', 'missingTime', 'networkConcurrency', 'scopes', 'prefix', 'ecosystem', 'packages',
@@ -124,7 +126,17 @@ export function pnpmRegistries(
   // Without these words, or an escape that could spell them, there is nothing to read: other
   // settings may use YAML that is refused here. A NUL is text in another encoding.
   const nothing = { ...NOTHING(), includes };
-  if (!/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|gitBranchLockfile|^\s*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) return nothing;
+  if (!/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|gitBranchLockfile|^[^\S\r\n\u2028\u2029]*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) {
+    if (!LOCKFILE_OFF.test(text)) return nothing;
+    try {
+      if (!isMapping(parseYaml(text, file))) throw new InputError(`${file}: the top level is not a mapping`);
+    } catch (err) {
+      if (!(err instanceof InputError)) throw err;
+      // Only good for a warning, so what cannot be read is one too: pnpm may read it well.
+      const why = `${file} may make an install leave this lockfile out, which deepwatch cannot tell (${whereUnreadable(err)})`;
+      return { ...nothing, warnings: [`${why}: look for lockfile, packageLock and sharedWorkspaceLockfile in it`] };
+    }
+  }
   const fail = (problem: string): never => {
     throw new InputError(`${file}: ${problem}; deepwatch cannot tell where the packages come from`);
   };
@@ -187,14 +199,20 @@ export function pnpmRegistries(
     if (settings !== '*' && !(Array.isArray(settings) && settings.every((s) => typeof s === 'string'))) {
       return fail('"include" has a source without a list of settings');
     }
-    if (settings !== '*' && !settings.some((s) => [PNPM_SETTINGS, PNPM_OTHERS].some((names) => names.has((s as string).split('.')[0] as string)))) continue;
+    if (settings !== '*' && !settings.some((s) => [PNPM_SETTINGS, PNPM_OTHERS].some((names) => names.has((s as string).split('.')[0] as string)))) {
+      if (!settings.some((s) => switchesLockfile(s as string))) continue;
+      // Only good for a warning, so what cannot be read is one too.
+      if (/^\.\.?\/[^*?[\]{}\\]*$/.test(source)) includes.push(source);
+      else warnings.push(`${file} takes a setting about the lockfile from another file, which deepwatch did not read`);
+      continue;
+    }
     if (!/^\.\.?\//.test(source)) return fail('"include" takes registries from a package');
     if (/[*?[\]{}\\]/.test(source)) return fail('"include" has a pattern for a file name');
     includes.push(source);
   }
   const hooks = ['pnpmfile', 'globalPnpmfile'].flatMap((name) => [get(name) ?? []].flat()).map(String);
   const folders = Object.entries(doc).flatMap(([name, value]): Array<[string, string]> =>
-    (namesFolder('pnpm', name) || namesLockfile(name)) && value !== null ? [[name, String(value)]] : [],
+    (namesFolder('pnpm', name) || namesLockfile(name) || switchesLockfile(name)) && value !== null ? [[name, String(value)]] : [],
   );
   return { registries, network: networkSettings(file, Object.entries(doc)), hooks, folders, warnings, includes };
 }
@@ -225,7 +243,7 @@ export function bunRegistries(text: string, env: Env, file = 'bunfig.toml'): Reg
     if (typeof url !== 'string') return fail(`"${setting}" has a registry that is not text`);
     // Bun takes the variable only when the whole value is one.
     const variable = url.startsWith('$');
-    if (variable) url = env[url.slice(1).replace(/\/+$/, '')] ?? fail(`"${setting}" has a registry from a variable that is not set`);
+    if (variable) url = env[withoutEnd(url.slice(1), '/')] ?? fail(`"${setting}" has a registry from a variable that is not set`);
     if (!isHttpUrl(url)) return fail(`"${setting}" has a registry that is not an http(s) URL`);
     registries.push({ file, setting, url, ...(scope !== undefined && { scope }), ...(variable && { fromVariable: true as const }) });
   };

@@ -10,6 +10,7 @@ import { isRemoteSpec, webUrl } from '../lockfile/spec.ts';
 import { namesPackage, NPMJS_HOST } from '../lockfile/tamper.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions, isPrerelease } from '../semver.ts';
+import { withoutEnd } from '../text.ts';
 import type { LockedPackage } from '../types.ts';
 import { riskyScripts, type RiskyScript } from './scripts.ts';
 
@@ -70,9 +71,10 @@ export interface RegistryFacts {
   /**
    * The version to compare with; absent for a first release. Within the cooldown: the
    * highest version below that came out at least a cooldown earlier, since a takeover often
-   * publishes twice and the second release looks like the first. Otherwise, or when there
-   * is none, the highest version below. A release is compared with a prerelease only when
-   * the package has no earlier release.
+   * publishes twice and the second release looks like the first. Later too, when the version
+   * right before would hide what changed (hidesChange, or a risky install command). Otherwise,
+   * or when there is none, the highest version below. A release is compared with a prerelease
+   * only when the package has no earlier release.
    */
   previous?: VersionFacts;
   /**
@@ -149,12 +151,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/**
- * 8: a version that only reserves the name is not compared with, and a release is compared
- * with the release before it, not with a prerelease; the ids of the repository a build came
- * from and of its owner.
- */
-const CACHE_VERSION = 8;
+/** 9: a release is compared with a settled version after the cooldown too, when the one before hides a change. */
+const CACHE_VERSION = 9;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -184,7 +182,9 @@ interface Cache {
  *    provenance, their attestations give the repository and workflow they were built from.
  * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, whether
  *    this version's publisher published any earlier one, and which version to compare with
- *    (see RegistryFacts.previous).
+ *    (see RegistryFacts.previous). Older uploads get it too in the rare case that the version
+ *    right before has the same change, or the same risky install command, and came out less
+ *    than a cooldown earlier.
  *
  * A published version does not change, so results are cached by tarball URL, and the
  * verdict must not depend on the cache:
@@ -364,6 +364,32 @@ function versionBefore(
   return before === undefined ? undefined : versionFacts(before, versions[before]);
 }
 
+/**
+ * Whether `previous` shares with `current` what an older version did not have, and that the rules
+ * count: no provenance, an install script, a dependency from outside the registry. A takeover that
+ * publishes twice looks so, and so does any later release after an honest change: only the
+ * publish times tell the two apart.
+ */
+function hidesChange(versions: Record<string, unknown>, current: VersionFacts, previous: VersionFacts): boolean {
+  const remote = (current.remoteDependencies ?? []).filter((d) => previous.remoteDependencies?.includes(d));
+  const isUnproven = !current.provenance && !previous.provenance;
+  const hasScript = current.hasInstallScript && previous.hasInstallScript;
+  if (!isUnproven && !hasScript && remote.length === 0) return false;
+  return versionsBelow(versions, current.version).some((v) => {
+    const older = versionFacts(v, versions[v]);
+    if (older === undefined) return false;
+    return (
+      (isUnproven && older.provenance) ||
+      (hasScript && !older.hasInstallScript) ||
+      remote.some((d) => !older.remoteDependencies?.includes(d))
+    );
+  });
+}
+
+function tarballAt(base: string, name: string, version: string): string {
+  return `${base}/${name}/-/${name.slice(name.lastIndexOf('/') + 1)}-${version}.tgz`;
+}
+
 /** Versions `0.0.0…` looked at: a package that has more of them uses them for releases. */
 const MAX_RESERVED = 3;
 
@@ -393,12 +419,11 @@ async function reservedNames(
     if (err instanceof ServiceError) return undefined;
     throw err;
   }
-  const file = pkg.name.slice(pkg.name.lastIndexOf('/') + 1);
   const read = await Promise.all(
     below.map(async (v) => {
       if (versionFacts(v, versions[v])?.provenance || !samePublisher(full, pkg.version, v)) return false;
       try {
-        return holdsNameOnly(await fetchBytes(`${base}/${pkg.name}/-/${file}-${v}.tgz`, opts.http, NAME_ONLY_BYTES));
+        return holdsNameOnly(await fetchBytes(tarballAt(base, pkg.name, v), opts.http, NAME_ONLY_BYTES));
       } catch (err) {
         if (err instanceof TooLargeError || err instanceof TarError) return false;
         if (err instanceof ServiceError) return undefined;
@@ -532,6 +557,19 @@ export async function lookup(
   }
 
   let last = versionBefore(versions, pkg.version);
+  const isFresh = settled !== undefined;
+  if (current.hasInstallScript) docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
+  const risky = riskyScripts(docs.scripts.current ?? {});
+  if (!isFresh && last && ((risky.length > 0 && last.hasInstallScript) || hidesChange(versions, current, last))) {
+    // One HEAD settles it for most: the version before is older than that. An hour to spare, since the
+    // full packument has the exact time, and inspect goes by it.
+    const before = docs.full === undefined ? await fetchHead(tarballAt(base, pkg.name, last.version), opts.http) : undefined;
+    const apart = uploaded - Date.parse(before?.lastModified ?? '');
+    if (!(apart >= cooldownMs + HOUR_MS)) {
+      const full = (docs.full ??= await fetchFull(base, pkg.name, opts));
+      settled = settledTimes(isObject(full) && isObject(full['time']) ? full['time'] : {}, pkg.version, cooldownMs);
+    }
+  }
   let previous = (settled && versionBefore(versions, pkg.version, settled)) ?? last;
   if (previous && mayHoldNameOnly(previous.version) && !mayHoldNameOnly(pkg.version)) {
     const names = await reservedNames(pkg, versions, async () => (docs.full ??= await fetchFull(base, pkg.name, opts)), base, opts);
@@ -544,7 +582,7 @@ export async function lookup(
     }
   }
   if (previous) facts.previous = previous;
-  if (previous && settled && isRecent(docs.full, previous.version, pkg.version, cooldownMs)) facts.unsettled = true;
+  if (previous && isFresh && isRecent(docs.full, previous.version, pkg.version, cooldownMs)) facts.unsettled = true;
   if (previous && docs.full !== undefined && leftTrustedPublisher(docs.full, pkg.version, previous.version)) {
     facts.leftTrustedPublisher = true;
   }
@@ -569,10 +607,8 @@ export async function lookup(
     }
   }
 
-  if (current.hasInstallScript) {
-    docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
+  if (docs.scripts.current) {
     if (!previous?.hasInstallScript || facts.unsettled) facts.newScripts = docs.scripts.current;
-    const risky = riskyScripts(docs.scripts.current);
     if (risky.length > 0) {
       // Only a risky command that is new or changed counts: compare with the previous version.
       if (previous?.hasInstallScript) {
@@ -588,6 +624,9 @@ export async function lookup(
 
   return deep ? { facts, docs } : { facts };
 }
+
+/** npm puts it in the place of a package that it took down. */
+const PLACEHOLDER = '0.0.1-security';
 
 /**
  * A version npmjs does not have: removed, or never published. npm keeps the publish times of
@@ -619,9 +658,13 @@ async function removedTimeline(
   const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
   const time = times[pkg.version];
   if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+  // The placeholder that npm leaves behind, and what came out after this version, were not before it.
+  const earlier = Object.fromEntries(
+    Object.entries(versions).filter(([v]) => v !== PLACEHOLDER && !(Date.parse(String(times[v])) > Date.parse(String(time)))),
+  );
   const previous =
-    versionBefore(versions, pkg.version, settledTimes(times, pkg.version, (opts.cooldownHours ?? 72) * HOUR_MS)) ??
-    versionBefore(versions, pkg.version);
+    versionBefore(earlier, pkg.version, settledTimes(times, pkg.version, (opts.cooldownHours ?? 72) * HOUR_MS)) ??
+    versionBefore(earlier, pkg.version);
   if (previous) facts.previous = previous;
   return { facts, docs: { versions, full, scripts: {} } };
 }
@@ -859,7 +902,7 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
     }
     const v02 = dig(predicate, 'invocation', 'configSource');
     if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
-      const ref = /@(refs\/.+)$/.exec(v02['uri'])?.[1];
+      const ref = /@(refs\/.+)$/s.exec(v02['uri'])?.[1];
       const environment = dig(predicate, 'invocation', 'environment');
       const event = environment?.['GITHUB_EVENT_NAME'];
       return {
@@ -878,7 +921,7 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
 function workflowPath(entryPoint: string, repository: string): string {
   // Only the build's own repository is left out: a workflow of another one keeps its name.
   const own = `${repository.slice(repository.indexOf('/') + 1)}/`;
-  const path = entryPoint.replace(/@refs\/.*$/, '');
+  const path = entryPoint.replace(/@refs\/.*$/s, '');
   return path.toLowerCase().startsWith(own) ? path.slice(own.length) : path;
 }
 
@@ -889,13 +932,12 @@ function ids(repository: unknown, owner: unknown): { repositoryId?: string; owne
 
 /** `git+https://github.com/O/R.git@refs/heads/main` -> `github.com/o/r`. */
 function normalizeRepo(uri: string): string {
-  return uri
+  const repository = uri
     .replace(/^git\+/, '')
-    .replace(/@refs\/.*$/, '')
+    .replace(/@refs\/.*$/s, '')
     .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
-    .replace(/\.git$/, '')
-    .replace(/\/+$/, '')
-    .toLowerCase();
+    .replace(/\.git$/, '');
+  return withoutEnd(repository, '/').toLowerCase();
 }
 
 function dig(value: Record<string, unknown>, ...keys: string[]): Record<string, unknown> | undefined {
