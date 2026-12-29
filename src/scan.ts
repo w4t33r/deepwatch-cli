@@ -12,7 +12,7 @@ import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import {
-  allowedRegistries, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
+  allowedRegistries, folderWarning, fromElsewhere, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
 } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
@@ -153,7 +153,9 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   ]);
   // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
   const { osv, warnings: placeholders } =
-    opts.content === false || opts.offline ? { osv: known, warnings: [] } : await withoutPlaceholders(known, registry.filter(trusted), opts.http);
+    opts.content === false || opts.offline
+      ? { osv: known, warnings: [] }
+      : await withoutPlaceholders(known, registry.filter(trusted), { ...(opts.http && { http: opts.http }), fromElsewhere: (p) => fromElsewhere(p.name, config) });
   warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];

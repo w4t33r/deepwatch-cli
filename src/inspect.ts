@@ -12,7 +12,7 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
 import { binSignal } from './lockfile/bin.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
+import { allowedRegistries, fromElsewhere, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
   asScanned,
@@ -168,7 +168,9 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   ]);
   // As a scan does.
   const { osv, warnings: placeholders } =
-    opts.content === false || opts.offline || lock?.signals.some(isUrlSignal) ? { osv: known, warnings: [] } : await withoutPlaceholders(known, [pkg], opts.http);
+    opts.content === false || opts.offline || lock?.signals.some(isUrlSignal)
+      ? { osv: known, warnings: [] }
+      : await withoutPlaceholders(known, [locked], { ...http, fromElsewhere: (p) => lock !== undefined && fromElsewhere(p.name, lock) });
   warnings.push(...confusion.warnings, ...placeholders);
   const facts = typeof found.facts === 'object' ? found.facts : undefined;
   let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
@@ -323,6 +325,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     })),
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
+    otherDefault: config.otherDefault,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
     signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
   };

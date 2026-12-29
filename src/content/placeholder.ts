@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
 import type { OsvResult } from '../advisories/osv.ts';
@@ -17,13 +18,15 @@ import { readTgz, TarError } from './tar.ts';
  *
  * Anyone can publish a version with that number, so the number proves nothing. The tarball
  * does: malware advisories are left out only when it holds a package.json that runs and
- * installs nothing, a README, and not one byte more. Whatever cannot be read stays malware.
+ * installs nothing, npm's own README, and nothing else. Whatever cannot be read stays malware.
  */
 
 const VERSION = '0.0.1-security';
 /** Only npm makes these packages: the same version on another registry says nothing. */
 const NPMJS = 'https://registry.npmjs.org/';
 const FILES = ['README.md', 'package.json'];
+/** SHA-256 of the README npm writes. Another text may be npm's too, but then nothing tells. */
+const NPM_README = '70911edb523c9ce477899edec2142f8283033d59a382609e9ad83886171b1d7b';
 /** Anything else in package.json could run code, add a command or bring in a dependency. */
 const FIELDS: ReadonlySet<string> = new Set([
   'name', 'version', 'description', 'main', 'scripts', 'repository', 'keywords', 'author', 'license', 'bugs', 'homepage',
@@ -31,11 +34,17 @@ const FIELDS: ReadonlySet<string> = new Set([
 const MAX_BYTES = 16 * 1024;
 const MAX_UNPACKED = 64 * 1024;
 
+export interface PlaceholderOptions {
+  http?: HttpOptions;
+  /** Whether the project may install the package from another registry than npm's: then other bytes than those read here. */
+  fromElsewhere: (p: LockedPackage) => boolean;
+}
+
 /** `osv` without the malware advisories of verified placeholders, and a warning that names them. */
 export async function withoutPlaceholders(
   osv: OsvResult,
   pkgs: readonly LockedPackage[],
-  http?: HttpOptions,
+  opts: PlaceholderOptions,
 ): Promise<{ osv: OsvResult; warnings: string[] }> {
   const isMalware = (id: string) => osv.advisories.get(id)?.malicious === true;
   const suspects = pkgs.filter(
@@ -43,7 +52,7 @@ export async function withoutPlaceholders(
   );
   const byPackage = new Map(osv.byPackage);
   const warnings = await mapLimit(suspects, 4, async (p) => {
-    if (!(await isEmpty(p, http))) return [];
+    if (!(await isEmpty(p, opts))) return [];
     const id = `${p.name}@${p.version}`;
     const ids = osv.byPackage.get(id) as string[];
     const rest = ids.filter((a) => !isMalware(a));
@@ -55,13 +64,16 @@ export async function withoutPlaceholders(
   return { osv: { ...osv, byPackage }, warnings: warnings.flat() };
 }
 
-async function isEmpty(p: LockedPackage, http: HttpOptions | undefined): Promise<boolean> {
+async function isEmpty(p: LockedPackage, opts: PlaceholderOptions): Promise<boolean> {
   const url = tarballUrl(p);
   if (!url.startsWith(NPMJS)) return false;
-  // An integrity that cannot be compared is not a match. Yarn 2+ records none for the tarball.
+  // With a hash, what is read here is what gets installed, wherever it comes from. Yarn 2+
+  // records none for the tarball, so there the registry has to be npm's. An integrity that
+  // cannot be compared is not a match.
+  if (!p.integrity && opts.fromElsewhere(p)) return false;
   if (p.integrity && !/(^|\s)sha(512|384|256|1)-[A-Za-z0-9+/=]+(\s|$)/.test(p.integrity)) return false;
   try {
-    const bytes = await fetchBytes(url, http, MAX_BYTES);
+    const bytes = await fetchBytes(url, opts.http, MAX_BYTES);
     return integrityMismatch(bytes, p.integrity) === undefined && isEmptyPackage(bytes, p.name);
   } catch (err) {
     if (err instanceof ServiceError || err instanceof TooLargeError || err instanceof TarError) return false;
@@ -69,15 +81,12 @@ async function isEmpty(p: LockedPackage, http: HttpOptions | undefined): Promise
   }
 }
 
-/** Whether a tarball holds nothing but a harmless package.json for `name` and a README. */
+/** Whether a tarball holds nothing but a harmless package.json for `name` and npm's README. */
 export function isEmptyPackage(bytes: Uint8Array, name: string): boolean {
   const files = readTgz(bytes, { maxUnpacked: MAX_UNPACKED, maxEntries: FILES.length });
   if ([...files.keys()].sort().join() !== FILES.join()) return false;
-  // Two entries (a header and whole blocks of data) and zeros: no link, no second archive,
-  // nothing that another reader of tar files would find and this one skips.
-  const tar = gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED });
-  const used = [...files.values()].reduce((n, data) => n + 512 + Math.ceil(data.length / 512) * 512, 0);
-  if (tar.subarray(used).some((b) => b !== 0)) return false;
+  if (createHash('sha256').update(files.get('README.md') as Uint8Array).digest('hex') !== NPM_README) return false;
+  if (!isPlainTar(gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED }), files)) return false;
 
   let manifest: unknown;
   try {
@@ -86,11 +95,39 @@ export function isEmptyPackage(bytes: Uint8Array, name: string): boolean {
     return false;
   }
   if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return false;
-  const { name: own, version, scripts } = manifest as Record<string, unknown>;
+  const { name: own, version, scripts, main } = manifest as Record<string, unknown>;
   return (
     own === name &&
     version === VERSION &&
+    (main === undefined || main === 'index.js') &&
     Object.keys(manifest).every((k) => FIELDS.has(k)) &&
     (scripts === undefined || (typeof scripts === 'object' && scripts !== null && Object.keys(scripts).every((k) => k === 'test')))
   );
+}
+
+/**
+ * Whether the archive is these files as npm packs them, and then zeros: each a plain file
+ * entry with its exact name in the header, no link and no long name, and zeros after its
+ * data. Another reader of tar files then finds the same two files and no more.
+ */
+function isPlainTar(tar: Buffer, files: ReadonlyMap<string, Uint8Array>): boolean {
+  const isField = (header: Buffer, start: number, end: number, value: string) =>
+    header.subarray(start, end).equals(Buffer.concat([Buffer.from(value), Buffer.alloc(end - start - value.length)]));
+  const left = new Set(files.keys());
+  let at = 0;
+  while (left.size > 0) {
+    const header = tar.subarray(at, at + 512);
+    if (header.length < 512) return false;
+    const name = [...left].find((f) => isField(header, 0, 100, `package/${f}`));
+    if (name === undefined) return false;
+    left.delete(name);
+    // Type `0` is a plain file; then the target of a link, and at 345 a prefix of the name.
+    if (header[156] !== 0x30 || !isField(header, 157, 257, '') || !isField(header, 345, 500, '')) return false;
+    const data = files.get(name) as Uint8Array;
+    const start = at + 512;
+    at = start + Math.ceil(data.length / 512) * 512;
+    if (!tar.subarray(start, start + data.length).equals(data)) return false;
+    if (tar.subarray(start + data.length, at).some((b) => b !== 0)) return false;
+  }
+  return !tar.subarray(at).some((b) => b !== 0);
 }

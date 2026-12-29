@@ -17,11 +17,28 @@ import { header, tar, tgz } from '../helpers/tarball.ts';
 const VERSION = '0.0.1-security';
 const NPM = 'https://registry.npmjs.org';
 const URL = `${NPM}/fs/-/fs-${VERSION}.tgz`;
-const README = '# Security holding package\n';
+// npm's own text, byte for byte: placeholder.ts knows its hash.
+const README = `# Security holding package
+
+This package name is not currently in use, but was formerly occupied
+by another package. To avoid malicious use, npm is hanging on to the
+package name, but loosely, and we'll probably give it to you if you
+want it.
+
+You may adopt this package by contacting support@npmjs.com and
+requesting the name.
+`;
 const manifest = (more: object = {}) => JSON.stringify({ name: 'fs', version: VERSION, repository: 'npm/security-holder', ...more });
 const files = (more: object = {}) => ({ 'package.json': manifest(more), 'README.md': README });
 const EMPTY = tgz(files({ main: 'index.js', scripts: { test: 'exit 1' } }));
 const sri = (bytes: Uint8Array) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+
+/** The same archive with a byte after the data of its first file. */
+function padded(archive: Buffer): Buffer {
+  const copy = Buffer.from(archive);
+  copy[512 + Buffer.byteLength(manifest())] = 1;
+  return copy;
+}
 
 const dirs: string[] = [];
 async function tempDir(): Promise<string> {
@@ -52,6 +69,17 @@ describe('isEmptyPackage', () => {
       ['a build file', tgz({ 'package.json': manifest(), 'binding.gyp': '{}' })],
       ['a second package.json', gzipSync(Buffer.concat([entries, tar({ 'package.json': manifest({ scripts: { postinstall: 'node x' } }) })]))],
       ['a second package.json instead of the README', gzipSync(Buffer.concat([tar({ 'package.json': manifest() }).subarray(0, -1024), tar({ 'package.json': manifest() })]))],
+      ['a README that node would run as main', tgz(files({ main: 'README.md' }))],
+      ['another main', tgz(files({ main: 'package.json' }))],
+      ['a README that is not npm\'s', tgz({ ...files(), 'README.md': `${README}x` })],
+      ['a README entry that npm takes for a folder', gzipSync(Buffer.concat([
+        header('package/README.md/', Buffer.byteLength(README), '0'), Buffer.from(README), Buffer.alloc(512 - (Buffer.byteLength(README) % 512)), tar({ 'package.json': manifest() }),
+      ]))],
+      ['bytes in the padding', gzipSync(padded(plain))],
+      ['another first folder', tgz(files(), { prefix: 'other/' })],
+      ['a file of another type', gzipSync(Buffer.concat([
+        header('package/README.md', Buffer.byteLength(README), '7'), Buffer.from(README), Buffer.alloc(512 - (Buffer.byteLength(README) % 512)), tar({ 'package.json': manifest() }),
+      ]))],
       ['no README', tgz({ 'package.json': manifest() })],
       ['no JSON', tgz({ 'package.json': 'x', 'README.md': README })],
       ['a link', gzipSync(Buffer.concat([entries, header('package/index.js', 0, '2'), Buffer.alloc(1024)]))],
@@ -125,17 +153,55 @@ describe('a placeholder that OSV calls malware', () => {
 });
 
 describe('withoutPlaceholders', () => {
-  const pkg = { name: 'fs', version: VERSION, integrity: sri(EMPTY), dev: false, optional: false };
   const osv = { byPackage: new Map([[`fs@${VERSION}`, ['MAL-1']]]), advisories: new Map([['MAL-1', { malicious: true }]]) } as unknown as OsvResult;
-  const run = async (resolved: string) => {
+  const run = async (over: Partial<LockedPackage>, elsewhere = false) => {
     const net = fakeFetch(() => ({ bytes: EMPTY }));
-    const got = await withoutPlaceholders(osv, [{ ...pkg, resolved } as LockedPackage], { fetch: net.fetch, attempts: 1, backoffMs: 0 });
+    const pkg = { name: 'fs', version: VERSION, dev: false, optional: false, ...over } as LockedPackage;
+    const http = { fetch: net.fetch, attempts: 1, backoffMs: 0 };
+    const got = await withoutPlaceholders(osv, [pkg], { http, fromElsewhere: () => elsewhere });
     return { malware: got.osv.byPackage.size === 1, calls: net.calls.length };
   };
+  const integrity = sri(EMPTY);
 
   it('believes only the npm registry, even when another one is trusted', async () => {
-    assert.deepEqual(await run(URL), { malware: false, calls: 1 });
-    assert.deepEqual(await run(URL.replace('npmjs.org', 'yarnpkg.com')), { malware: false, calls: 1 });
-    assert.deepEqual(await run(URL.replace('registry.npmjs.org', 'npm.example.com')), { malware: true, calls: 0 });
+    assert.deepEqual(await run({ integrity, resolved: URL }), { malware: false, calls: 1 });
+    assert.deepEqual(await run({ integrity, resolved: URL.replace('npmjs.org', 'yarnpkg.com') }), { malware: false, calls: 1 });
+    assert.deepEqual(await run({ integrity, resolved: URL.replace('registry.npmjs.org', 'npm.example.com') }), { malware: true, calls: 0 });
+  });
+
+  it('needs a hash when the project may install it from another registry', async () => {
+    assert.deepEqual(await run({}), { malware: false, calls: 1 });
+    assert.deepEqual(await run({}, true), { malware: true, calls: 0 });
+    assert.deepEqual(await run({ integrity }, true), { malware: false, calls: 1 }, 'the same bytes, wherever they come from');
+  });
+});
+
+describe('a placeholder in a yarn.lock, which records no hash of the tarball', () => {
+  const lock = `__metadata:\n  version: 8\n  cacheKey: 10\n\n"fs@npm:${VERSION}":\n  version: ${VERSION}\n  resolution: "fs@npm:${VERSION}"\n  checksum: 10/${'a'.repeat(128)}\n  languageName: node\n  linkType: hard\n`;
+  const run = async (files: Record<string, string>, env = {}) => {
+    const dir = await tempDir();
+    for (const [name, text] of Object.entries({ 'yarn.lock': lock, 'package.json': `{"dependencies":{"fs":"${VERSION}"}}`, ...files })) await writeFile(join(dir, name), text);
+    const net = fakeFetch((c) => {
+      if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
+      if (c.url.endsWith('/v1/vulns/MAL-1')) return { body: { id: 'MAL-1' } };
+      if (c.method === 'HEAD') return { status: 200, headers: { 'last-modified': 'Tue, 23 Aug 2016 17:56:58 GMT' } };
+      if (c.url === `${NPM}/fs`) return { body: { time: { [VERSION]: '2016-08-23T17:56:58Z' }, versions: { [VERSION]: { name: 'fs', version: VERSION, dist: {} } } } };
+      return c.url.endsWith('.tgz') ? { bytes: EMPTY } : { status: 404 };
+    });
+    const common = { lockfile: join(dir, 'yarn.lock'), failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env, now: () => new Date('2026-12-20T12:00:00Z'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
+    const scanned = (await scan(common)).findings.some((f) => f.malicious);
+    assert.equal((await inspect({ ...common, spec: `fs@${VERSION}` })).finding?.malicious ?? false, scanned, 'inspect and scan agree');
+    return scanned ? 'malware' : 'placeholder';
+  };
+
+  it('is one only when the project installs from the npm registry', async () => {
+    assert.equal(await run({}), 'placeholder');
+    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "https://registry.yarnpkg.com"\n' }), 'placeholder');
+    assert.equal(await run({ '.yarnrc.yml': 'npmScopes:\n  corp:\n    npmRegistryServer: "https://npm.corp.example"\n' }), 'placeholder', 'only @corp goes elsewhere');
+    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "https://npm.corp.example"\n' }), 'malware');
+    assert.equal(await run({ '.yarnrc.yml': 'npmRegistryServer: "${CORP}"\n' }), 'malware', 'a setting that cannot be read');
+    assert.equal(await run({ '.npmrc': 'registry=https://npm.corp.example/\n' }), 'malware');
+    assert.equal(await run({}, { npm_config_registry: 'https://npm.corp.example/' }), 'malware');
+    assert.equal(await run({}, { YARN_NPM_REGISTRY_SERVER: 'https://npm.corp.example/' }), 'malware');
   });
 });
