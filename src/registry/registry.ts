@@ -644,7 +644,7 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
       const event = environment?.['GITHUB_EVENT_NAME'];
       return {
         repository: normalizeRepo(v02['uri']),
-        workflow: v02['entryPoint'],
+        workflow: workflowPath(v02['entryPoint']),
         ...(ref !== undefined && { ref }),
         ...(typeof event === 'string' && { event }),
         ...repositoryId(environment?.['GITHUB_REPOSITORY_ID']),
@@ -652,6 +652,11 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
     }
   }
   return undefined;
+}
+
+/** `O/R/.github/workflows/x.yml@refs/heads/main`, as SLSA v0.2 writes it, -> `.github/workflows/x.yml`, as v1 does. */
+function workflowPath(entryPoint: string): string {
+  return entryPoint.replace(/@refs\/.*$/, '').replace(/^[^/]+\/[^/]+\/(?=\.github\/workflows\/)/, '');
 }
 
 function repositoryId(value: unknown): { repositoryId?: string } {

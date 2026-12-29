@@ -20,7 +20,8 @@ the hijack points, the report format or exit-code policies; a patch version does
   of failing with `EISDIR` (#60).
 - A GitHub repository that was renamed or moved to another owner is no longer reported as
   `provenance-source-changed`: the attestation records the repository's id, which stays the
-  same. A new repository under the old name is now reported.
+  same. A new repository under the old name is now reported. Nor is a workflow that npm's
+  first provenance format wrote with the repository and branch around its path.
 
 ## [0.5.0] - 2026-12-22
 

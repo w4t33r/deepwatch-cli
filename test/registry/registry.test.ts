@@ -600,6 +600,17 @@ describe('readProvenance', () => {
 });
 
 describe('readProvenance ids', () => {
+  it('writes the workflow the same way for both formats, so a change of format is no change of source', () => {
+    const read = (entryPoint: string) => {
+      const predicate = { invocation: { configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint } } };
+      const payload = Buffer.from(JSON.stringify({ predicate })).toString('base64');
+      return readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] })?.workflow;
+    };
+    assert.equal(read('Acme/Lib/.github/workflows/release.yml@refs/heads/main'), '.github/workflows/release.yml');
+    assert.equal(read('Acme/Lib/.github/workflows/evil.yml@refs/heads/main'), '.github/workflows/evil.yml');
+    assert.equal(read('.github/workflows/release.yml'), '.github/workflows/release.yml');
+  });
+
   it('reads the repository id of SLSA v1, and only a number', () => {
     const read = (id: unknown) => {
       const buildDefinition = {
