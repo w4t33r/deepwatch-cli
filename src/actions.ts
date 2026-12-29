@@ -132,13 +132,20 @@ export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: P
       const url = signals.find((s) => s.url !== undefined)?.url;
       const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
       const log = `git log -p ${search}-- ${shellQuote(lockfile)}`;
+      const asker = signals.some((s) => s.code === 'lockfile-undeclared-url') ? claimedParent(f) : undefined;
       return {
         ...base,
         commands: [log],
-        why: evidence(isLockfileSignal),
+        why: [
+          ...evidence(isLockfileSignal),
+          ...(asker ? [`The lockfile says that ${asker} asks for it. Whoever changes the lockfile can write that too.`] : []),
+        ],
         steps: [
           'Do not install from this lockfile: the entry fetches something the project did not ask for.',
           `Find the change: ${log}`,
+          ...(asker
+            ? [`Compare with the package.json that ${asker} has on the registry. If it asks for this same source and you trust it, accept the finding with --allowlist (package, code and URL).`]
+            : []),
           'Then regenerate the lockfile from package.json and review the diff.',
         ],
       };
@@ -251,6 +258,15 @@ function transitiveParents(f: Finding): string | undefined {
   if (!f.introducedBy || f.introducedBy.length === 0 || isDirect(f)) return undefined;
   const more = (f.introducedByCount ?? f.introducedBy.length) - f.introducedBy.length;
   return `${f.introducedBy.map((p) => clean(p, 80)).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
+/**
+ * The package that depends on this one, by the lockfile's own word, as text. Undefined for
+ * several copies: the chain may lead to another one than the copy with the signal.
+ */
+function claimedParent(f: Finding): string | undefined {
+  const parent = f.paths.length === 1 ? f.introducedPath?.at(-2) : undefined;
+  return parent === undefined ? undefined : clean(parent, 80);
 }
 
 function viaText(f: Finding): string | undefined {

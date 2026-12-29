@@ -479,7 +479,9 @@ pnpm 9, Yarn 1 and Bun install a git repository or a tarball that an edited entr
 to, and every one of them, npm 12, pnpm 12 and Yarn 4 included, installs another package
 under the name of the one asked for. The dependency specs that a dependency's entry
 claims are only written in the lockfile, so they are not trusted: a registry package that depends on a plain URL is flagged too,
-which is also how some malware fetches its payload from outside the registry.
+which is also how some malware fetches its payload from outside the registry. The report names
+the package that the lockfile says asks for it, so that you can compare with what that package has
+on the registry.
 
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
 source and of the name apply to it. Yarn 1 records no roots, but there the tarball URL must

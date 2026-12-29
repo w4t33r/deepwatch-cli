@@ -133,6 +133,17 @@ describe('planActions', () => {
     assert.equal(b?.steps[1], 'Find the change: git log -p -- package-lock.json');
   });
 
+  it('names the package that a source comes in through, without vouching for it', () => {
+    const f = withSignals([signal('lockfile-undeclared-url', { url: 'git@github.com/x/pkg.git' })], { introducedPath: ['a@1.0.0', 'b\u202e@2.0.0', 'pkg@1.0.1'] });
+    const text = (g: Finding) => planActions(report([g])).flatMap((a) => [...a.why, ...a.steps]).join('\n');
+    assert.match(text(f), /The lockfile says that b @2\.0\.0 asks for it\. Whoever changes the lockfile can write that too\./);
+    assert.match(text(f), /Do not install from this lockfile[^]*Compare with the package\.json that b @2\.0\.0 has on the registry\..* --allowlist/);
+    // Of several copies, the chain may lead to another one.
+    assert.doesNotMatch(text({ ...f, paths: ['node_modules/pkg', 'node_modules/c/node_modules/pkg'] }), /asks for it/);
+    assert.doesNotMatch(text({ ...f, introducedPath: ['pkg@1.0.1'] }), /asks for it/);
+    assert.doesNotMatch(text(withSignals([signal('lockfile-url-mismatch')], { introducedPath: ['a@1.0.0', 'pkg@1.0.1'] })), /asks for it/);
+  });
+
   it('suggests pinning the previous version and diffing against it for a likely takeover', () => {
     const takeover = withSignals([signal('new-install-script'), signal('new-publisher')], { previous: '1.0.0' });
     const [a] = planActions(report([takeover]));
