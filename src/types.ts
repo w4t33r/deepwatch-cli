@@ -4,6 +4,7 @@ export type Env = Readonly<Record<string, string | undefined>>;
 /** Stable id of a signal, for tools that read the report. */
 export type SignalCode =
   | 'removed'
+  | 'never-published'
   | 'fresh'
   | 'new-install-script'
   | 'provenance-dropped'

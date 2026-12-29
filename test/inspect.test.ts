@@ -247,6 +247,21 @@ describe('inspect and scan', () => {
     assert.ok(codes.includes('new-install-script'));
   });
 
+  it('agree on a version or a package npm never had, and on one it removed', async () => {
+    const lock = (name: string, version: string) => ({ '': { dependencies: { [name]: version } }, [`node_modules/${name}`]: locked(name, version) });
+    assert.deepEqual(await both('lib@99.0.0', lock('lib', '99.0.0')), ['never-published']);
+    assert.deepEqual(await both('nobody@1.0.0', lock('nobody', '1.0.0')), ['never-published']);
+    assert.deepEqual(await both('lib@1.0.2', lock('lib', '1.0.2')), ['removed']);
+    // OSV knows the version, so it existed.
+    const known = () => registry(3, (c) => {
+      if (c.url === `${OSV}/v1/querybatch`) return { body: { results: [{ vulns: [{ id: 'MAL-2026-1' }] }] } };
+      if (c.url === `${OSV}/v1/vulns/MAL-2026-1`) return { body: { id: 'MAL-2026-1', summary: 'Malicious code' } };
+      return undefined;
+    });
+    assert.deepEqual(await both('lib@99.0.0', lock('lib', '99.0.0'), '', known), ['removed']);
+    assert.deepEqual(await both('nobody@1.0.0', lock('nobody', '1.0.0'), '', known), ['removed']);
+  });
+
   it('agree on a typosquat, which counts only for what the project chose', async () => {
     const direct = { '': { dependencies: { lodahs: '^1.0.0' } }, 'node_modules/lodahs': locked('lodahs', '1.0.0') };
     assert.deepEqual(await both('lodahs@1.0.0', direct, '', old), ['typosquat']);

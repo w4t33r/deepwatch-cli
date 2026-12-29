@@ -68,6 +68,7 @@ describe('actionKind', () => {
   it('puts malware first: a malware advisory, or a version npm removed', () => {
     assert.equal(actionKind(finding({ malicious: true, kev: true })), 'malware');
     assert.equal(actionKind(withSignals([signal('removed', 60)])), 'malware');
+    assert.equal(actionKind(withSignals([signal('never-published', 60)], { malicious: true })), 'malware');
   });
 
   it('then a lockfile URL that is not what it should be', () => {
@@ -141,6 +142,17 @@ describe('planActions', () => {
     assert.deepEqual(b?.steps, [
       'Hold it back to the version before it until it is checked.',
       'Look into it: deepwatch inspect pkg@1.0.1',
+    ]);
+  });
+
+  it('says to check the name and version npm never had, not to rotate tokens', () => {
+    const missing = withSignals([signal('never-published', 60), signal('typosquat', 25)], { introducedBy: ['pkg@1.0.1'] });
+    const [a] = planActions(report([missing]));
+    assert.equal(a?.kind, 'missing');
+    assert.deepEqual(a?.steps, [
+      'Do not install it: whoever publishes it first decides what you get. Check the name and the version in package.json.',
+      'Find the change: git log -p -- package-lock.json',
+      'Then regenerate the lockfile from package.json and review the diff.',
     ]);
   });
 

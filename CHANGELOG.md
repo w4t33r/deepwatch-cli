@@ -9,6 +9,10 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ### Fixed
 
+- `scan` and `inspect --lockfile` tell a version or package that npm never had from a removed
+  one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
+  signal `never-published` (+60), but is no longer called malware with the advice to rotate
+  tokens (#66).
 - A `.claude/settings*.json` in the package's own folder that only lists permissions, which
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already

@@ -142,7 +142,41 @@ describe('checkRegistry', () => {
     const r = await checkRegistry([pkg('victim', '1.0.1', tgz)], opts);
     assert.deepEqual(r.facts.get('victim@1.0.1'), { removed: true });
     await checkRegistry([pkg('victim', '1.0.1', tgz)], opts);
-    assert.deepEqual(calls.map((c) => c.method), ['HEAD', 'HEAD']);
+    // The packuments tell a removal from a version that never existed.
+    assert.deepEqual(calls.map((c) => c.method), ['HEAD', 'GET', 'GET', 'HEAD', 'GET', 'GET']);
+  });
+
+  it('tells a version npm never had from a removed one, and never caches the answer', async () => {
+    const at = '2021-10-22T12:15:21.378Z';
+    const docs: Record<string, unknown> = {
+      typo: { versions: { '1.0.0': {} }, time: { '1.0.0': at } },
+      pulled: { versions: { '1.0.0': {} }, time: { '1.0.0': at, '9.0.0': at } },
+      // npm replaced the package and dropped its old times, as for flatmap-stream.
+      held: { versions: { '0.0.1-security': {} }, time: { '0.0.1-security': at } },
+      // Unpublished as a whole: no versions left.
+      gone: { time: { created: at, unpublished: { time: at } } },
+    };
+    const { fetch, calls } = fakeFetch((c) => {
+      const body = docs[c.url.slice(NPM.length + 1)];
+      if (c.url === `${NPM}/refused`) return { status: 403 };
+      return c.method === 'GET' && body ? { body } : { status: 404 };
+    });
+    const names = ['typo', 'pulled', 'held', 'gone', 'refused', 'nobody'];
+    const pkgs = names.map((n) => pkg(n, '9.0.0', `${NPM}/${n}/-/${n}-9.0.0.tgz`));
+    const opts = await options(fetch);
+    const { facts, warnings } = await checkRegistry(pkgs, opts);
+    assert.deepEqual(names.map((n) => facts.get(`${n}@9.0.0`)), [
+      { neverPublished: 'version' },
+      { removed: true },
+      { removed: true },
+      { removed: true },
+      { removed: true },
+      { neverPublished: 'package' },
+    ]);
+    assert.deepEqual(warnings, []);
+    const before = calls.length;
+    await checkRegistry(pkgs, opts);
+    assert.equal(calls.length, before * 2, 'somebody may publish it any time');
   });
 
   it('without a registry in the lockfile, flags removal only if npmjs knows the package', async () => {
@@ -161,7 +195,8 @@ describe('checkRegistry', () => {
     assert.deepEqual(warnings, [
       'registry check skipped for 1 package(s), no such package on registry.npmjs.org (private? the lockfile does not name its registry): @corp/private@2.0.0',
     ]);
-    assert.ok(calls.every((c) => c.method === 'HEAD' || c.accept?.startsWith('application/vnd.npm.install-v1+json')));
+    const asked = calls.filter((c) => c.url.includes('@corp'));
+    assert.ok(asked.every((c) => c.method === 'HEAD' || c.accept?.startsWith('application/vnd.npm.install-v1+json')));
   });
 
   it('flags a version missing from the packument as removed', async () => {
