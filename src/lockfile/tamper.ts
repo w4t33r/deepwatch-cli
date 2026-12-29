@@ -422,7 +422,8 @@ async function readManifest(file: string, warnings: string[]): Promise<Record<st
     return isObject(doc) ? doc : undefined;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      warnings.push(`cannot read ${file}: ${(err as Error).message}`);
+      // The message of JSON.parse quotes the file, which may hold a URL with a token.
+      warnings.push(`cannot read ${file}: ${err instanceof SyntaxError ? 'not valid JSON' : (err as Error).message}`);
     }
     return undefined;
   }

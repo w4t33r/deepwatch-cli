@@ -418,6 +418,13 @@ describe('projectDeps', () => {
     await manifestDeps(join(dir, 'yarn.lock'), warnings);
     assert.match(warnings.join(), /line 3: YAML that deepwatch does not read; URLs in its overrides and catalogs are not known/);
     assert.doesNotMatch(warnings.join(), /s3cret/);
+    for (const text of ['{"a": s3cret}', 's3cret', '{"a": "https://s3cret@x.example/" "b"}']) {
+      await writeFile(join(dir, 'package.json'), text);
+      const said: string[] = [];
+      await manifestDeps(join(dir, 'yarn.lock'), said);
+      assert.match(said.join(), /package\.json: not valid JSON/);
+      assert.doesNotMatch(said.join(), /s3cret/);
+    }
   });
 
   it('accepts what the project declares, in the root, a workspace, a catalog or an override', async () => {
