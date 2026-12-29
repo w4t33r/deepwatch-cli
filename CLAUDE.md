@@ -13,7 +13,7 @@ Requires Node 24+. On an older Node, `npm test` fails with `Could not find 'test
 ```sh
 npm ci                     # dev deps only; .npmrc turns install scripts off and saves exact versions
 node src/cli.ts scan       # run from source: Node strips the types, no build step
-npm run check              # tsc type check, then all tests
+npm run check              # tsc type check (src also with the build's older target), then all tests
 npm test                   # tests only (node:test)
 node --test test/lockfile/npm.test.ts                          # one file
 node --test --test-name-pattern="aliases" "test/**/*.test.ts"  # tests matching a name
