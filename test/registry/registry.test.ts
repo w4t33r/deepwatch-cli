@@ -356,7 +356,7 @@ describe('the version to compare with', () => {
     assert.equal((await check('1.0.2', later.fetch)).got.previous?.version, '1.0.1');
   });
 
-  it('says that the prereleases of this version had provenance, or came from CI, when the release did not', async () => {
+  it('says that the prereleases before this version had provenance, or came from CI, when the release did not', async () => {
     const day = 24;
     const rc = { ci: true, by: 'alice' };
     const versions = { '1.9.0': { hours: day * 90 }, '2.0.0-rc.1': { hours: day * 20, ...rc }, '2.0.0-rc.2': { hours: day * 15, ...rc }, '2.0.0': { hours: 3 } };
@@ -366,9 +366,12 @@ describe('the version to compare with', () => {
     // Past the cooldown too, and when a prerelease without provenance came last.
     const later = { ...versions, '2.0.0-rc.3': { hours: day * 12 }, '2.0.0': { hours: day * 10 } };
     assert.deepEqual((await check('2.0.0', pack(later).fetch)).signals, ['no provenance (2.0.0-rc.2 had it)']);
-    // Not from a prerelease of another version, one still within the cooldown, or when this release has it.
+    // Another number does not avoid it.
+    const { '2.0.0': _, ...without } = versions;
+    assert.deepEqual((await check('2.0.1', pack({ ...without, '2.0.1': { hours: 3 } }).fetch)).signals, ['published 3 h ago', 'no provenance (2.0.0-rc.2 had it)']);
+    // Not from a prerelease of a later version or an earlier release, one still within the cooldown, or when this release has it.
     const others: Array<Parameters<typeof pack>[0]> = [
-      { '1.9.0': versions['1.9.0'], '2.1.0-rc.1': { hours: day * 15, ...rc }, '1.9.1-rc.1': { hours: day * 15, ...rc }, '2.0.0': { hours: 3 } },
+      { '1.9.0': versions['1.9.0'], '2.1.0-rc.1': { hours: day * 15, ...rc }, '1.8.0-rc.1': { hours: day * 15, ...rc }, '2.0.0': { hours: 3 } },
       { '1.9.0': versions['1.9.0'], '2.0.0-rc.1': { hours: 5, ...rc }, '2.0.0': { hours: 3 } },
       { ...versions, '2.0.0': { hours: 3, ...rc } },
     ];

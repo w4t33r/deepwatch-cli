@@ -96,8 +96,9 @@ export interface RegistryFacts {
    */
   leftTrustedPublisher?: boolean;
   /**
-   * A prerelease of this very version (`2.0.0-rc.2` for 2.0.0) that has provenance, when
-   * this version has none. `previous` is then an earlier release and may not tell.
+   * A prerelease between `previous` and this version (`2.0.0-rc.2` for 2.0.0, and for 2.0.1
+   * when 2.0.0 never came out) that has provenance, when this version has none. `previous` is
+   * then an earlier release and may not tell.
    */
   provenancePrerelease?: string;
   /** The same for CI: it published this prerelease, and a token this version; looked up within the cooldown. */
@@ -282,15 +283,22 @@ function versionBefore(
   return before === undefined ? undefined : versionFacts(before, versions[before]);
 }
 
-/** The prereleases of `version` itself, the highest first; with `time`, only those it lists. */
+/**
+ * The prereleases of `version` itself and those above `previous`, the highest first; with
+ * `time`, only those it lists. Whoever publishes picks the number, so not only its own.
+ */
 function prereleasesOf(
   versions: Record<string, unknown>,
   version: string,
+  previous: string | undefined,
   time?: Readonly<Record<string, unknown>>,
 ): string[] {
   if (isPrerelease(version)) return [];
+  const between = (v: string): boolean =>
+    (compareVersions(v, version) ?? 0) < 0 && previous !== undefined && (compareVersions(v, previous) ?? 0) > 0;
   return Object.keys(versions)
-    .filter((v) => v.startsWith(`${version}-`) && isPrerelease(v) && (time === undefined || Object.hasOwn(time, v)))
+    .filter((v) => isPrerelease(v) && (v.startsWith(`${version}-`) || between(v)))
+    .filter((v) => time === undefined || Object.hasOwn(time, v))
     .sort((a, b) => compareVersions(b, a) ?? 0);
 }
 
@@ -404,7 +412,7 @@ export async function lookup(
     facts.leftTrustedPublisher = true;
   }
   if (last && last.version !== previous?.version) facts.skipped = last;
-  const candidates = prereleasesOf(versions, pkg.version, settled);
+  const candidates = prereleasesOf(versions, pkg.version, previous?.version, settled);
   const proven = current.provenance ? undefined : candidates.find((v) => versionFacts(v, versions[v])?.provenance);
   if (proven !== undefined) facts.provenancePrerelease = proven;
   const byCi = docs.full === undefined ? undefined : candidates.find((v) => leftTrustedPublisher(docs.full, pkg.version, v));

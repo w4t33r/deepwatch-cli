@@ -86,7 +86,7 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     });
   }
 
-  // An earlier release says what is usual, and so do the prereleases of this very version.
+  // An earlier release says what is usual, and so do the prereleases since then.
   const proven = previous?.provenance ? previous.version : facts.provenancePrerelease;
   const byCi = previous && facts.leftTrustedPublisher ? previous.version : facts.trustedPrerelease;
   if (proven !== undefined && !current.provenance) {
