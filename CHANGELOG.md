@@ -7,6 +7,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
+  reported as malware when OSV lists every version of the name. The tarball is read first: it
+  must be npm's own, with no code at all. A warning names the package and the advisory.
+
 ## [0.5.2] - 2026-12-29
 
 ### Security
@@ -51,9 +57,6 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 - `pnpm-lock.yaml` with `lockfileVersion` 13, which pnpm 12 writes only when asked to, is
   still refused (exit 2). Support is planned for 0.6.0.
-- npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
-  reported as malware when OSV lists every version of the name. The tarball is read first: it
-  must be npm's own, with no code at all. A warning names the package and the advisory.
 
 ## [0.5.1] - 2026-12-29
 
