@@ -25,6 +25,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
   one fact, because every young package grows.
+- `public-name-clash` is weak for a package from GitHub Packages whose versions on npmjs were built,
+  by their provenance, from a repository of the same GitHub account.
 - Findings and the versions whose contents are read are ordered by that strength.
 - The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
 - For a git or URL source that the project did not ask for (`lockfile-undeclared-url`), the report

@@ -52,6 +52,79 @@ async function run(pkgs: LockedPackage[], net = npmjs(), privateScopes: string[]
 const texts = (r: Awaited<ReturnType<typeof run>>) =>
   [...r.signals].map(([id, list]) => `${id}: ${list.map((s) => `${s.text} +${s.points}`).join('; ')}`);
 
+/** npmjs has @navikt/ds with these versions, each built from the repository given, if any. */
+function published(versions: Record<string, string | undefined>, latest: string, over: { status?: number; body?: unknown } = {}) {
+  const url = (v: string) => `${NPM}/-/npm/v1/attestations/@navikt%2fds@${v}`;
+  return npmjs((c) => {
+    if (c.method === 'HEAD') return { status: /-(.+)\.tgz$/.exec(c.url)?.[1] === '1.0.0' ? 200 : 404 };
+    if (c.url === `${NPM}/@navikt%2Fds`) {
+      const doc = (v: string, repo?: string) => ({ version: v, repository: 'github:navikt/ds', dist: repo === undefined ? {} : { attestations: { url: url(v), provenance: {} } } });
+      return { body: { 'dist-tags': { latest }, versions: Object.fromEntries(Object.entries(versions).map(([v, repo]) => [v, doc(v, repo)])) } };
+    }
+    const [v] = Object.keys(versions).filter((x) => c.url === url(x));
+    if (v === undefined) return undefined;
+    if (over.status !== undefined || over.body !== undefined) return over;
+    const workflow = { repository: versions[v], path: '.github/workflows/release.yml', ref: 'refs/heads/main' };
+    const payload = Buffer.from(JSON.stringify({ predicate: { buildDefinition: { externalParameters: { workflow } } } })).toString('base64');
+    return { body: { attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload } } }] } };
+  });
+}
+
+describe('a package that its owner has on GitHub Packages and on npmjs', () => {
+  const HOST = 'https://npm.pkg.github.com';
+  const OWN = 'https://github.com/navikt/ds';
+  const clash = async (net: ReturnType<typeof npmjs>, version = '1.0.0', host = HOST) => {
+    const r = await run([pkg('@navikt/ds', version, `${host}/@navikt/ds/-/ds-${version}.tgz`)], net, ['@navikt']);
+    const [s] = [...r.signals.values()].flat();
+    return s && `${s.strength}${s.group ? `: ${s.group}` : ''}`;
+  };
+
+  it('is a weak signal when the provenance names that account', async () => {
+    assert.equal(await clash(published({ '1.0.0': OWN }, '1.0.0')), 'weak: name');
+    assert.equal(await clash(published({ '1.0.0': 'https://github.com/NAVIKT/other' }, '1.0.0')), 'weak: name');
+    assert.equal(await clash(published({ '1.1.0': OWN }, '1.1.0'), '1.0.1'), 'weak: name', 'npmjs does not have the locked version');
+  });
+
+  it('stays strong for another account, however similar, and without provenance', async () => {
+    for (const repo of [undefined, 'https://github.com/navikt-evil/ds', 'https://github.com/evil/navikt', 'https://gitlab.com/navikt/ds', 'https://github.com.evil.example/navikt/ds', 'https://github.com/navikt', 'https://evil@github.com/navikt/ds']) {
+      assert.equal(await clash(published({ '1.0.0': repo }, '1.0.0')), 'strong', String(repo));
+    }
+    assert.equal(await clash(published({ '1.0.0': OWN }, '1.0.0', { status: 503 })), 'strong');
+    assert.equal(await clash(published({ '1.0.0': OWN }, '1.0.0', { body: {} })), 'strong');
+    assert.equal(await clash(published({ '1.0.0': OWN }, '1.0.0'), '1.0.0', 'https://npm.corp.example'), 'strong', 'only GitHub ties a scope to an account');
+  });
+
+  it('goes by the versions an install would get, not by the locked one', async () => {
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.0.1': undefined }, '1.0.1')), 'strong', 'latest');
+    assert.equal(await clash(published({ '1.0.0': OWN, '2.0.0': undefined }, '1.0.0')), 'strong', 'the highest');
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.9.0': undefined, '2.0.0': OWN }, '2.0.0')), 'strong', 'the highest that fits');
+    assert.equal(await clash(published({ '0.9.0': undefined, '1.0.0': OWN, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'weak: name', 'an older one says nothing about them');
+  });
+
+  it('needs provenance on every version from the locked one up', async () => {
+    assert.equal(await clash(published({ '1.0.0': undefined, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'strong', 'the locked one');
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.0.5': undefined, '1.9.0': OWN, '2.0.0': OWN }, '2.0.0')), 'strong', 'one in between');
+    assert.equal(await clash(published({ '1.0.0': OWN, '1.5.0-rc.1': undefined, '2.0.0': OWN }, '2.0.0')), 'strong', 'a prerelease');
+  });
+
+  it('reads whose it is for the versions that ~, ^ and any range take, and for the locked one', async () => {
+    const EVIL = 'https://github.com/evil/ds';
+    const all = { '1.0.0': OWN, '1.0.8': OWN, '1.0.9-rc.1': OWN, '1.8.0': OWN, '1.9.0-rc.1': OWN, '2.0.0': OWN, '3.0.0': OWN, '4.0.0-rc.1': OWN };
+    assert.equal(await clash(published(all, '2.0.0')), 'weak: name');
+    for (const v of Object.keys(all)) {
+      assert.equal(await clash(published({ ...all, [v]: EVIL }, '2.0.0')), 'strong', v);
+    }
+  });
+
+  it('is asked again on every scan', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deepwatch-conf-'));
+    const p = [pkg('@navikt/ds', '1.0.0', `${HOST}/@navikt/ds/-/ds-1.0.0.tgz`)];
+    const strengths = [];
+    for (const repo of [OWN, undefined]) strengths.push([...(await run(p, published({ '1.0.0': repo }, '1.0.0'), ['@navikt'], dir)).signals.values()].flat()[0]?.strength);
+    assert.deepEqual(strengths, ['weak', 'strong']);
+  });
+});
+
 describe('checkConfusion', () => {
   it('lets a proxy mirror public packages, and remembers it', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'deepwatch-conf-'));

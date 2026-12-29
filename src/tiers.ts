@@ -73,15 +73,16 @@ export const TIERS: Record<SignalCode, Tier> = {
 export function signal(
   code: SignalCode,
   text: string,
-  over: { strength?: 'strong' | 'info'; group?: SignalGroup; points?: number; url?: string } = {},
+  over: ({ strength?: 'strong' | 'info'; group?: SignalGroup } | { strength: 'weak'; group: SignalGroup }) & { points?: number; url?: string } = {},
 ): Signal {
   const tier = TIERS[code];
   const strength = over.strength ?? tier.strength;
+  const group = over.group ?? ('group' in tier ? tier.group : undefined);
   return {
     code,
     text,
     strength,
-    ...(strength === 'weak' && 'group' in tier && { group: over.group ?? tier.group }),
+    ...(strength === 'weak' && group !== undefined && { group }),
     points: over.points ?? tier.points,
     ...(over.url !== undefined && { url: over.url }),
   };
