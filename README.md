@@ -232,12 +232,13 @@ deepwatch, not comparable to CVSS. It goes by what the signals say together, not
 | Strength | What it means | `--fail-on suspect` fails when |
 | --- | --- | --- |
 | conclusive | the entry or the package cannot be right | it is there |
+| sufficient | the code looks like malware: a strong suspicion, not proof | it is there |
 | strong | honest releases almost never show it, or it is what a stolen token looks like | any other signal of this table is there too |
 | weak | honest releases show it now and then | a weak signal of another kind is there too: the table names the kind after the colon |
 | timing | when the version was published | never by itself: it only confirms a strong signal |
 
 So a new install script fails in a release within the cooldown, and a new dependency fails
-when the publisher is new too. A signal that nothing confirms is reported and does not fail,
+when the publisher is new too. A strong or weak signal that nothing confirms is reported and does not fail,
 and three signs of when a version came out are one fact, not three. Replayed on 3,780 releases
 of 1,505 popular packages as if each was scanned an hour after it was published, 0.77% fail;
 the sum of points that decided before 0.6.0 failed 2.78%. The JSON report has the level of each
@@ -296,11 +297,11 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | conclusive |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | strong |
-| A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | strong |
-| Code that runs when the package is loaded newly does one of the things below; two or more at once | strong; conclusive |
-| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
-| A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | strong |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
+| A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
+| Code that runs when the package is loaded newly does one of the things below | sufficient |
+| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | sufficient |
+| A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
 | A new executable (ELF, Mach-O, Windows PE) not named `.js` | weak: binary |
 
 Code run at install time is what the install hooks name (`node install.js`,
@@ -315,8 +316,9 @@ a warning says so. The checks compare it with the previous version, so a package
 has always downloaded its binary at install time (esbuild, sharp) is not flagged, while
 one that starts reading `~/.npmrc` is. A first release is judged on its own: what counts there is
 reading credentials, evaluating decoded code, editor settings and self-deletion. Each finding names the file and line.
-Obfuscated code in a release within the cooldown fails `--fail-on suspect` even
-without an install script: it runs as soon as something loads the package.
+Obfuscated code fails `--fail-on suspect` even without an install script: it runs as soon as
+something loads the package. A sufficient signal is a strong suspicion, not proof of malware:
+look at the file and line it names, and if it is harmless, [accept it](#accepted-risk) for that version.
 
 npm 12 no longer runs install scripts by default, so attackers put the payload into code
 that runs on `import`. Any package may use the network, so for that code deepwatch looks
@@ -335,7 +337,7 @@ only counts what no file of the previous version did:
 - deletes itself.
 
 A first release has nothing to compare with, so only decoded code, those addresses and
-self-deletion count there. A single one fails a release within the cooldown. On the
+self-deletion count there. A single one fails, also after the cooldown. On the
 latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside

@@ -68,7 +68,8 @@ A rule that flags honest releases is worse than no rule: people turn the tool of
    pull request how many you tried and how many it flagged.
 3. Add the signal code to `SignalCode` (`src/types.ts`), its strength to `TIERS` (`src/tiers.ts`),
    and its title to `RULES` (`src/sarif.ts`); leaving one out is a type error. It is strong only if
-   honest releases almost never show it, and weak otherwise, in the group of what it is about.
+   honest releases almost never show it, sufficient only if it is code that also has to fail alone,
+   and weak otherwise, in the group of what it is about.
    Codes are public: never rename one.
 4. Make it run in both `scan` and `inspect`.
 5. If it changes what a cache holds, raise the `CACHE_VERSION` of that cache.
