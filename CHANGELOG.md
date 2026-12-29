@@ -7,6 +7,13 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- A `.claude/settings*.json` in the package's own folder that only lists permissions, which
+  people publish by mistake, no longer counts as settings that run commands
+  (`runtime-capability-added`). A hook added to such a file that an earlier version already
+  had is now reported, and so are settings in a folder written with other capitals.
+
 ## [0.5.2] - 2026-12-29
 
 ### Security
