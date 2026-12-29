@@ -190,12 +190,12 @@ describe('applyAllowlist', () => {
   });
 
   it('accepts a content signal, and only that one', () => {
-    const f = finding([], [sig('disguised-file')]);
-    applyAllowlist([f], [entry(['disguised-file'])], 'suspect', NOW);
+    const f = finding([], [sig('risky-build-file')]);
+    applyAllowlist([f], [entry(['risky-build-file'])], 'suspect', NOW);
     assert.equal(f.failing, false);
-    assert.match(renderReport(report(f)), /allowed until 2027-01-31 \(not reachable\): disguised-file/);
-    const two = finding([], [sig('disguised-file'), sig('obfuscated-code')]);
-    applyAllowlist([two], [entry(['disguised-file'])], 'suspect', NOW);
+    assert.match(renderReport(report(f)), /allowed until 2027-01-31 \(not reachable\): risky-build-file/);
+    const two = finding([], [sig('risky-build-file'), sig('obfuscated-code')]);
+    applyAllowlist([two], [entry(['risky-build-file'])], 'suspect', NOW);
     assert.equal(two.failing, true);
   });
 });

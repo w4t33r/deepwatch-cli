@@ -38,11 +38,12 @@ export const TIERS: Record<SignalCode, Tier> = {
   'install-capability-added': { strength: 'sufficient', points: 40 },
   'risky-build-file': { strength: 'sufficient', points: 40 },
   'runtime-capability-added': { strength: 'sufficient', points: 30 },
-  'disguised-file': { strength: 'sufficient', points: 30 },
   'obfuscated-code': { strength: 'sufficient', points: 30 },
 
   'new-install-script': { strength: 'strong', points: 40 },
   'risky-install-script': { strength: 'strong', points: 30 },
+  // Not sufficient: bundles with long tables of numbers look the same.
+  'disguised-file': { strength: 'strong', points: 30 },
   'remote-dependency': { strength: 'strong', points: 40 },
   'public-name-clash': { strength: 'strong', points: 40 },
   'provenance-dropped': { strength: 'strong', points: 30 },
@@ -53,8 +54,9 @@ export const TIERS: Record<SignalCode, Tier> = {
   'new-dependency': { strength: 'weak', group: 'dependency', points: 25 },
   // A legitimate package with a name like a popular one (wouter, tslog) must not fail on each release.
   typosquat: { strength: 'weak', group: 'name', points: 25 },
-  'new-package': { strength: 'weak', group: 'age', points: 15 },
-  'size-jump': { strength: 'weak', group: 'size', points: 25 },
+  // A young package grows: one fact, and not two. `new-dependency` can join them (registry/signals.ts).
+  'new-package': { strength: 'weak', group: 'growth', points: 15 },
+  'size-jump': { strength: 'weak', group: 'growth', points: 25 },
   'new-binary': { strength: 'weak', group: 'binary', points: 25 },
   'lockfile-http': { strength: 'weak', group: 'transport', points: 30 },
   'lockfile-no-integrity': { strength: 'weak', group: 'integrity', points: 20 },
@@ -65,13 +67,13 @@ export const TIERS: Record<SignalCode, Tier> = {
 };
 
 /**
- * A signal with the strength of its code. `over` is for a case of it that does not
- * count, for its points, and for the URL of a lockfile signal.
+ * A signal with the strength of its code. `over` is for a case of it that says
+ * less or something else than usual, for its points, and for the URL of a lockfile signal.
  */
 export function signal(
   code: SignalCode,
   text: string,
-  over: { strength?: 'info'; points?: number; url?: string } = {},
+  over: { strength?: 'strong' | 'info'; group?: SignalGroup; points?: number; url?: string } = {},
 ): Signal {
   const tier = TIERS[code];
   const strength = over.strength ?? tier.strength;
@@ -79,7 +81,7 @@ export function signal(
     code,
     text,
     strength,
-    ...(strength === 'weak' && 'group' in tier && { group: tier.group }),
+    ...(strength === 'weak' && 'group' in tier && { group: over.group ?? tier.group }),
     points: over.points ?? tier.points,
     ...(over.url !== undefined && { url: over.url }),
   };

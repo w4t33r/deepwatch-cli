@@ -141,6 +141,17 @@ describe('takeover signals from dependencies, publisher and provenance', () => {
     assert.equal(level({ ...facts, newPublisher: true }), 'suspect');
   });
 
+  it('takes a new dependency for growth in a breaking release or a new package, and for a fact of its own otherwise', () => {
+    const group = (from: string, to: string, packageDays?: number) =>
+      hijackSignals({ current: v({ version: to, dependencies: ['x'] }), previous: v({ version: from }), ...(packageDays !== undefined && { packageDays }) }, NOW, 72)
+        .find((s) => s.code === 'new-dependency')?.group;
+    assert.equal(group('1.4.0', '1.4.1'), 'dependency');
+    assert.equal(group('1.4.0', '1.5.0'), 'dependency');
+    assert.equal(group('1.4.0', '2.0.0'), 'growth');
+    assert.equal(group('1.4.0', '1.4.1', 29), 'growth');
+    assert.equal(group('1.4.0', '1.4.1', 30), 'dependency');
+  });
+
   it('names three new dependencies and counts the rest', () => {
     const facts = { current: v({ version: '1.0.1', dependencies: ['a', 'b', 'c', 'd', 'e'] }), previous: v() };
     assert.deepEqual(texts(facts), ['new dependency since 1.0.0: a, b, c and 2 more +25']);

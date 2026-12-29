@@ -45,8 +45,7 @@ export type SignalGroup =
   | 'publisher'
   | 'dependency'
   | 'name'
-  | 'age'
-  | 'size'
+  | 'growth'
   | 'binary'
   | 'transport'
   | 'integrity';

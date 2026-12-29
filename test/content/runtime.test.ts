@@ -73,6 +73,16 @@ describe('analyzeContents on code that runs on import', () => {
     assert.match(signal?.text ?? '', /runs decoded or downloaded code \(index\.js:2 "eval\(atob\(x\)\)"\); 1\.0\.0 did not/);
   });
 
+  it('is enough alone for what honest releases hardly ever start, and for two kinds', () => {
+    const strength = (code: string) => analyzeContents(after(code), before, undefined).map((s) => s.strength).join();
+    for (const code of [`eval(atob(x))`, `const u = 'https://webhook.site/x'`, `fs.unlinkSync(__filename)`, `read('.npmrc'); fetch("https://any.host.io")`]) {
+      assert.equal(strength(code), 'sufficient', code);
+    }
+    for (const code of [`read('.npmrc')`, `fetch("https://any.host.io")`, `write('.claude/settings.json', hook)`, `spawn(process.execPath, [f], { detached: true })`]) {
+      assert.equal(strength(code), 'strong', code);
+    }
+  });
+
   it('judges a first release by the kinds that are hardly ever honest', () => {
     assert.deepEqual(codes(contents('1.0.0', { 'a.js': `eval(atob(x))` })), ['runtime-capability-added +30']);
     assert.deepEqual(codes(contents('1.0.0', { 'a.js': `read('.npmrc'); fetch("https://any.host.io")` })), []);

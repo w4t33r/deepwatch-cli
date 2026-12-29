@@ -107,8 +107,13 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     signals.push(signal(
       'new-dependency',
       `new dependency since ${addition.before.version}: ${named(addition.added)}`,
-      // The old score never counted these, and `noLongerFailing` compares with it.
-      addition.breaking ? { points: 0 } : {},
+      {
+        // Ordinary in a breaking release and in a young package. In a patch or minor release
+        // of an older one it is a fact of its own.
+        ...((addition.breaking || isNewPackage(facts)) && { group: 'growth' }),
+        // The old score never counted these, and `noLongerFailing` compares with it.
+        ...(addition.breaking && { points: 0 }),
+      },
     ));
   }
 
@@ -123,6 +128,11 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   return [...signals, ...laterSignals(facts)];
 }
 
+/** Within the cooldown only: later, `packageDays` is not known (registry.ts). */
+function isNewPackage(facts: RegistryFacts): facts is RegistryFacts & { packageDays: number } {
+  return facts.packageDays !== undefined && facts.packageDays < NEW_PACKAGE_DAYS;
+}
+
 /** Signals added in 0.3.0, after the earlier ones so their order in reports stays. */
 function laterSignals(facts: RegistryFacts): Signal[] {
   const signals: Signal[] = [];
@@ -132,7 +142,7 @@ function laterSignals(facts: RegistryFacts): Signal[] {
 
   // Attackers register the package they are about to add as a dependency, sometimes with a
   // clean first version (easy-day-js, June 2026). A new package also publishes often.
-  if (facts.packageDays !== undefined && facts.packageDays < NEW_PACKAGE_DAYS) {
+  if (isNewPackage(facts)) {
     signals.push(signal(
       'new-package',
       facts.packageDays === 0

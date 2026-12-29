@@ -28,6 +28,9 @@ const LABELS: Record<Capability, string> = {
   'self-delete': 'deletes itself',
 };
 
+/** Of what runs on import, the kinds that honest releases hardly ever start; another one needs a second kind or signal. */
+const ENOUGH_ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'self-delete']);
+
 const NET_MODULES = '(?:node:)?(?:https?|http2|net|tls|dns|dgram)';
 const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> = {
   network: new RegExp(
@@ -144,7 +147,7 @@ export function analyzeContents(
       'runtime-capability-added',
       `code in the package now ${hits.slice(0, 3).map((h) => `${h.label} (${where(evidence(h.file, h.text, h.index))})`).join(', ')}` +
       `${hits.length > 3 ? ` and ${hits.length - 3} more` : ''}${previous ? `; ${clean(previous.version, 40)} did not` : ', in a first release'}`,
-      hits.length > 1 ? { points: 50 } : {},
+      hits.length > 1 ? { points: 50 } : hits.some((h) => ENOUGH_ALONE.has(h.kind)) ? {} : { strength: 'strong' },
     ));
   }
 

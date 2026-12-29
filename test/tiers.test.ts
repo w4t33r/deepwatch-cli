@@ -49,18 +49,33 @@ describe('hijackOf', () => {
   });
 
   it('takes one content signal alone, at any age, but as a suspicion and not a fact', () => {
-    for (const code of ['obfuscated-code', 'disguised-file', 'runtime-capability-added', 'install-capability-added', 'risky-build-file']) {
+    for (const code of ['obfuscated-code', 'runtime-capability-added', 'install-capability-added', 'risky-build-file']) {
       const hijack = hijackOf(signals(code));
       assert.deepEqual(hijack, { level: 'suspect', because: [code] });
       assert.equal(hijack && hijackText(hijack, signals(code)), 'suspicious code, not proven malware');
     }
     assert.equal(fails('new-binary'), false, 'honest packages ship executables');
+    assert.equal(fails('disguised-file'), false, 'honest bundles hold long tables of numbers');
+    assert.equal(fails('disguised-file fresh'), true);
+    const less = signal('runtime-capability-added', 'a new address', { strength: 'strong' });
+    assert.equal(hijackOf([less])?.level, 'review');
+    assert.equal(hijackOf([less, ...signals('fresh')])?.level, 'suspect');
+  });
+
+  it('counts the growth of a young package once', () => {
+    const ordinary = signal('new-dependency', 'x', { group: 'growth' });
+    assert.equal(fails('fresh new-package size-jump'), false);
+    assert.equal(hijackOf([ordinary, ...signals('fresh new-package size-jump')])?.level, 'review');
+    assert.equal(fails('new-dependency size-jump'), true, 'in a patch release of an older package');
+    for (const other of ['new-publisher', 'new-binary', 'typosquat', 'provenance-source-changed', 'new-install-script']) {
+      assert.equal(isSuspect(hijackOf([ordinary, ...signals(other)])), true, other);
+    }
   });
 
   it('only reports a signal that nothing confirms', () => {
     const review = [
       'fresh', 'typosquat', 'fresh typosquat', 'fresh new-dependency', 'fresh new-publisher', 'lockfile-http',
-      'lockfile-no-integrity', 'new-install-script', 'risky-install-script', 'new-binary',
+      'lockfile-no-integrity', 'new-install-script', 'risky-install-script', 'new-binary', 'disguised-file',
       'provenance-dropped', 'public-name-clash',
     ];
     for (const codes of review) assert.equal(hijackOf(signals(codes))?.level, 'review', codes);
