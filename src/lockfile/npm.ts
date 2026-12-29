@@ -78,6 +78,10 @@ export function readNpmLockfile(text: string): LockfileData {
     }
     const resolved = typeof entry.resolved === 'string' ? entry.resolved : undefined;
     const integrity = typeof entry.integrity === 'string' ? entry.integrity : undefined;
+    // Without `resolved`, npm fetches `name@version`, and a URL there is a spec as well.
+    if (resolved === undefined && /[:/\s]/.test(entry.version)) {
+      throw new InputError(`package-lock.json: entry "${path}" has "${entry.version}" for a version`);
+    }
     const bin = binCommands(name, entry.bin);
     out.add({
       name,

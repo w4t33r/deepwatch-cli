@@ -304,3 +304,67 @@ describe('findLockfile', () => {
     await assert.rejects(findLockfile(await dirWith('package.json')), /no lockfile/);
   });
 });
+
+describe('entries that package managers read differently than they look', () => {
+  const yarn1 = (entry: string) => parseLockfile('yarn.lock', `# yarn lockfile v1\n\n\n${entry}\n`);
+  const berry = (key: string, version: string, resolution: string) =>
+    parseLockfile('yarn.lock', `__metadata:\n  version: 8\n\n"${key}":\n  version: ${version}\n  resolution: "${resolution}"\n`).packages;
+
+  it('Yarn 1: refuses fields it does not write, and entries without a URL', () => {
+    const bad = [
+      'a@^1.0.0:\n  version "1.0.0"\n  resolved: "https://x.example/a.tgz"',
+      'a@^1.0.0:\n  version "1.0.0"\n  "resolved" "https://x.example/a.tgz"',
+      'a@^1.0.0:\n  version "1.0.0"\n  resolved "https://x.example/a.tgz"\r  integrity sha512-a',
+      'a@^1.0.0:\n  version "1.0.0"\n  version "2.0.0"\n  resolved "https://x.example/a.tgz"',
+      'a@^1.0.0:\n  version "1.0.0"\n   resolved "https://x.example/a.tgz"',
+      'a@^1.0.0:\n  version "1.0.0"\n  integrity sha512-a',
+    ];
+    for (const entry of bad) assert.throws(() => yarn1(entry), InputError, entry);
+  });
+
+  it('Yarn 1: a folder spec in the header does not hide a URL', () => {
+    const [p] = yarn1('"a@file:a", a@^1.0.0:\n  version "1.0.0"\n  resolved "https://x.example/a.tgz"').packages;
+    assert.deepEqual([p?.source, p?.resolved], ['remote', 'https://x.example/a.tgz']);
+  });
+
+  it('Yarn 2+: takes the package, version and URL from the resolution', () => {
+    const got = (...args: Parameters<typeof berry>) => berry(...args).map((p) => [p.name, p.version, p.source, p.resolved]);
+    assert.deepEqual(got('a@npm:^1.0.0', '1.0.0', 'a@npm:1.0.1'), [['a', '1.0.1', 'registry', undefined]]);
+    assert.deepEqual(got('a@npm:^1.0.0', '1.0.0', 'a@npm:1.0.0::__archiveUrl=https%3A%2F%2Fx.example%2Fa.tgz'), [
+      ['a', '1.0.0', 'registry', 'https://x.example/a.tgz'],
+    ]);
+    assert.deepEqual(got('ts@patch:@t/ts6@npm%3A6.0.2#a.patch', '6.0.2', 'ts@patch:@t/ts6@npm%3A6.0.2#a.patch::version=6.0.2&hash=1'), [
+      ['@t/ts6', '6.0.2', 'registry', undefined],
+    ]);
+    assert.deepEqual(got('a@file:./a.tgz', '1.0.0', 'a@file:./a.tgz#./a.tgz::hash=1&locator=app%40workspace%3A.'), [
+      ['a', '1.0.0', 'file', 'file:./a.tgz'],
+    ]);
+  });
+
+  it('Bun: keeps every URL and refuses duplicate keys', () => {
+    const lock = (packages: string, extra = '') => `{"lockfileVersion": 1, ${extra} "workspaces": {}, "packages": {${packages}}}`;
+    const [p] = parseBunLockfile(lock('"a": ["a@1.0.0", "https://x.example/a?b=1", {}, "sha512-a"]'));
+    assert.equal(p?.resolved, 'https://x.example/a?b=1');
+    assert.throws(() => parseBunLockfile(lock('', '"packages": {},')), /duplicate key "packages"/);
+    assert.throws(() => parseBunLockfile(lock('"a": [], "\\u0061": []')), /duplicate key "a"/);
+  });
+
+  it('pnpm: the key names the package, and a tarball wins over a folder', () => {
+    const lock = (rest: string) => `lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    ${rest}\nsnapshots:\n  a@1.0.0: {}\n`;
+    assert.throws(() => parsePnpmLockfile(lock('resolution: {integrity: sha512-a}\n    name: b')), /says it is b@1\.0\.0/);
+    assert.throws(() => parsePnpmLockfile(lock("resolution: {integrity: sha512-a}\n    version: 1.0.1")), /says it is a@1\.0\.1/);
+    const [p] = parsePnpmLockfile(lock('resolution: {directory: a, tarball: https://x.example/a.tgz}'));
+    assert.equal(p?.source, 'remote');
+  });
+
+  it('npm: refuses a URL as a version, and checks the registry copy whatever other copies say', () => {
+    const lock = (packages: object) => JSON.stringify({ lockfileVersion: 3, packages });
+    assert.throws(() => parseLockfile('package-lock.json', lock({ 'node_modules/a': { version: 'https://x.example/a.tgz' } })), /for a version/);
+    const url = 'https://registry.npmjs.org/a/-/a-1.0.0.tgz';
+    const copies = { 'node_modules/b/node_modules/a': { version: '1.0.0', resolved: 'file:a' }, 'node_modules/a': { version: '1.0.0', resolved: url, integrity: 'sha512-a' } };
+    for (const order of [copies, Object.fromEntries(Object.entries(copies).reverse())]) {
+      const [p] = parseLockfile('package-lock.json', lock(order)).packages;
+      assert.deepEqual([p?.source, p?.resolved, p?.integrity, p?.paths.length], ['registry', url, 'sha512-a', 2]);
+    }
+  });
+});

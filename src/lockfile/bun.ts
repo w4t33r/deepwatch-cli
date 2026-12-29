@@ -26,11 +26,15 @@ const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', '
 /** The packages, every copy of each, and the project's dependency specs (its workspaces), from a bun.lock. */
 export function readBunLockfile(text: string): LockfileData {
   let doc: unknown;
+  const json = jsoncToJson(text);
   try {
-    doc = JSON.parse(jsoncToJson(text));
+    doc = JSON.parse(json);
   } catch (err) {
     throw new InputError(`bun.lock is not valid JSONC: ${(err as Error).message}`);
   }
+  // JSON.parse keeps the last of two equal keys, Bun the first.
+  const twice = duplicateKey(json);
+  if (twice !== undefined) throw new InputError(`bun.lock: duplicate key "${twice}"`);
   if (!isObj(doc)) throw new InputError('bun.lock: top level is not an object');
   const version = doc['lockfileVersion'];
   if (typeof version !== 'number' || !SUPPORTED_VERSIONS.has(version)) {
@@ -102,7 +106,8 @@ export function readBunLockfile(text: string): LockfileData {
     const kind = specKind(id.spec);
     if (kind === undefined) continue;
     const r = reach.get(key) ?? { dev: false, optional: false };
-    const registry = typeof tuple[1] === 'string' ? tuple[1] : '';
+    // Empty for npmjs, else the tarball's URL, whatever it ends in.
+    const url = typeof tuple[1] === 'string' ? tuple[1] : '';
     const integrity = typeof tuple[3] === 'string' ? tuple[3] : undefined;
     const bin = binCommands(id.name, tupleInfo(tuple)['bin']);
     out.add({
@@ -112,7 +117,7 @@ export function readBunLockfile(text: string): LockfileData {
       path: key,
       dev: r.dev,
       optional: r.optional,
-      ...(kind === 'registry' && registry.endsWith('.tgz') && { resolved: registry }),
+      ...(kind === 'registry' && url !== '' && { resolved: url }),
       ...(kind !== 'registry' && { resolved: id.spec }),
       ...(integrity && { integrity }),
       ...(bin.length > 0 && { bin }),
@@ -179,6 +184,30 @@ export function jsoncToJson(text: string): string {
     }
   }
   return out;
+}
+
+/** The first key that an object of this valid JSON text has twice, or undefined. */
+export function duplicateKey(json: string): string | undefined {
+  // The keys of each open object; undefined for a list.
+  const open: Array<Set<string> | undefined> = [];
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i] as string;
+    if (c === '{') open.push(new Set());
+    else if (c === '[') open.push(undefined);
+    else if (c === '}' || c === ']') open.pop();
+    else if (c === '"') {
+      const start = i;
+      for (i++; json[i] !== '"'; i++) if (json[i] === '\\') i++;
+      let next = i + 1;
+      while (/\s/.test(json[next] ?? '')) next++;
+      const keys = open.at(-1);
+      if (json[next] !== ':' || keys === undefined) continue;
+      const key = JSON.parse(json.slice(start, i + 1)) as string;
+      if (keys.has(key)) return key;
+      keys.add(key);
+    }
+  }
+  return undefined;
 }
 
 function isObj(value: unknown): value is Obj {

@@ -55,7 +55,8 @@ interface Registry {
  * - a registry-shaped URL on another host: `lockfile-foreign-host`;
  * - any other URL, git repository or local tarball that the project did not ask for:
  *   `lockfile-undeclared-url`;
- * - another package in place of a direct dependency: `lockfile-name-mismatch`;
+ * - another package in place of a direct dependency, or of any one in a yarn.lock:
+ *   `lockfile-name-mismatch`;
  * - plain http: `lockfile-http`;
  * - a registry package without an integrity hash, in a lockfile that records them:
  *   `lockfile-no-integrity` (npm would install it unverified).
@@ -118,8 +119,8 @@ interface Declared {
 /**
  * Direct dependencies whose entry is another package: the project asks for `lodash@^4`,
  * the lockfile installs `evil-pkg` under that name, and frozen installs do not compare the
- * two. Only direct ones: the specs of dependencies are written nowhere but in the lockfile,
- * and their aliases are common (`string-width-cjs`).
+ * two. The specs of dependencies are written nowhere but in the lockfile, and their aliases
+ * are common (`string-width-cjs`): only a yarn.lock names the spec with each entry.
  */
 function replaced(
   entries: readonly Entry[],
@@ -133,7 +134,7 @@ function replaced(
     const entry = byPath.get(to);
     const wanted = realName(name, spec);
     if (!entry || !isRegistrySpec(spec) || entry.name === wanted || aliases.has(entry.name)) return [];
-    const text = `lockfile installs ${clean(entry.name, 60)} for ${clean(wanted, 60)}, which the project asks for`;
+    const text = `lockfile installs ${clean(entry.name, 60)} where ${clean(wanted, 60)} is asked for`;
     return [{ entry, signal: signal('lockfile-name-mismatch', text, LOCKFILE_POINTS.nameMismatch) }];
   });
 }
@@ -171,7 +172,8 @@ function entrySignals(
     later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile', LOCKFILE_POINTS.noIntegrity));
   }
   if (e.resolved === undefined) return later;
-  const url = e.source === 'git' || e.source === 'file' ? undefined : parseUrl(e.resolved);
+  // A URL is judged as one even where the lockfile also names a folder: it is what gets fetched.
+  const url = e.source === 'git' ? undefined : parseUrl(e.resolved);
   if (url === undefined) {
     const undeclared = undeclaredSource(e, declared);
     return undeclared ? [undeclared, ...later] : later;

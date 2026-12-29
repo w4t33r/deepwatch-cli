@@ -2,7 +2,7 @@ import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
-import { isGitSpec, realName, splitNameSpec } from './spec.ts';
+import { isGitSpec, isRegistrySpec, realName, splitNameSpec } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
 /**
@@ -48,12 +48,21 @@ function parseClassic(text: string): LockfileData {
     if (!parsed || !version) throw new InputError(`yarn.lock: line ${entry.line}: entry without name or version`);
     const name = realName(parsed.name, parsed.spec);
     const resolved = entry.fields.get('resolved');
+    if (resolved === undefined && entry.specs.some((s) => isRegistrySpec(splitNameSpec(s)?.spec ?? ':'))) {
+      // Yarn 1 then asks the registry for the newest version in the range, whatever `version` says.
+      throw new InputError(`yarn.lock: line ${entry.line}: "${first}" has no "resolved": Yarn would not install version ${version}`);
+    }
+    const path = entry.specs.join(', ');
+    for (const text of entry.specs) {
+      const spec = splitNameSpec(text);
+      if (spec) out.directEntry(spec.name, spec.spec, path);
+    }
     const integrity = entry.fields.get('integrity');
     out.add({
       name,
       version,
       source: classicSource(parsed.spec, resolved, name, version),
-      path: entry.specs.join(', '),
+      path,
       dev: false,
       optional: false,
       // With an offline mirror, Yarn 1 records a bare file name: the mirror is its own config.
@@ -64,10 +73,14 @@ function parseClassic(text: string): LockfileData {
   return out.data();
 }
 
+/** `  version "1.0.0"`, `  dependencies:` or, two spaces deeper, `    "@s/n" "^1.0.0"`. */
+const CLASSIC_FIELD = /^( {2}(?! )(?=[a-z])| {4}(?! ))([^\s":,#]+|"(?:[^"\\]|\\.)+")(?: ("(?:[^"\\]|\\.)*"|[^\s":,#]+)|:)$/i;
+
 /** Entries are a header line of specs at column 0, then `  field value` lines. */
 function* classicEntries(text: string): Generator<ClassicEntry> {
   let current: ClassicEntry | undefined;
   let section: string | undefined;
+  if (/\r(?!\n)/.test(text)) throw new InputError('yarn.lock: carriage return without a line feed');
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i] as string;
@@ -81,13 +94,20 @@ function* classicEntries(text: string): Generator<ClassicEntry> {
     }
     if (!current) throw new InputError(`yarn.lock: line ${i + 1}: field outside an entry`);
     // The entry's own two-space fields; four-space lines list a dependency section.
-    if (raw.startsWith('  ') && !raw.startsWith('   ')) {
-      section = /^ {2}(\S+):$/.exec(raw)?.[1];
-      const m = /^ {2}(\S+)\s+(.+)$/.exec(raw);
-      if (m) current.fields.set(m[1] as string, unquote(m[2] as string, i + 1));
+    // Yarn reads more spellings than it writes (`resolved: "..."`): a line in one of them is
+    // an error here, or a field would go unread.
+    const m = CLASSIC_FIELD.exec(raw);
+    if (!m) throw new InputError(`yarn.lock: line ${i + 1}: cannot read "${raw.trim().slice(0, 60)}"`);
+    const [, indent, name, value] = m as unknown as [string, string, string, string | undefined];
+    if (indent.length === 2) {
+      section = value === undefined ? name : undefined;
+      if (value === undefined) continue;
+      if (current.fields.has(name)) throw new InputError(`yarn.lock: line ${i + 1}: duplicate field "${name}"`);
+      current.fields.set(name, unquote(value, i + 1));
+    } else if (section === undefined || value === undefined) {
+      throw new InputError(`yarn.lock: line ${i + 1}: unexpected indentation`);
     } else if (section === 'dependencies' || section === 'optionalDependencies') {
-      const m = /^ {4}(\S+)\s+(.+)$/.exec(raw);
-      if (m) current.deps.set(unquote(m[1] as string, i + 1), unquote(m[2] as string, i + 1));
+      current.deps.set(unquote(name, i + 1), unquote(value, i + 1));
     }
   }
   if (current) yield current;
@@ -129,7 +149,9 @@ function unquote(value: string, line: number): string {
 
 function classicSource(spec: string, resolved: string | undefined, name: string, version: string): PackageSource {
   if (isGitSpec(spec) || (resolved && /^https:\/\/codeload\.github\.com\//.test(resolved))) return 'git';
-  if (spec.startsWith('file:') || spec.startsWith('link:') || resolved?.startsWith('file:')) return 'file';
+  if (resolved?.startsWith('file:')) return 'file';
+  // A header lists several specs: with a URL, the first one does not decide.
+  if ((spec.startsWith('file:') || spec.startsWith('link:')) && !/^https?:/i.test(resolved ?? '')) return 'file';
   if (resolved === undefined) return 'registry';
   if (isGitSpec(resolved)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);
@@ -160,6 +182,10 @@ function parseBerry(text: string): LockfileData {
   const graph = specGraph(graphEntries);
   out.graph(graph);
   for (const e of graphEntries) {
+    for (const text of e.specs) {
+      const spec = splitNameSpec(text);
+      if (spec?.spec.startsWith('npm:')) out.directEntry(spec.name, plainTag(spec.spec), e.path);
+    }
     if (!e.workspace) continue;
     for (const [name, spec] of e.deps) {
       out.directEntry(name, plainTag(spec), graph.bySpec?.get(`${name}@${spec}`) ?? graph.bySpec?.get(`${name}@npm:${spec}`));
@@ -175,22 +201,24 @@ function parseBerry(text: string): LockfileData {
     }
     const parsed = splitNameSpec(resolution);
     if (!parsed) throw new InputError(`yarn.lock: cannot read resolution "${resolution}"`);
-    const source = berrySource(parsed.spec, resolution);
+    // Yarn installs what `resolution` says. `version` is only what the package.json inside
+    // says: usually the same, but @lezer/highlight 1.2.1 was published calling itself 1.2.0.
+    const { source, name, version: locked, url } = berryLocator(parsed, resolution);
     if (source === undefined) {
       // A workspace: its dependencies are the project's own specs.
       const own = isObj(info['dependencies']) ? Object.entries(info['dependencies']) : [];
       out.specsOf(Object.fromEntries(own.map(([n, spec]) => [n, typeof spec === 'string' ? plainTag(spec) : spec])));
       continue;
     }
-    const bin = binCommands(parsed.name, info['bin']);
+    const bin = binCommands(name, info['bin']);
     out.add({
-      name: parsed.name,
-      version,
+      name,
+      version: locked ?? version,
       source,
       path: key,
       dev: false,
       optional: false,
-      ...((source === 'remote' || source === 'git') && { resolved: parsed.spec }),
+      ...(url !== undefined && { resolved: url }),
       ...(bin.length > 0 && { bin }),
     });
   }
@@ -202,19 +230,47 @@ function plainTag(spec: string): string {
   return /^npm:[^@]+$/.test(spec) ? spec.slice('npm:'.length) : spec;
 }
 
+interface BerryLocator {
+  /** Undefined for workspaces (local code). */
+  source: PackageSource | undefined;
+  /** The package itself, also behind a patch: `typescript` may be a patched `@typescript/typescript6`. */
+  name: string;
+  /** For the registry: the version Yarn fetches. */
+  version?: string;
+  /** Where it comes from, when that is not the registry's usual address. */
+  url?: string;
+}
+
 /**
- * The source of a Berry resolution by its protocol; undefined for workspaces (local
- * code). An unknown protocol is an error rather than a guess.
+ * What a Berry resolution fetches, by its protocol. An unknown protocol is an error rather
+ * than a guess.
  */
-function berrySource(spec: string, resolution: string): PackageSource | undefined {
-  if (spec.startsWith('workspace:')) return undefined;
-  if (spec.startsWith('npm:')) return 'registry';
-  // patch:<inner resolution>#<patch file>: the patched base comes from the registry.
-  if (spec.startsWith('patch:')) return /^patch:[^#]*@npm%3A/.test(spec) ? 'registry' : 'file';
-  if (isGitSpec(spec) || /#commit=/.test(spec)) return 'git';
-  if (/^(file|link|portal|exec):/.test(spec)) return 'file';
-  if (/^https?:/.test(spec)) return 'remote';
+function berryLocator({ name, spec }: { name: string; spec: string }, resolution: string): BerryLocator {
+  if (spec.startsWith('workspace:')) return { source: undefined, name };
+  if (spec.startsWith('npm:')) {
+    // `npm:1.0.0::__archiveUrl=https%3A%2F%2F...`: the URL Yarn downloads instead.
+    const [version, ...params] = spec.slice('npm:'.length).split('::');
+    const url = new URLSearchParams(params.join('&')).get('__archiveUrl');
+    return { source: 'registry', name, version: version as string, ...(url !== null && { url }) };
+  }
+  if (spec.startsWith('patch:')) {
+    // patch:<inner resolution, encoded>#<patch file>: what is patched comes from there.
+    const inner = splitNameSpec(decode((spec.slice('patch:'.length).split('#')[0] as string), resolution));
+    if (!inner) throw new InputError(`yarn.lock: cannot read what "${resolution}" patches`);
+    return berryLocator(inner, resolution);
+  }
+  if (isGitSpec(spec) || /#commit=/.test(spec)) return { source: 'git', name, url: spec };
+  if (/^(file|link|portal|exec):/.test(spec)) return { source: 'file', name, url: spec.replace(/(?:#|::).*$/, '') };
+  if (/^https?:/.test(spec)) return { source: 'remote', name, url: spec };
   throw new InputError(`yarn.lock: unknown resolution protocol in "${resolution}"`);
+}
+
+function decode(text: string, resolution: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    throw new InputError(`yarn.lock: cannot read resolution "${resolution}"`);
+  }
 }
 
 function isObj(value: YamlValue | undefined): value is Obj {

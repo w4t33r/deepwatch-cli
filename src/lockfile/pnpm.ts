@@ -182,12 +182,19 @@ function parseV6(doc: Obj, out: PackageCollector): void {
   }
 }
 
+/** `name@1.0.0`, `@scope/name@1.0.0`. */
+const REGISTRY_KEY = /^(?:@[^/@]+\/)?[^/@]+@\d+\.\d+\.\d+[^/:]*$/;
+
 function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean, optional: boolean): void {
   const resolution = isObj(info['resolution']) ? info['resolution'] : {};
   const fromKey = splitNameSpec(key);
   const name = typeof info['name'] === 'string' ? info['name'] : fromKey?.name;
   const version = typeof info['version'] === 'string' ? info['version'] : fromKey?.spec;
   if (!name || !version) throw new InputError(`pnpm-lock.yaml: cannot tell name and version of "${key}"`);
+  // pnpm writes them only where the key has no version (a URL, a folder), and installs by the key.
+  if (fromKey && REGISTRY_KEY.test(key) && (name !== fromKey.name || version !== fromKey.spec)) {
+    throw new InputError(`pnpm-lock.yaml: package "${key}" says it is ${name}@${version}`);
+  }
 
   const tarball = typeof resolution['tarball'] === 'string' ? resolution['tarball'] : undefined;
   const source = sourceOf(resolution, tarball, name, version);
@@ -208,8 +215,8 @@ function sourceOf(resolution: Obj, tarball: string | undefined, name: string, ve
   if (resolution['gitHosted'] === true || resolution['type'] === 'git' || typeof resolution['repo'] === 'string') {
     return 'git';
   }
-  if (typeof resolution['directory'] === 'string') return 'file';
-  if (tarball === undefined) return 'registry';
+  // pnpm fetches the tarball when an entry has both.
+  if (tarball === undefined) return typeof resolution['directory'] === 'string' ? 'file' : 'registry';
   if (tarball.startsWith('file:')) return 'file';
   if (/^https:\/\/codeload\.github\.com\//.test(tarball)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);

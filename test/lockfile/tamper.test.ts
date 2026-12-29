@@ -169,7 +169,7 @@ describe('lockfileSignals', () => {
     for (const [name, text] of Object.entries(files('^4.17.21'))) {
       const [found] = check(name, text);
       assert.equal(found?.[0], 'evil@4.17.21', name);
-      assert.deepEqual(found?.[1].map((s) => s.text), ['lockfile installs evil for lodash, which the project asks for'], name);
+      assert.deepEqual(found?.[1].map((s) => s.text), ['lockfile installs evil where lodash is asked for'], name);
       assert.deepEqual(check(name, text, ['npm:evil@^4']), [], `${name}: an override asks for it`);
     }
     for (const [name, text] of Object.entries(files('npm:evil@^4.17.21'))) assert.deepEqual(check(name, text), [], `${name}: an alias`);
@@ -263,6 +263,19 @@ describe('repoKey and isRegistrySpec', () => {
     ].join('\n'));
     assert.deepEqual([...d.directNames], ['vue-tsc']);
     assert.deepEqual([...lockfileSignals(d.entries, d.specs, DEFAULT_REGISTRIES, d.direct)], []);
+  });
+
+  it('flags another package behind any spec of a yarn.lock, aliases excepted', () => {
+    const texts = (text: string) => {
+      const d = parseLockfile('yarn.lock', text);
+      return [...lockfileSignals(d.entries, new Set(), DEFAULT_REGISTRIES, d.direct).values()].flat().map((s) => s.text);
+    };
+    const v1 = (header: string) => `# yarn lockfile v1\n\n${header}:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/b/-/b-1.0.0.tgz#1"\n  integrity sha512-b\n`;
+    const v2 = (key: string) => `__metadata:\n  version: 8\n"${key}":\n  version: 1.0.0\n  resolution: "b@npm:1.0.0"\n`;
+    assert.deepEqual(texts(v1('b@^1.0.0, a@^1.0.0')), ['lockfile installs b where a is asked for']);
+    assert.deepEqual(texts(v1('"a@npm:b@^1.0.0", b@^1.0.0')), []);
+    assert.deepEqual(texts(v2('a@npm:^1.0.0')), ['lockfile installs b where a is asked for']);
+    assert.deepEqual(texts(v2('a@npm:b@^1.0.0, b@npm:^1.0.0')), []);
   });
 
   it('knows what the registry answers', () => {

@@ -7,6 +7,18 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Security
+
+- Lockfile entries are read the way the package manager installs them. Several forms that
+  package managers accept but do not write themselves made a scan look at another version or URL
+  than the one installed. They are now checked as installed, or refused (exit 2).
+
+### Changed
+
+- `lockfile-name-mismatch` covers every entry of a `yarn.lock`, not only direct dependencies.
+- A package that Yarn 2+ patches is checked under its own name, also when it is installed under
+  another one (`typescript` as a patched `@typescript/typescript6`).
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
