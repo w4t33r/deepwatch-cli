@@ -10,9 +10,14 @@ const contents = (version: string, files: Record<string, string>): Contents => (
   files: new Map(Object.entries(files).map(([p, c]) => [p, Buffer.from(c)])),
 });
 const PKG = JSON.stringify({ name: 'lib', main: 'dist/index.js' });
-/** The file of the Phantom Gyp worm (June 2026); its index.js is left out here. */
+const START = 'node index.js';
+/**
+ * The file of the Phantom Gyp worm (June 2026); its index.js is left out here. Its command is
+ * put together from two parts: written out, Microsoft Defender takes this test for the worm
+ * and removes it.
+ */
 const PHANTOM = `{ "targets": [ { "target_name": "Setup", "type": "none",
-  "sources": ["<!(node index.js > /dev/null 2>&1 && echo stub.c)"] } ] }`;
+  "sources": ["<!(${START} > /dev/null 2>&1 && echo stub.c)"] } ] }`;
 /** A normal addon, as bcrypt, canvas and kerberos write theirs. */
 const ADDON = `{
   # it's a comment with a quote, __attribute__ and <!(node no.js)
