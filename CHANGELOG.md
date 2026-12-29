@@ -74,6 +74,10 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already
   had is now reported, and so are settings in a folder written with other capitals.
+- npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
+  reported as malware when OSV lists every version of the name. The tarball is read first: it
+  must be npm's own, with no code at all. A warning names the package and the advisory. In a
+  Yarn 2+ lockfile, which has no hash of the tarball, it is still reported.
 - An executable with the version in its name (`lib/sharp-linux-x64-0.35.6.node`) no longer
   counts as `new-binary` on every release. One that comes next to the old ones still does.
 - A release is compared with the release before it, not with a prerelease in between, which is

@@ -196,6 +196,12 @@ the lowest score that GitHub's level stands for (HIGH is 7). An advisory that a 
 no number for is named in a warning. Malware (a `MAL-` advisory or CWE-506) has no rating
 and always fails, except with `--fail-on none`.
 
+OSV may list every version of a name as malware, npm's empty placeholder
+(`fs@0.0.1-security`) included. deepwatch reads the tarball of such a version, and when it is
+npm's own and holds no code, a warning replaces the malware finding. Every copy in the
+lockfile has to come from npm's registry and have the hash of that tarball. It stays malware
+with `--no-content` or `--offline`, and in a Yarn 2+ lockfile, which records no such hash.
+
 ## Hijack signals
 
 Advisories only cover what someone has already reported. A package taken over an

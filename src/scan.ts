@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
+import { withoutPlaceholders } from './content/placeholder.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
@@ -135,7 +136,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
   const step = opts.onProgress ?? (() => {});
   step(`Looking up ${registry.length} packages`);
-  const [osv, facts, confusion] = await Promise.all([
+  const [listed, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -151,11 +152,16 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       ...(opts.http && { http: opts.http }),
     }),
   ]);
-  warnings.push(...facts.warnings, ...confusion.warnings);
+  // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
+  const { osv, warnings: placeholders } =
+    opts.content === false || opts.offline
+      ? { osv: listed, warnings: [] }
+      : await withoutPlaceholders(listed, registry.filter(trusted), { ...(opts.http && { http: opts.http }), entries: parsed.entries });
+  warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { rank: number[] }> = [];
   for (const [id, f] of facts.facts) {
-    const found: Signal[] = hijackSignals(settle(f, osv.byPackage.has(id)), now(), cooldownHours);
+    const found: Signal[] = hijackSignals(settle(f, listed.byPackage.has(id)), now(), cooldownHours);
     // The lockfile may have told already that it installs a command over a known one.
     const known = signals.get(id) ?? [];
     const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));
