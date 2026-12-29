@@ -78,6 +78,11 @@ describe('hijackSignals', () => {
     assert.deepEqual(texts({ removed: true }), ['version removed from the npm registry +60']);
   });
 
+  it('reports a version npm never had, which blocks like a removed one', () => {
+    assert.deepEqual(texts({ neverPublished: 'version' }), ['npm has no such version, and no record that it ever had +60']);
+    assert.deepEqual(texts({ neverPublished: 'package' }), ['no package of this name on npm +60']);
+  });
+
   it('is quiet for an ordinary release', () => {
     const facts: RegistryFacts = {
       publishedAt: '2026-12-01T00:00:00Z',

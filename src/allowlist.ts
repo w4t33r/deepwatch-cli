@@ -32,8 +32,8 @@ export interface AllowEntry {
 }
 
 const KEYS = new Set(['package', 'ids', 'reason', 'expires', 'url']);
-/** npm took the version down: that is malware, or a version nobody can install. */
-const NEVER: ReadonlySet<SignalCode> = new Set(['removed']);
+/** npm took the version down (that is malware, or a version nobody can install), or never had it. */
+const NEVER: ReadonlySet<SignalCode> = new Set(['removed', 'never-published']);
 
 export async function loadAllowlist(path: string): Promise<AllowEntry[]> {
   let text: string;
@@ -101,7 +101,7 @@ export function applyAllowlist(findings: readonly Finding[], entries: readonly A
         continue;
       }
       if (advisories.some((a) => a.malicious) || signals.some((s) => NEVER.has(s.code))) {
-        warnings.push(`${what} is malware or a removed version, which cannot be allowed`);
+        warnings.push(`${what} is malware or a version npm does not have, which cannot be allowed`);
         continue;
       }
       const same = signals.filter((s) => s.url === undefined || s.url === entry.url);

@@ -52,6 +52,11 @@ export interface RegistryFacts {
   publishedAt?: string;
   /** The npm registry no longer serves this version. npm removes malware this way. */
   removed?: boolean;
+  /**
+   * npmjs does not have this version (or no package of this name) and no record that it ever
+   * did: a typing mistake or a bad merge, not a removal. OSV may know better, see `settle`.
+   */
+  neverPublished?: 'version' | 'package';
   /** Uploaded before the comparison window: not compared with the previous version. */
   old?: boolean;
   current?: VersionFacts;
@@ -144,7 +149,8 @@ interface Cache {
  *
  * 1. HEAD the tarball. 404/410 on registry.npmjs.org means the version was removed,
  *    unless the lockfile did not name a registry (pnpm, Yarn 2+, Bun) and npmjs has no
- *    such package at all: then it most likely comes from a private registry.
+ *    such package at all: then it most likely comes from a private registry. The full
+ *    packument tells a removed version from one that never existed (neverPublished).
  *    A tarball older than `compareDays` is old: nothing more to check.
  * 2. Recent ones: the abbreviated packument (versions with install-script flag, size,
  *    provenance, dependency names) to compare with the previous version. If an install
@@ -207,7 +213,7 @@ export async function checkRegistry(
         const judged = judge(found);
         facts.set(id, judged);
         // A broken attestation is asked for again: npm may repair it.
-        if (!found.removed && !isFresh(found) && !hasBrokenProvenance(found)) {
+        if (!found.removed && !found.neverPublished && !isFresh(found) && !hasBrokenProvenance(found)) {
           cache.entries[tarball] = { checkedAt: opts.now.toISOString(), facts: judged };
         }
       } catch (err) {
@@ -330,7 +336,10 @@ export async function lookup(
   if (head.status === 404 || head.status === 410) {
     if (!onNpmjs) return { facts: 'not-found' };
     if (!namesRegistry(pkg) && !(await packageExists(pkg.name, opts))) return { facts: 'not-on-npmjs' };
-    return deep ? removedTimeline(pkg, registryBase(pkg.name, tarball), opts) : { facts: { removed: true } };
+    const gone = await removedTimeline(pkg, registryBase(pkg.name, tarball), opts);
+    if (deep || typeof gone.facts !== 'object') return gone;
+    const { neverPublished } = gone.facts;
+    return { facts: neverPublished ? { neverPublished } : { removed: true } };
   }
   if (head.status >= 400) {
     throw new ServiceError(`${tarball}: HTTP ${head.status}`, head.status);
@@ -436,16 +445,15 @@ export async function lookup(
 }
 
 /**
- * A removed version, for `inspect`: npm keeps the publish times of removed versions in the
- * full packument, and a takeover often publishes several at once (ua-parser-js 0.7.29,
- * 0.8.0 and 1.0.0). A package removed as a whole has no packument: just `removed`.
+ * A version npmjs does not have: removed, or never published. npm keeps the publish times of
+ * removed versions in the full packument, and a takeover often publishes several at once
+ * (ua-parser-js 0.7.29, 0.8.0 and 1.0.0), which `inspect` shows.
  */
 async function removedTimeline(
   pkg: LockedPackage,
   base: string,
-  opts: RegistryOptions,
+  opts: LookupOptions,
 ): Promise<{ facts: Lookup; docs?: PackageDocs }> {
-  const facts: RegistryFacts = { removed: true };
   let full: unknown;
   let corgi: unknown;
   try {
@@ -455,9 +463,13 @@ async function removedTimeline(
       fetchJson(`${base}/${encodeName(pkg.name)}`, {}, http),
     ]);
   } catch (err) {
-    if (err instanceof ServiceError && (err.status === 404 || err.status === 410)) return { facts };
+    const status = err instanceof ServiceError ? err.status : undefined;
+    if (status === 404 || status === 410) return { facts: { neverPublished: 'package' } };
+    // Nothing to tell the two apart: a scan assumes the worst instead of skipping the package.
+    if (!opts.deep && status !== undefined && status < 500 && status !== 429) return { facts: { removed: true } };
     throw err;
   }
+  const facts: RegistryFacts = neverPublished(pkg.version, full) ? { neverPublished: 'version' } : { removed: true };
   const versions = isObject(corgi) && isObject(corgi['versions']) ? corgi['versions'] : {};
   const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
   const time = times[pkg.version];
@@ -470,12 +482,30 @@ async function removedTimeline(
 }
 
 /**
+ * Whether the registry has no trace of a version it does not have: a typing mistake, not a
+ * removal. npm keeps the publish time of a removed version, except when it replaced the whole
+ * package with a `-security` placeholder (flatmap-stream): there a missing time proves nothing.
+ */
+function neverPublished(version: string, full: unknown): boolean {
+  if (!isObject(full) || !isObject(full['time']) || !isObject(full['versions'])) return false;
+  if (Object.keys(full['versions']).some((v) => v.endsWith('-security'))) return false;
+  return full['time'][version] === undefined && full['versions'][version] === undefined;
+}
+
+/** The facts once OSV has answered: a version it knows existed, so npm removed it. */
+export function settle(facts: RegistryFacts, knownToOsv: boolean): RegistryFacts {
+  if (!knownToOsv || !facts.neverPublished) return facts;
+  const { neverPublished: _, ...rest } = facts;
+  return { ...rest, removed: true };
+}
+
+/**
  * The facts a scan would have collected, from deep ones: nothing but the upload time for
  * an upload older than the comparison window, nothing that only the full
  * packument tells outside the cooldown. Gives `inspect` the same score as `scan`.
  */
 export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, compareDays = 30): RegistryFacts {
-  if (facts.removed) return facts;
+  if (facts.removed || facts.neverPublished) return facts;
   const age = uploadAge(facts, now);
   if (age > compareDays * 24 * HOUR_MS) {
     return { ...(facts.uploadedAt !== undefined && { uploadedAt: facts.uploadedAt }), old: true };
