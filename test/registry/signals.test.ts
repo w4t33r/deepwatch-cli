@@ -175,6 +175,39 @@ describe('takeover signals from dependencies, publisher and provenance', () => {
     assert.deepEqual(texts(same), []);
   });
 
+  it('knows a renamed repository by its id, one with another owner, and a name registered again', () => {
+    const run = (before: [string, string?, string?], now: [string, string?, string?], workflow = 'release.yml') => {
+      const built = ([repository, repositoryId, ownerId]: [string, string?, string?], file: string) => ({
+        repository,
+        workflow: file,
+        ...(repositoryId !== undefined && { repositoryId }),
+        ...(ownerId !== undefined && { ownerId }),
+      });
+      return texts({
+        current: v({ version: '1.0.1', provenance: true, provenanceSource: built(now, workflow) }),
+        previous: v({ provenance: true, provenanceSource: built(before, 'release.yml') }),
+      });
+    };
+    assert.deepEqual(run(['github.com/acme/lib', '7'], ['github.com/acme/orm', '7']), [], 'renamed');
+    assert.deepEqual(run(['github.com/acme/lib', '7', '1'], ['github.com/acme-org/lib', '7', '1']), [], 'the owner was renamed');
+    // Somebody else controls it now: sold, handed over, or taken.
+    const moved = ['built from github.com/other/lib (release.yml); 1.0.0 came from github.com/acme/lib (release.yml), the same repository under another owner +30'];
+    assert.deepEqual(run(['github.com/acme/lib', '7', '1'], ['github.com/other/lib', '7', '2']), moved);
+    assert.deepEqual(run(['github.com/acme/lib', '7', '1'], ['github.com/other/lib', '7']), moved, 'without the id of an owner, the name tells');
+    // What the check is for: another repository, whatever its name, or a new workflow in the old one.
+    assert.deepEqual(run(['github.com/acme/lib', '7'], ['github.com/evil/lib', '8']), [
+      'built from github.com/evil/lib (release.yml); 1.0.0 came from github.com/acme/lib (release.yml) +30',
+    ]);
+    assert.deepEqual(run(['github.com/acme/lib', '7'], ['github.com/acme/lib', '8']), [
+      'built from github.com/acme/lib (release.yml); 1.0.0 came from github.com/acme/lib (release.yml), another repository that had the same name +30',
+    ]);
+    assert.equal(run(['github.com/acme/lib', '7'], ['github.com/acme/orm', '7'], 'evil.yml').length, 1);
+    // An id counts only on the same host, and only when both builds have one.
+    assert.equal(run(['github.com/acme/lib', '7'], ['git.evil.example/acme/lib', '7']).length, 1);
+    assert.equal(run(['github.com/acme/lib', '7'], ['github.com/evil/lib']).length, 1);
+    assert.deepEqual(run(['github.com/acme/lib'], ['github.com/acme/lib', '7']), []);
+  });
+
   it('fails suspect on the event-stream pattern: a new dependency from a new publisher', () => {
     const facts: RegistryFacts = {
       newPublisher: true,

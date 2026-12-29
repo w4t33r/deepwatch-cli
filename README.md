@@ -179,7 +179,9 @@ summed into a number of our own, because they answer different questions:
 | [KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (CISA) | Do attackers already use it? | `in CISA KEV since ...` |
 
 The CVSS score is computed from the advisory's vector: the base score for 3.0 and 3.1, and
-for 4.0 with its threat metric, as GitHub does. With both, 4.0 counts. A package shows the
+for 4.0 with its threat metric, as GitHub does. A 4.0 score is shown under the name the standard
+gives it: `CVSS-B` for the base score, `CVSS-BT` when the vector has the threat metric (in the
+JSON as `nomenclature`). With both, 4.0 counts. A package shows the
 highest CVSS and the highest EPSS of its advisories, which may come from different ones;
 `--verbose` and the JSON report list each advisory.
 
@@ -277,7 +279,8 @@ terminal escape sequences.
 
 A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
 new account: moving to it is a hardening. The provenance repository and workflow are
-read from the attestation the registry links to, and so are the branch and the event; deepwatch does not verify its
+read from the attestation the registry links to, and so are the branch, the event and GitHub's ids of
+the repository and its owner, which tell a renamed repository from another one; deepwatch does not verify its
 signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
@@ -338,21 +341,24 @@ only for what an honest release rarely starts doing, in new and changed `.js` fi
 only counts what no file of the previous version did:
 
 - runs decoded or downloaded code (`eval(atob(...))`, `new Function('require', ...)`,
-  `.then(eval)`, `base64 --decode` in a shell command);
+  `.then(eval)`, `eval(res.data)`, `Function.constructor(...)`,
+  `base64 --decode` in a shell command);
 - starts a Node process that outlives it (`detached`);
 - reads tokens or credentials;
 - contacts an address malware uses: Telegram bots, webhook.site, raw pastes and gists,
   IPFS, tunnels, public blockchain nodes, a bare public IP address, the Bun download;
 - sends requests to a domain that the previous version did not mention, when the address
   is written in the call (`fetch("https://...")`);
+- hides a name: a host or a module such as `child_process` put together from string pieces,
+  or a URL kept in base64;
 - writes editor or AI agent settings that run commands, or ships such a file (a
   `.claude/settings.local.json` in the package's own folder with nothing but a list of permissions is not one);
 - deletes itself.
 
-A first release has nothing to compare with, so only decoded code, those addresses and
-self-deletion count there. Any of those three alone is sufficient, and so are two different
-things of the list at once: they fail also after the cooldown. Another one alone is strong,
-because honest tools do that too. On the
+A first release has nothing to compare with, so only decoded code, those addresses,
+hidden names and self-deletion count there. Any of those four alone is sufficient, and so
+are two different things of the list at once: they fail also after the cooldown. Another one
+alone is strong, because honest tools do that too. On the
 latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside

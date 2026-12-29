@@ -29,7 +29,7 @@ const LABELS: Record<Capability, string> = {
 };
 
 /** Of what runs on import, the kinds that honest releases hardly ever start; another one needs a second kind or signal. */
-const ENOUGH_ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'self-delete']);
+const ENOUGH_ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'hidden-name', 'self-delete']);
 
 const NET_MODULES = '(?:node:)?(?:https?|http2|net|tls|dns|dgram)';
 const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> = {

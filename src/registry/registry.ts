@@ -40,6 +40,10 @@ export interface ProvenanceSource {
   ref?: string;
   /** What started the workflow, e.g. `push`. */
   event?: string;
+  /** GitHub's number for the repository: a rename or a move to another owner keeps it. */
+  repositoryId?: string;
+  /** GitHub's number for its owner: a rename keeps it, a move to another owner does not. */
+  ownerId?: string;
 }
 
 export interface RegistryFacts {
@@ -128,7 +132,10 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 8: a release is compared with the release before it, not with a prerelease. */
+/**
+ * 8: a release is compared with the release before it, not with a prerelease; the ids of the
+ * repository a build came from and of its owner.
+ */
 const CACHE_VERSION = 8;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
@@ -675,7 +682,7 @@ async function provenanceSource(
 }
 
 /**
- * The repository, workflow, ref and event of the SLSA provenance in an npm attestations document:
+ * The repository (with its id), workflow, ref and event of the SLSA provenance in an npm attestations document:
  * `predicate.buildDefinition.externalParameters.workflow` (SLSA v1), or
  * `predicate.invocation.configSource` (v0.2, the first npm provenance).
  */
@@ -695,27 +702,44 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
     const predicate = isObject(statement) && isObject(statement['predicate']) ? statement['predicate'] : {};
     const v1 = dig(predicate, 'buildDefinition', 'externalParameters', 'workflow');
     if (typeof v1?.['repository'] === 'string' && typeof v1['path'] === 'string') {
-      const event = dig(predicate, 'buildDefinition', 'internalParameters', 'github')?.['event_name'];
+      const github = dig(predicate, 'buildDefinition', 'internalParameters', 'github');
+      const event = github?.['event_name'];
       return {
         repository: normalizeRepo(v1['repository']),
         workflow: v1['path'],
         ...(typeof v1['ref'] === 'string' && { ref: v1['ref'] }),
         ...(typeof event === 'string' && { event }),
+        ...ids(github?.['repository_id'], github?.['repository_owner_id']),
       };
     }
     const v02 = dig(predicate, 'invocation', 'configSource');
     if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
       const ref = /@(refs\/.+)$/.exec(v02['uri'])?.[1];
-      const event = dig(predicate, 'invocation', 'environment')?.['GITHUB_EVENT_NAME'];
+      const environment = dig(predicate, 'invocation', 'environment');
+      const event = environment?.['GITHUB_EVENT_NAME'];
       return {
         repository: normalizeRepo(v02['uri']),
-        workflow: v02['entryPoint'],
+        workflow: workflowPath(v02['entryPoint'], normalizeRepo(v02['uri'])),
         ...(ref !== undefined && { ref }),
         ...(typeof event === 'string' && { event }),
+        ...ids(environment?.['GITHUB_REPOSITORY_ID'], environment?.['GITHUB_REPOSITORY_OWNER_ID']),
       };
     }
   }
   return undefined;
+}
+
+/** `O/R/.github/workflows/x.yml@refs/heads/main`, as SLSA v0.2 writes it, -> `.github/workflows/x.yml`, as v1 does. */
+function workflowPath(entryPoint: string, repository: string): string {
+  // Only the build's own repository is left out: a workflow of another one keeps its name.
+  const own = `${repository.slice(repository.indexOf('/') + 1)}/`;
+  const path = entryPoint.replace(/@refs\/.*$/, '');
+  return path.toLowerCase().startsWith(own) ? path.slice(own.length) : path;
+}
+
+function ids(repository: unknown, owner: unknown): { repositoryId?: string; ownerId?: string } {
+  const isId = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
+  return { ...(isId(repository) && { repositoryId: repository }), ...(isId(owner) && { ownerId: owner }) };
 }
 
 /** `git+https://github.com/O/R.git@refs/heads/main` -> `github.com/o/r`. */
