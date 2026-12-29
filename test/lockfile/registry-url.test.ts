@@ -27,7 +27,7 @@ type Format = [file: string, make: (e: Locked) => string];
 
 const pnpm = (id: string, e: Locked, version: string, resolution: string, more = '') =>
   `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      '${e.key}':\n        specifier: ${JSON.stringify(e.spec)}\n        version: ${JSON.stringify(version)}\n\npackages:\n\n  ${JSON.stringify(id)}:\n    resolution: ${resolution}\n${more}\nsnapshots:\n\n  ${JSON.stringify(id)}: {}\n`;
-const tarball = (e: Locked) => `{integrity: ${HASH}, tarball: ${JSON.stringify(e.url)}}`;
+const tarball = (e: Locked, more = '') => `{${more}integrity: ${HASH}, tarball: ${JSON.stringify(e.url)}}`;
 const bun = (e: Locked, tuple: unknown[]) =>
   JSON.stringify({ lockfileVersion: 1, workspaces: { '': { name: 'r', dependencies: { [e.key]: e.spec } } }, packages: { [e.key]: tuple } });
 const berry = (e: Locked, resolution: string) =>
@@ -39,7 +39,7 @@ const FORMATS: Record<string, Format> = {
   'Yarn 1': ['yarn.lock', (e) => `# yarn lockfile v1\n\n\n${JSON.stringify(`${e.key}@${e.spec}`)}:\n  version "1.0.0"\n  resolved ${JSON.stringify(e.url)}\n  integrity ${HASH}\n`],
   'pnpm 9': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@1.0.0`, e, '1.0.0', tarball(e))],
   'pnpm 9, URL in the key': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@${e.url}`, e, e.url, tarball(e), '    version: 1.0.0\n')],
-  'pnpm 9, git': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@1.0.0`, e, '1.0.0', tarball(e).replace('{', '{gitHosted: true, '))],
+  'pnpm 9, git': ['pnpm-lock.yaml', (e) => pnpm(`${e.key}@1.0.0`, e, '1.0.0', tarball(e, 'gitHosted: true, '))],
   'pnpm 8': ['pnpm-lock.yaml', (e) => `lockfileVersion: '6.0'\n\ndependencies:\n  '${e.key}':\n    specifier: ${JSON.stringify(e.spec)}\n    version: 1.0.0\n\npackages:\n\n  '/${e.key}@1.0.0':\n    resolution: ${tarball(e)}\n    dev: false\n`],
   'pnpm 12': ['pnpm-lock.yaml', (e) => JSON.stringify({ lockfileVersion: '13.0', projects: { '.': { dependencies: { [e.key]: { specifier: e.spec, version: '1.0.0' } } } }, packages: { [`${e.key}@1.0.0`]: { integrity: HASH, resolution: { tarball: e.url } } } })],
   'Bun, registry field': ['bun.lock', (e) => bun(e, [`${e.key}@1.0.0`, e.url, {}, HASH])],
