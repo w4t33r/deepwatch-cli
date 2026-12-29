@@ -44,8 +44,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 5: code that runs on import is compared too (runtime.ts). */
-const CACHE_VERSION = 5;
+/** 6: names put together from pieces or kept in base64 count (runtime.ts). */
+const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
