@@ -14,8 +14,8 @@ npx deepwatch-cli@0.5.1 scan
 Vulnerability scanners know what someone has already reported. A package taken over an hour
 ago has no advisory yet, so deepwatch also looks at the release itself:
 
-- **Known problems:** malware and vulnerabilities from OSV, rated by
-  [CVSS, EPSS and CISA KEV](#vulnerability-ratings).
+- **Known problems:** malware and vulnerabilities from OSV, and malware from npm's own
+  advisories, rated by [CVSS, EPSS and CISA KEV](#vulnerability-ratings).
 - **Hijacked releases:** a [new install script, another publisher, lost provenance](#hijack-signals)
   and more, compared with the version before.
 - **What is inside:** the [contents of suspicious tarballs](#package-contents), such as code that
@@ -158,10 +158,10 @@ with exit code `2` rather than risk a package going unread.
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](#code-scanning)) |
-| `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
+| `--offline` | KEV and EPSS from the cache only; OSV, npm's advisories and the registry are still queried |
 | `--no-content` | do not download suspicious tarballs to compare their contents |
 | `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default the user's cache folder (see [Data sources and cache](#data-sources-and-cache)) |
-| `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
+| `--osv-url <url>` | OSV API base, default `https://api.osv.dev`; npm's advisories are asked either way |
 
 Exit codes: `0` pass, `1` at least one finding meets `--fail-on`, `2` error (bad
 input, a service down, bad arguments): no verdict, never a silent pass.
@@ -192,6 +192,19 @@ Missing data is shown as missing, never as low risk. Without a CVSS vector, `cvs
 the lowest score that GitHub's level stands for (HIGH is 7). An advisory that a limit has
 no number for is named in a warning. Malware (a `MAL-` advisory or CWE-506) has no rating
 and always fails, except with `--fail-on none`.
+
+Malware is looked up in two places. OSV is asked about every registry package. npm's bulk
+advisory endpoint, which `npm audit` uses and which serves GitHub's advisories, is asked as
+well, because OSV copies those later and has withdrawn some that GitHub keeps. Only its malware
+is read. A package that only GitHub calls malware fails like any other malware, and the report
+says `malware according to GitHub, not OSV` (`"source": "github"` in the JSON).
+
+Only packages from npmjs are asked about there: not those from another registry, from a scope
+that `.npmrc` sends elsewhere, or with a URL that failed the [lockfile checks](#lockfile-checks).
+A lockfile without URLs (pnpm, Yarn 2+, Bun) does not say where a package comes from, so nothing
+is asked for it when another default registry is configured, or when npmjs does not have it. If
+the endpoint fails or answers something unexpected, a warning says for how many packages only
+OSV was checked.
 
 ## Hijack signals
 
@@ -378,7 +391,7 @@ versions published within 24 hours (a takeover often publishes several at once),
 and file count against the previous version, install scripts in full, dependencies
 added, removed or with a new range, the provenance repository and workflow of both
 versions, whether the publisher is a new npm account (the name is not shown), and any
-deprecation. Then the OSV advisories with their ratings, the hijack score and, if it fails, what to do.
+deprecation. Then the advisories with their ratings, the hijack score and, if it fails, what to do.
 
 Unlike a scan, these registry facts have no age limits, but the hijack score and the exit code
 are the ones a scan would give, typosquatting and dependency confusion included (the
@@ -549,6 +562,7 @@ annotations and the step summary work without it.
 | Data | Source | Notes |
 | --- | --- | --- |
 | Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
+| Malware, second source | npm's bulk advisory endpoint (GitHub's advisories) | names and versions of packages from npmjs, up to 1,000 names per request; not cached |
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
