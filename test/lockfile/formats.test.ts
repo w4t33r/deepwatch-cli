@@ -261,6 +261,19 @@ describe('parseLockfile', () => {
     assert.match(yarn.warnings[0] ?? '', /does not record dev dependencies/);
   });
 
+  it('warns when no package has an integrity hash', () => {
+    const npm = (...hashes: Array<string | undefined>) =>
+      parseLockfile('package-lock.json', JSON.stringify({
+        lockfileVersion: 3,
+        packages: Object.fromEntries(hashes.map((integrity, i) => [`node_modules/p${i}`, { version: '1.0.0', integrity }])),
+      })).warnings;
+    assert.match(npm(undefined, undefined)[0] ?? '', /no package in the lockfile has an integrity hash/);
+    assert.deepEqual([npm('sha512-a', undefined), npm()], [[], []], 'one of them: a signal instead');
+    const yarn = (hash: string) => parseLockfile('yarn.lock', `# yarn lockfile v1\n\na@1:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz${hash}"\n`).warnings.length;
+    assert.deepEqual([yarn(''), yarn(`#${'a'.repeat(40)}`)], [2, 1]);
+    assert.equal(parseLockfile('yarn.lock', fixture('yarn-berry.lock')).warnings.length, 1);
+  });
+
   it('rejects the binary bun.lockb with the command that writes bun.lock', () => {
     assert.throws(() => parseLockfile('bun.lockb', ''), /--save-text-lockfile/);
   });
