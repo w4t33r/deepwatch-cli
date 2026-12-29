@@ -92,7 +92,10 @@ export function readNpmLockfile(text: string): LockfileData {
     if (resolved === undefined && !isExactVersion(entry.version)) {
       throw new InputError(`package-lock.json: entry "${path}" has "${entry.version}" for a version`);
     }
-    if (isObject(entry.patched)) patched.add(`${name}@${entry.version} (${String(entry.patched['path'])})`);
+    if (entry.patched !== undefined) {
+      const file = isObject(entry.patched) && typeof entry.patched['path'] === 'string' ? entry.patched['path'] : 'no file named';
+      patched.add(`${name}@${entry.version} (${file})`);
+    }
     const bin = binCommands(name, entry.bin);
     out.add({
       name,
