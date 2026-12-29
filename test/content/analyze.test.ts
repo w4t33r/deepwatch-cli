@@ -72,6 +72,36 @@ describe('analyzeContents', () => {
     assert.deepEqual(codes(installer), [], 'a first release may download its binary');
   });
 
+  it('flags an install script that starts to send the host or user name', () => {
+    const v = (version: string, code: string) => contents(version, { 'package.json': pkgJson({ postinstall: 'node x.js' }), 'x.js': code });
+    const quiet = v('1.0.0', `console.log('thank you');`);
+    const url = `const u = 'https://stats.example/x?v=1';`;
+    const name = `const id = require('os').hostname();`;
+    const send = `require('https').get(u);`;
+    for (const code of [
+      url + name + send,
+      `${url}import { userInfo } from 'node:os'; fetch(u, { body: userInfo().username });`,
+      `${url}fetch(u + process.env.COMPUTERNAME);`,
+    ]) {
+      const [signal] = analyzeContents(v('1.0.1', code), quiet, { hasInstallScript: true });
+      assert.equal(signal?.code, 'install-capability-added', code);
+      assert.equal(signal?.strength, 'sufficient');
+      assert.match(signal?.text ?? '', /now reads the host or user name, uses the network \(x\.js:1/);
+    }
+    // Either half may have been there before; both together are what is new.
+    assert.deepEqual(codes(v('1.0.1', url + name + send), v('1.0.0', url + send)), ['install-capability-added +40']);
+    assert.deepEqual(codes(v('1.0.1', url + name + send), v('1.0.0', name)), ['install-capability-added +40']);
+  });
+
+  it('accepts an install script that only reads the host name, or sent it before', () => {
+    const v = (version: string, code: string) => contents(version, { 'package.json': pkgJson({ postinstall: 'node x.js' }), 'x.js': code });
+    const both = `const id = require('os').hostname(); require('https').get(u);`;
+    assert.deepEqual(codes(v('1.0.1', both + 'more();'), v('1.0.0', both)), [], 'did both before');
+    assert.deepEqual(codes(v('1.0.1', `require('os').hostname();`), v('1.0.0', 'x();')), [], 'nothing is sent');
+    assert.deepEqual(codes(v('1.0.1', `require('https').get(u); // the hostname (optional)`), v('1.0.0', 'x();')), [], 'only a comment');
+    assert.deepEqual(codes(v('1.0.0', both)), [], 'a first release: install counters do this too');
+  });
+
   it('flags inline code that evaluates a decoded payload', () => {
     const now = contents('1.0.1', {
       'package.json': pkgJson({ postinstall: `node -e "eval(Buffer.from('Y29uc29sZS5sb2coMSk=', 'base64').toString()); x()"` }),

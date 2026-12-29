@@ -16,7 +16,7 @@ export interface RegistryView {
   dependencies?: readonly string[];
 }
 
-export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated' | 'editor-hook' | 'self-delete';
+export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated' | 'editor-hook' | 'self-delete' | 'identity';
 
 const LABELS: Record<Capability, string> = {
   network: 'uses the network',
@@ -26,6 +26,7 @@ const LABELS: Record<Capability, string> = {
   obfuscated: 'is obfuscated',
   'editor-hook': 'touches editor or AI agent settings that run commands',
   'self-delete': 'deletes itself',
+  identity: 'reads the host or user name',
 };
 
 /** Of what runs on import, the kinds that honest releases hardly ever start; another one needs a second kind or signal. */
@@ -43,6 +44,8 @@ const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> =
   'editor-hook': /\.claude\/settings|\bSessionStart\b|\bfolderOpen\b|\.cursor\/rules|\.vscode\/tasks\.json/,
   // As the dropper of the axios takeover did, to leave a clean package behind.
   'self-delete': /\b(?:unlink|rm)(?:Sync)?\(\s*__filename\b/,
+  // Who installed it: counts only next to the network, as in `reportsWho`.
+  identity: /\b(?:hostname|userInfo)\(|\bprocess\.env\.(?:USER|USERNAME|LOGNAME|COMPUTERNAME|HOSTNAME)\b/,
 };
 /** What reaches out in a shell script; running commands is all a shell script does. */
 const SHELL_NETWORK = /\b(?:curl|wget|nc|ncat)\s|\/dev\/tcp\//;
@@ -125,8 +128,19 @@ export function analyzeContents(
   const serious = added.filter((c) => SERIOUS.has(c));
   const reachesOut =
     previous !== undefined && now.has('exec') && now.has('network') && !(before.has('exec') && before.has('network'));
-  if (serious.length > 0 || reachesOut) {
-    const caps = reachesOut ? [...new Set([...serious, ...added.filter((c) => c === 'exec' || c === 'network')])] : serious;
+  // Not in a first release: an honest reporter (@scarf/scarf) names the user there too.
+  const reportsWho =
+    previous !== undefined && now.has('identity') && now.has('network') && !(before.has('identity') && before.has('network'));
+  if (serious.length > 0 || reachesOut || reportsWho) {
+    const caps = added.filter(
+      (c) =>
+        serious.includes(c) ||
+        (c === 'network' && (reachesOut || reportsWho)) ||
+        (c === 'exec' && reachesOut) ||
+        (c === 'identity' && reportsWho),
+    );
+    // The part that is most telling comes first, and is the one shown.
+    caps.sort((a, b) => Number(serious.includes(b)) - Number(serious.includes(a)) || Number(b === 'identity') - Number(a === 'identity'));
     const evidence = now.get(caps[0] as Capability) as Evidence;
     signals.push(signal(
       'install-capability-added',
