@@ -11,7 +11,7 @@ export interface RiskyScript {
   command: string;
   /** What about it is risky, e.g. "pipes a download into a shell". */
   why: string;
-  /** The previous version that had the very same command: nothing new, no points. */
+  /** The previous version that had the very same command: nothing new, so it does not count. */
   unchanged?: string;
 }
 
