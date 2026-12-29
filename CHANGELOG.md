@@ -34,6 +34,12 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Added
 
+- A second source for malware: npm's bulk advisory endpoint, which `npm audit` uses and which
+  serves GitHub's advisories. It is asked in addition to OSV, in `scan` and `inspect`, and only
+  about packages from npmjs. A package that only GitHub calls malware fails the scan, marked
+  `malware according to GitHub, not OSV`; its advisory has `"source": "github"` in the JSON
+  report. If the endpoint fails, or some packages come from another registry and are not asked
+  about, a warning says so.
 - Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
   `eval(await res.text())`) or builds code through `Function.constructor` counts as running
   downloaded code (`runtime-capability-added`, sufficient, first releases included).

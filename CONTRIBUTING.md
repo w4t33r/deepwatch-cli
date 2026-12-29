@@ -37,7 +37,7 @@ this repository's own lockfile with deepwatch before installing anything.
 | `src/main.ts` | arguments, exit codes, files written |
 | `src/scan.ts`, `src/inspect.ts` | the two main commands, which run the same checks |
 | `src/lockfile/` | one parser per format, the dependency graph, tampering checks |
-| `src/advisories/`, `src/intel/` | OSV, CVSS; CISA KEV and EPSS |
+| `src/advisories/`, `src/intel/` | OSV, npm's malware list, CVSS; CISA KEV and EPSS |
 | `src/registry/` | hijack signals from npm metadata, typosquats, dependency confusion |
 | `src/content/` | what suspicious tarballs contain |
 | `src/tiers.ts`, `src/score.ts`, `src/actions.ts` | what fails a scan, and the advice for it |

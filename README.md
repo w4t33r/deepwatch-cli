@@ -14,8 +14,8 @@ npx deepwatch-cli@0.5.2 scan
 Vulnerability scanners know what someone has already reported. A package taken over an hour
 ago has no advisory yet, so deepwatch also looks at the release itself:
 
-- **Known problems:** malware and vulnerabilities from OSV, rated by
-  [CVSS, EPSS and CISA KEV](#vulnerability-ratings).
+- **Known problems:** malware and vulnerabilities from OSV, and malware from npm's own
+  advisories, rated by [CVSS, EPSS and CISA KEV](#vulnerability-ratings).
 - **Hijacked releases:** a [new install script, another publisher, lost provenance](#hijack-signals)
   and more, compared with the version before.
 - **What is inside:** the [contents of suspicious tarballs](#package-contents), such as code that
@@ -159,10 +159,10 @@ with exit code `2` rather than risk a package going unread.
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](#code-scanning)) |
-| `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
+| `--offline` | KEV and EPSS from the cache only; OSV, npm's advisories and the registry are still queried |
 | `--no-content` | do not download suspicious tarballs to compare their contents |
 | `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default the user's cache folder (see [Data sources and cache](#data-sources-and-cache)) |
-| `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
+| `--osv-url <url>` | OSV API base, default `https://api.osv.dev`; npm's advisories are asked either way |
 
 Exit codes: `0` pass, `1` at least one finding meets `--fail-on`, `2` error (bad
 input, a service down, bad arguments): no verdict, never a silent pass.
@@ -196,7 +196,22 @@ the lowest score that GitHub's level stands for (HIGH is 7). An advisory that a 
 no number for is named in a warning. Malware (a `MAL-` advisory or CWE-506) has no rating
 and always fails, except with `--fail-on none`.
 
-OSV may list every version of a name as malware, npm's empty placeholder
+Malware is looked up in two places. OSV is asked about every registry package. npm's bulk
+advisory endpoint, which `npm audit` uses and which serves GitHub's advisories, is asked as
+well, because OSV copies those later and has withdrawn some that GitHub keeps. Only its malware
+is read. A package that only GitHub calls malware fails like any other malware, and the report
+says `malware according to GitHub, not OSV`. In the JSON report, that advisory has
+`"source": "github"`; an advisory without `source` comes from OSV.
+
+Only packages from npmjs are asked about there: not those from another registry, from a scope
+that `.npmrc` or `.yarnrc.yml` sends elsewhere, or with a URL that failed the [lockfile
+checks](#lockfile-checks). A lockfile without URLs (pnpm, Yarn 2+, Bun) does not say where a
+package comes from, so nothing is asked for it when another default registry is configured,
+when a registry setting cannot be read, or when npmjs does not have it. A warning says how many
+packages were not asked about because they come from another registry. If the endpoint fails or
+answers something unexpected, a warning says for how many packages only OSV was checked.
+
+OSV or GitHub may list every version of a name as malware, npm's empty placeholder
 (`fs@0.0.1-security`) included. deepwatch reads the tarball of such a version, and when it is
 npm's own and holds no code, a warning replaces the malware finding. Every copy in the
 lockfile has to come from npm's registry and have the hash of that tarball. It stays malware
@@ -430,7 +445,7 @@ versions published within 24 hours (a takeover often publishes several at once),
 and file count against the previous version, install scripts in full, dependencies
 added, removed or with a new range, the provenance repository and workflow of both
 versions, whether the publisher is a new npm account (the name is not shown), and any
-deprecation. Then the OSV advisories with their ratings, the hijack signals and, if it fails, what to do.
+deprecation. Then the advisories with their ratings, the hijack signals and, if it fails, what to do.
 
 Unlike a scan, these registry facts have no age limits, but the verdict and the exit code
 are the ones a scan would give, typosquatting and dependency confusion included (the
@@ -614,6 +629,7 @@ annotations and the step summary work without it.
 | Data | Source | Notes |
 | --- | --- | --- |
 | Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
+| Malware, second source | npm's bulk advisory endpoint (GitHub's advisories) | names and versions of packages from npmjs, up to 1,000 names per request; not cached |
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
@@ -639,6 +655,7 @@ deepwatch has no server of its own and sends no telemetry. A scan asks these ser
 | The registry each package was resolved from | the names and versions of its own packages: a `HEAD` request per tarball, at most once a day for versions older than the cooldown, and metadata for recent ones | removed versions, hijack signals |
 | The same registry | which versions looked suspicious: deepwatch downloads the tarball and the previous version's, unless you pass `--no-content` | package contents |
 | npmjs, about packages from a private registry | the name and version, and if npmjs does not have that version, the name again. A version that npmjs has too is not asked about again, unless `.npmrc` sends its scope to the private registry | dependency confusion |
+| npmjs, its bulk advisory endpoint | the names and versions of the packages from npmjs, on every scan, up to 1,000 names per request. Never a package from another registry or from a scope that `.npmrc` or `.yarnrc.yml` sends elsewhere | malware that OSV does not list |
 | CISA (or its GitHub mirror) and the EPSS host | nothing about your project: the same complete files for everyone, and only when an advisory has a CVE | exploited vulnerabilities, exploit probability |
 
 - pnpm, Yarn 2+ and Bun lockfiles usually do not say which registry a package came from, so
@@ -648,17 +665,18 @@ deepwatch has no server of its own and sends no telemetry. A scan asks these ser
   `.npmrc`. deepwatch reads only registry addresses from that file.
 - Dependencies from git, a folder or a plain URL are not looked up anywhere. A lockfile URL
   that is not what it should be (see [Lockfile checks](#lockfile-checks)) is never requested,
-  but OSV is still asked about that name and version.
+  but OSV is still asked about that name and version. npm's advisories are not.
 - `deepwatch inspect` asks the same services about its one package, and always reads that
   package's full metadata. `deepwatch update` only downloads the KEV and EPSS files.
 
 **`--offline` does not stop the requests about your packages.** It takes KEV and EPSS from
-the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV and
-the registries are still asked.
+the cache, and stops with exit code `2` when a scan needs them and they are not there. OSV,
+npm's advisories and the registries are still asked.
 
 **`--osv-url <url>`** sends all OSV requests to your own mirror instead, and nothing to
 `api.osv.dev`. The mirror has to answer `POST /v1/querybatch` and `GET /v1/vulns/{id}` the way
-OSV does. No option turns off the questions to npmjs about packages from a private registry.
+OSV does. npm's advisories are still asked, and no option turns off the questions to npmjs about
+packages from a private registry.
 
 ## Versions and releases
 

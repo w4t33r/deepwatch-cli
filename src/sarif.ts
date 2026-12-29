@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 
 import { actionFor } from './actions.ts';
 import { md, repoPath } from './github.ts';
-import { ratingText } from './report.ts';
+import { advisoryUrl, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
 import { isFailing, remaining, type FailOn, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
@@ -199,7 +199,7 @@ function advisoryRule(a: RatedAdvisory): Rule {
   const severity = a.malicious ? 10 : a.cvss?.score ?? (a.severity ? ADVISORY_SEVERITY[a.severity] : 5);
   const title = clean(a.summary ?? a.id, 200) || a.id;
   const cves = a.cves.length > 0 ? ` (${a.cves.join(', ')})` : '';
-  const helpUri = `https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`;
+  const helpUri = advisoryUrl(a);
   return rule(a.id, title, severity, helpUri, `${title}${cves}.`, ['security', a.malicious ? 'malware' : 'vulnerability', ...(a.kev ? ['cisa-kev'] : [])]);
 }
 

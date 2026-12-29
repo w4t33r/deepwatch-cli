@@ -135,7 +135,7 @@ async function queryBatch(
 
 const GHSA_LEVELS: ReadonlySet<string> = new Set(['LOW', 'MODERATE', 'HIGH', 'CRITICAL']);
 /** CWE-506: Embedded Malicious Code. GHSA marks hijacked and malicious packages with it. */
-const MALWARE_CWE = 'CWE-506';
+export const MALWARE_CWE = 'CWE-506';
 
 /** Normalize an OSV record; undefined if it is withdrawn. */
 export function parseAdvisory(raw: unknown): Advisory | undefined {

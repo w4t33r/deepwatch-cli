@@ -231,8 +231,13 @@ function hostOnly(base: string): string {
 export interface RegistryConfig {
   /** Base URLs, DEFAULT_REGISTRIES first. */
   registries: string[];
-  /** Scopes an .npmrc sends to a registry other than npmjs or yarnpkg, e.g. `@corp`. */
+  /** Scopes an .npmrc or .yarnrc.yml sends to a registry other than npmjs or yarnpkg, e.g. `@corp`. */
   privateScopes: string[];
+  /**
+   * Another registry than npmjs or yarnpkg is configured, and not for one scope only; or a
+   * setting could not be read, which leaves that open.
+   */
+  privateDefault: boolean;
   warnings: string[];
 }
 
@@ -251,16 +256,20 @@ export async function allowedRegistries(
   const warnings: string[] = [];
   const found = [...DEFAULT_REGISTRIES];
   const privateScopes = new Set<string>();
+  const isPrivate = (base: string) => !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'));
+  let privateDefault = false;
   for (const url of extra) {
     const base = normalizeBase(url);
     if (base === undefined) throw new InputError(`--registry must be an http(s) URL, got "${url}"`);
     found.push(base);
+    privateDefault ||= isPrivate(base);
   }
   const fromEnv = env['npm_config_registry'] ?? env['NPM_CONFIG_REGISTRY'];
   if (fromEnv) {
     const base = normalizeBase(fromEnv);
     if (base === undefined) warnings.push(`npm_config_registry is not an http(s) URL; ignored`);
     else found.push(base);
+    privateDefault ||= base === undefined || isPrivate(base);
   }
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
   const root = dirname(lockfile);
@@ -275,17 +284,23 @@ export async function allowedRegistries(
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         warnings.push(`cannot read ${file}: ${(err as Error).message}; its registries are not trusted`);
+        privateDefault = true;
       }
       continue;
     }
     const { urls, problems, scopes } = file.endsWith('.yarnrc.yml') ? yarnrcRegistries(text, env) : npmrcRegistries(text, env);
     for (const p of problems) warnings.push(`${file}: ${p}`);
+    if (problems.length > 0) privateDefault = true;
+    // `urls` has those of the scopes too: what is left without them is the default.
+    const defaults = [...urls];
     for (const { scope, url } of scopes) {
       const base = normalizeBase(url);
-      if (base !== undefined && !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'))) privateScopes.add(scope);
+      if (base === undefined || isPrivate(base)) privateScopes.add(scope);
+      defaults.splice(defaults.indexOf(url), 1);
     }
     for (const url of urls) {
       const base = normalizeBase(url);
+      if (defaults.includes(url) && (base === undefined || isPrivate(base))) privateDefault = true;
       // A variable's value may be a secret: only a value that the file itself spells out is shown.
       const literal = text.includes(url);
       if (base === undefined) warnings.push(`${file}: a registry is not an http(s) URL; ignored`);
@@ -305,7 +320,7 @@ export async function allowedRegistries(
   }
   // Yarn asks for an own setting before it uses http: here it does not make http fine.
   found.push(...[...named].map(([base, text]) => (text.endsWith('(.yarnrc.yml)') ? base.replace(/^http:/, 'https:') : base)));
-  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
+  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), privateDefault, warnings };
 }
 
 /**
