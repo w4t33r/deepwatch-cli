@@ -88,6 +88,21 @@ describe('analyzeContents', () => {
     assert.deepEqual(codes(gyp, undefined, { hasInstallScript: false }), ['manifest-mismatch +50']);
   });
 
+  it('knows an executable that only got a new version number in its name, one for one', () => {
+    const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 1, 2]);
+    const pe = new Uint8Array([0x4d, 0x5a, ...new Array(100).fill(0)]);
+    const pack = (version: string, files: Record<string, Uint8Array>) => contents(version, { 'package.json': pkgJson(), ...files });
+    const before = pack('1.0.0', { 'lib/x-1.0.0.node': elf, 'lib/libvips.so.8.18.7': elf });
+    const run = (files: Record<string, Uint8Array>) => codes(pack('1.0.1', files), before);
+    assert.deepEqual(run({ 'lib/x-1.0.1.node': elf, 'lib/libvips.so.8.18.8': elf }), []);
+    const flagged = ['new-binary +25'];
+    assert.deepEqual(run({ 'lib/x-1.0.0.node': elf, 'lib/x-1.0.1.node': elf }), flagged, 'next to the old one');
+    assert.deepEqual(run({ 'lib/x-1.0.1.node': elf, 'lib/x-1.0.2.node': elf }), flagged, 'two in place of one');
+    assert.deepEqual(run({ 'lib/y-1.0.1.node': elf }), flagged, 'another name');
+    assert.deepEqual(run({ 'bin/x-1.0.1.node': elf }), flagged, 'another folder');
+    assert.deepEqual(run({ 'lib/x-1.0.1.node': pe }), flagged, 'another kind of program');
+  });
+
   it('flags newly obfuscated files and new executables, not ones that were there before', () => {
     const elf = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 1, 2]);
     const before = contents('1.0.0', { 'package.json': pkgJson(), 'vendor.js': OBFUSCATED, 'bin/old': elf });
