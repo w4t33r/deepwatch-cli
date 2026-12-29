@@ -131,7 +131,7 @@ logs (`FORCE_COLOR=0` turns them off).
 
 | Lockfile | Versions | Dev / optional |
 | --- | --- | --- |
-| `package-lock.json`, `npm-shrinkwrap.json` | lockfileVersion 2 and 3 (npm 7+) | from the lockfile |
+| `package-lock.json`, `npm-shrinkwrap.json` | lockfileVersion 2 and 3 (npm 7+), 4 (npm 12, with patches or manifest extensions) | from the lockfile |
 | `pnpm-lock.yaml` | lockfileVersion 9 (pnpm 9+) and 6 (pnpm 8) | from the graph (9), from the lockfile (6) |
 | `yarn.lock` | Yarn 1 and Yarn 2+ | not recorded: all treated as production, with a warning |
 | `bun.lock` | lockfileVersion 0-3 (Bun 1.2+) | from the graph |

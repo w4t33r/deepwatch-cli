@@ -39,16 +39,22 @@ export function parseLockfile(path: string, text: string): ParsedLockfile {
   );
 }
 
-/** With a warning when no package has an integrity hash: nothing then ties the names to their contents. */
+/**
+ * With a warning when no package has an integrity hash, as nothing then ties the names to their
+ * contents, and one for packages that a patch changes: the scan reads what the registry has.
+ */
 function hashed(lock: LockfileData): ParsedLockfile {
   const entries = lock.entries.filter((e) => e.source === 'registry' && !e.bundled);
   const bare = entries.length > 0 && entries.every((e) => e.integrity === undefined && !/#[0-9a-f]{40}$/.test(e.resolved ?? ''));
-  return {
-    ...lock,
-    warnings: bare
-      ? ['no package in the lockfile has an integrity hash, so nothing notices when a registry serves other contents; reinstall to record them']
-      : [],
-  };
+  const warnings: string[] = [];
+  if (bare) {
+    warnings.push('no package in the lockfile has an integrity hash, so nothing notices when a registry serves other contents; reinstall to record them');
+  }
+  const patched = lock.patched ?? [];
+  if (patched.length > 0) {
+    warnings.push(`${patched.length} package(s) are changed by a patch of the project, which was not checked, review the files: ${patched.join(', ')}`);
+  }
+  return { ...lock, warnings };
 }
 
 /** Fail early, before reading the file, on a lockfile format deepwatch cannot parse. */
