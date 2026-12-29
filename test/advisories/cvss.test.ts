@@ -47,7 +47,10 @@ describe('cvssOf', () => {
 it('bestCvss takes the newest version that can be read', () => {
   const v3 = 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H';
   const v4 = 'CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N';
-  assert.deepEqual(bestCvss([v3, v4]), { score: 8.2, version: '4.0', vector: v4 });
+  assert.deepEqual(bestCvss([v3, v4]), { score: 8.2, version: '4.0', nomenclature: 'CVSS-B', vector: v4 });
+  assert.equal(cvssOf(`${v4}/E:P`)?.nomenclature, 'CVSS-BT', 'with the threat metric');
+  assert.equal(cvssOf(`${v4}/E:X`)?.nomenclature, 'CVSS-B', 'not defined');
+  assert.equal(cvssOf(v3)?.nomenclature, undefined, 'only 4.0 has these names');
   assert.equal(bestCvss([v3, 'CVSS:4.0/AV:N'])?.score, 9.8);
   assert.equal(bestCvss([]), undefined);
 });
