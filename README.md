@@ -152,7 +152,7 @@ with exit code `2` rather than risk a package going unread.
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
-| `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
+| `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` and `.yarnrc.yml` settings; repeatable |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
 | `--verbose` | list every finding, with its advisories and signals |
 | `--json <file>` | full report; `-` prints it to stdout |
@@ -409,8 +409,11 @@ The JSON report gives every signal a stable `code`, such as `lockfile-url-mismat
 
 Configured registries are npmjs and yarnpkg; the `registry` and `@scope:registry`
 settings of the `.npmrc` next to the lockfile and of the user config npm reads
-(`$npm_config_userconfig`, which npm and npx set); `$npm_config_registry`; and every
-`--registry <url>`. On npmjs and yarnpkg a tarball path must be exactly
+(`$npm_config_userconfig`, which npm and npx set); for a `yarn.lock`, `npmRegistryServer`
+in the `.yarnrc.yml` next to it, also under `npmScopes`; `$npm_config_registry`; and every
+`--registry <url>`. A registry that only a file of the project names is trusted with a
+warning, because a change to the lockfile can change that file as well; `--registry <url>`
+confirms it. On npmjs and yarnpkg a tarball path must be exactly
 `<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.

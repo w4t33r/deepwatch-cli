@@ -323,11 +323,38 @@ describe('allowedRegistries', () => {
       ...DEFAULT_REGISTRIES,
       'https://flag.example/',
       'https://env.example/',
-      'https://project.example/npm/',
       'https://npm.pkg.github.com/',
+      'https://project.example/npm/',
     ]);
-    assert.deepEqual(got.warnings, [`${join(dir, '.npmrc')}: registry "not a url" is not an http(s) URL; ignored`]);
+    assert.equal(got.warnings[0], `${join(dir, '.npmrc')}: registry "not a url" is not an http(s) URL; ignored`);
+    assert.match(got.warnings[1] ?? '', /only because a file of the project names it: https:\/\/project\.example\/npm\/ \(\.npmrc\);/);
+    assert.equal(got.warnings.length, 2);
     assert.deepEqual(got.privateScopes, ['@acme']);
+  });
+
+  it('reads .yarnrc.yml for a yarn.lock, and warns about registries only the project names', async () => {
+    const dir = await tempDir();
+    const yarnrc = (text: string) => writeFile(join(dir, '.yarnrc.yml'), text);
+    const read = (file: string, extra: string[] = [], env = {}) => allowedRegistries(join(dir, file), extra, env);
+    await yarnrc("npmRegistryServer: 'https://${HOST:-a.example}'\nnpmScopes:\n  jsr:\n    npmRegistryServer: 'https://npm.jsr.io'\n");
+    const got = await read('yarn.lock');
+    assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://a.example/', 'https://npm.jsr.io/']);
+    assert.deepEqual(got.privateScopes, ['@jsr']);
+    assert.equal(got.warnings.length, 1);
+    assert.match(got.warnings[0] ?? '', /names it: https:\/\/a\.example\/ \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
+    assert.deepEqual((await read('yarn.lock', ['https://a.example', 'https://npm.jsr.io/'])).warnings, [], 'confirmed');
+    const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
+    assert.ok(secret.registries.includes('https://secret.example/'));
+    assert.match(secret.warnings.join(), /names it: one set by a variable \(\.yarnrc\.yml\);/);
+    assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], warnings: [] }, 'npm does not read it');
+    await yarnrc("npmRegistryServer: 'https://registry.npmjs.org'\n");
+    assert.deepEqual((await read('yarn.lock')).warnings, []);
+    for (const [text, warning] of [["npmRegistryServer: '${NONE}'", /uses \$\{NONE\}, which is not set/], ['npmRegistryServer: *a', /its registries are not trusted/]] as const) {
+      await yarnrc(text);
+      const bad = await read('yarn.lock');
+      assert.deepEqual(bad.registries, DEFAULT_REGISTRIES);
+      assert.match(bad.warnings.join(), warning);
+    }
   });
 
   it('warns about an .npmrc it cannot read, and rejects a bad --registry', async () => {

@@ -64,7 +64,7 @@ Options for scan:
                          none      never
   --cooldown <hours>   a release younger than this counts as fresh. Default: 72
   --registry <url>     a registry lockfile URLs may point to, besides npmjs and
-                       the .npmrc next to the lockfile (repeatable)
+                       the project's .npmrc or .yarnrc.yml (repeatable)
   --allowlist <file>   accepted risk: findings listed there with a reason and a last
                        day do not fail the scan (malware always does)
   --verbose            list every finding, with its advisories and signals

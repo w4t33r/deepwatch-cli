@@ -1,11 +1,12 @@
 import { glob, readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { DirectEntry, Entry, LockfileData } from './collect.ts';
 import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
+import { parseYaml } from './yaml.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -262,8 +263,12 @@ export async function allowedRegistries(
     else found.push(base);
   }
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
-  const files = [join(dirname(lockfile), '.npmrc'), ...(userconfig ? [userconfig] : [])];
-  for (const file of new Set(files)) {
+  const root = dirname(lockfile);
+  const own = [join(root, '.npmrc'), ...(basename(lockfile) === 'yarn.lock' ? [join(root, '.yarnrc.yml')] : [])]
+    .filter((file) => file !== userconfig);
+  /** Registries the project's own files name, with that file. */
+  const named = new Map<string, string>();
+  for (const file of [...own, ...(userconfig ? [userconfig] : [])]) {
     let text: string;
     try {
       text = await readFile(file, 'utf8');
@@ -273,7 +278,7 @@ export async function allowedRegistries(
       }
       continue;
     }
-    const { urls, problems, scopes } = npmrcRegistries(text, env);
+    const { urls, problems, scopes } = file.endsWith('.yarnrc.yml') ? yarnrcRegistries(text, env) : npmrcRegistries(text, env);
     for (const p of problems) warnings.push(`${file}: ${p}`);
     for (const { scope, url } of scopes) {
       const base = normalizeBase(url);
@@ -282,9 +287,22 @@ export async function allowedRegistries(
     for (const url of urls) {
       const base = normalizeBase(url);
       if (base === undefined) warnings.push(`${file}: registry "${clean(url, 80)}" is not an http(s) URL; ignored`);
-      else found.push(base);
+      else if (!own.includes(file)) found.push(base);
+      else if (!named.has(base)) {
+        // A variable's value may be a secret: only what the file itself says is shown.
+        named.set(base, `${text.includes(new URL(base).host) ? base : 'one set by a variable'} (${basename(file)})`);
+      }
     }
   }
+  // Whoever can change the lockfile can change these files too.
+  const unconfirmed = [...named].filter(([base]) => !found.includes(base)).map(([, text]) => text);
+  if (unconfirmed.length > 0) {
+    warnings.push(
+      `trusted as a registry only because a file of the project names it: ${unconfirmed.join(', ')}; ` +
+        'make sure that it is yours, --registry <url> or your own npm settings confirm it',
+    );
+  }
+  found.push(...named.keys());
   return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
 }
 
@@ -318,6 +336,42 @@ export function npmrcRegistries(
     }
   });
   return { urls, problems, scopes };
+}
+
+/**
+ * The `npmRegistryServer` of a .yarnrc.yml and of its `npmScopes`, with `${VAR}`,
+ * `${VAR-default}` and `${VAR:-default}` expanded the way Yarn 2+ does.
+ */
+export function yarnrcRegistries(text: string, env: Env): ReturnType<typeof npmrcRegistries> {
+  const out: ReturnType<typeof npmrcRegistries> = { urls: [], problems: [], scopes: [] };
+  if (!text.includes('npmRegistryServer')) return out;
+  let doc: unknown;
+  try {
+    doc = parseYaml(text);
+  } catch (err) {
+    out.problems.push(`${(err as Error).message}; its registries are not trusted`);
+    return out;
+  }
+  const add = (settings: unknown, scope?: string) => {
+    const raw = isObject(settings) ? settings['npmRegistryServer'] : undefined;
+    if (typeof raw !== 'string') return;
+    let missing: string | undefined;
+    const url = raw.replace(/\$\{(\w+)(?:(:)?-([^}]*))?\}/g, (_, name: string, colon?: string, fallback?: string) => {
+      const v = env[name];
+      if (v !== undefined && (v !== '' || colon === undefined)) return v;
+      if (fallback === undefined && v === undefined) missing ??= name;
+      return fallback ?? '';
+    });
+    if (missing !== undefined) out.problems.push(`npmRegistryServer uses \${${missing}}, which is not set; ignored`);
+    else {
+      out.urls.push(url);
+      if (scope !== undefined) out.scopes.push({ scope: `@${scope.toLowerCase()}`, url });
+    }
+  };
+  add(doc);
+  const scopes = isObject(doc) ? doc['npmScopes'] : undefined;
+  for (const [scope, settings] of Object.entries(isObject(scopes) ? scopes : {})) add(settings, scope);
+  return out;
 }
 
 /** Workspace folders read at most: the patterns come from the repository being checked. */

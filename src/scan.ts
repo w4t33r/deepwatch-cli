@@ -96,7 +96,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
       'some lockfile URLs point to registries deepwatch was not told about; if you use one, ' +
-        'pass --registry <url> or set registry in the .npmrc next to the lockfile',
+        'pass --registry <url> or set registry in the .npmrc next to the lockfile (Yarn 2+: npmRegistryServer in .yarnrc.yml)',
     );
   }
   // Offline, and for versions of any age. pnpm and Yarn 1 do not record the commands:
