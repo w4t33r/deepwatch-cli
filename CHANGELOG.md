@@ -7,6 +7,14 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Security
+
+- With a `package.json` next to the lockfile, only the URLs, git repositories and aliases that
+  the project's `package.json` files, overrides and catalogs name count as asked for. What the
+  lockfile repeats of them is no longer trusted: not every package manager checks it.
+- `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
+  because npm installs from that one.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

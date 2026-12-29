@@ -299,6 +299,12 @@ describe('findLockfile', () => {
     await assert.rejects(lockfileAt(await dirWith('package.json')), /no lockfile/);
   });
 
+  it('refuses a package-lock.json that npm ignores for an npm-shrinkwrap.json', async () => {
+    const dir = await dirWith('package-lock.json', 'npm-shrinkwrap.json');
+    await assert.rejects(lockfileAt(join(dir, 'package-lock.json')), /npm installs from .*npm-shrinkwrap\.json/);
+    assert.equal(await lockfileAt(join(dir, 'npm-shrinkwrap.json')), join(dir, 'npm-shrinkwrap.json'));
+  });
+
   it('refuses to guess between package managers, or when there is none', async () => {
     await assert.rejects(findLockfile(await dirWith('package-lock.json', 'yarn.lock')), /several lockfiles/);
     await assert.rejects(findLockfile(await dirWith('package.json')), /no lockfile/);

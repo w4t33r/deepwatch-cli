@@ -415,14 +415,15 @@ settings of the `.npmrc` next to the lockfile and of the user config npm reads
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.
 
-What the project asks for comes from the lockfile's root and workspaces (npm, pnpm, Bun,
-Yarn 2+) and from the `package.json` next to the lockfile, its `workspaces`, `overrides`
-and `resolutions`: a frozen install checks those against `package.json`. It does not
-check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git repository or
-a tarball that an edited entry points to, and every one of them, npm 12, pnpm 12 and
-Yarn 4 included, installs another package under the name of the one asked for. The
-dependency specs that a dependency's entry claims are only written in the lockfile, so
-they are not trusted: a registry package that depends on a plain URL is flagged too,
+What the project asks for comes from the `package.json` next to the lockfile and those of
+its workspaces, with their `overrides` and `resolutions`, and from the overrides and
+catalogs in `pnpm-workspace.yaml` and `.yarnrc.yml`. A lockfile repeats these specs, but
+not every package manager compares the two, so the copy counts only when there is no
+`package.json` next to the lockfile. Nor do they check that the entry matches: npm 11,
+pnpm 9, Yarn 1 and Bun install a git repository or a tarball that an edited entry points
+to, and every one of them, npm 12, pnpm 12 and Yarn 4 included, installs another package
+under the name of the one asked for. The dependency specs that a dependency's entry
+claims are only written in the lockfile, so they are not trusted: a registry package that depends on a plain URL is flagged too,
 which is also how some malware fetches its payload from outside the registry.
 
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the

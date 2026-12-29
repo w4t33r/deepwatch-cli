@@ -4,8 +4,9 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
-import type { DirectEntry, Entry } from './collect.ts';
+import type { DirectEntry, Entry, LockfileData } from './collect.ts';
 import { isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
+import { parseYaml } from './yaml.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -323,26 +324,37 @@ export function npmrcRegistries(
 /** Workspace folders read at most: the patterns come from the repository being checked. */
 const MAX_WORKSPACES = 1000;
 
+export interface ManifestDeps {
+  /** Whether there is a readable package.json next to the lockfile. */
+  found: boolean;
+  specs: string[];
+  /** Real names behind npm aliases. */
+  names: string[];
+  /** `folder` is relative to the lockfile, `` for the root. */
+  pairs: Array<{ folder: string; name: string; spec: string }>;
+}
+
 /**
- * Dependency specs and names (real names behind npm aliases) of the package.json next to
- * the lockfile and of its `workspaces`, plus the specs of its overrides and resolutions.
- * Yarn 1 records none of these itself. No package.json gives none; one that cannot be read
- * gives none and a warning.
+ * Dependency specs and names of the package.json next to the lockfile, of its `workspaces`
+ * and of the `folders` the lockfile lists, plus the specs of overrides, resolutions and
+ * catalogs. No package.json gives none; one that cannot be read gives none and a warning.
  */
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
-): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }> }> {
+  folders: readonly string[] = [],
+): Promise<ManifestDeps> {
   const root = dirname(lockfile);
-  const out = { specs: [] as string[], names: [] as string[], pairs: [] as Array<{ name: string; spec: string }> };
+  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [] };
   const manifest = await readManifest(join(root, 'package.json'), warnings);
   if (!manifest) return out;
-  const manifests = [manifest];
-  for (const file of await workspaceManifests(root, manifest['workspaces'], warnings)) {
-    const workspace = await readManifest(file, warnings);
-    if (workspace) manifests.push(workspace);
+  out.found = true;
+  const manifests: Array<[string, Record<string, unknown>]> = [['', manifest]];
+  for (const folder of await workspaceFolders(root, manifest['workspaces'], folders, warnings)) {
+    const workspace = await readManifest(join(root, folder, 'package.json'), warnings);
+    if (workspace) manifests.push([folder, workspace]);
   }
-  for (const m of manifests) {
+  for (const [folder, m] of manifests) {
     for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
       const deps = m[field];
       if (!isObject(deps)) continue;
@@ -350,15 +362,57 @@ export async function manifestDeps(
         if (typeof spec !== 'string') continue;
         out.specs.push(spec);
         out.names.push(realName(name, spec));
-        out.pairs.push({ name, spec });
+        out.pairs.push({ folder, name, spec });
       }
     }
   }
   const pnpm = manifest['pnpm'];
-  for (const forced of [manifest['overrides'], manifest['resolutions'], isObject(pnpm) ? pnpm['overrides'] : undefined]) {
-    out.specs.push(...nestedStrings(forced));
+  const workspaces = isObject(manifest['workspaces']) ? manifest['workspaces'] : {};
+  const forced = [
+    manifest['overrides'], manifest['resolutions'], isObject(pnpm) ? pnpm['overrides'] : undefined,
+    manifest['catalog'], manifest['catalogs'], workspaces['catalog'], workspaces['catalogs'],
+  ];
+  for (const file of ['pnpm-workspace.yaml', '.yarnrc.yml']) {
+    const settings = await readSettings(join(root, file), warnings);
+    forced.push(settings['overrides'], settings['catalog'], settings['catalogs']);
   }
+  for (const value of forced) out.specs.push(...nestedStrings(value));
   return out;
+}
+
+/**
+ * The project's own specs, and what the lockfile installs for them. From the package.json
+ * files whenever there is one: the lockfile only repeats them, and npm, pnpm and Bun do not
+ * all notice when it says something else or lists folders that do not exist.
+ */
+export function projectDeps(
+  lock: Pick<LockfileData, 'specs' | 'direct' | 'installed'>,
+  manifest: ManifestDeps,
+): { specs: Set<string>; direct: DirectEntry[] } {
+  if (!manifest.found) return { specs: lock.specs, direct: lock.direct };
+  const { installed } = lock;
+  const direct = installed
+    ? manifest.pairs.flatMap(({ folder, name, spec }) => {
+        const to = installed(folder, name);
+        return to === undefined ? [] : [{ name, spec, to }];
+      })
+    : lock.direct;
+  return { specs: new Set(manifest.specs), direct };
+}
+
+/** Settings of pnpm or Yarn that can hold dependency specs; none and a warning if unreadable. */
+async function readSettings(file: string, warnings: string[]): Promise<Record<string, unknown>> {
+  try {
+    const text = await readFile(file, 'utf8');
+    if (!/^(?:overrides|catalogs?):/m.test(text)) return {};
+    const doc: unknown = parseYaml(text, file);
+    return isObject(doc) ? doc : {};
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnings.push(`cannot read ${file}: ${(err as Error).message}; URLs in its overrides and catalogs are not known`);
+    }
+    return {};
+  }
 }
 
 async function readManifest(file: string, warnings: string[]): Promise<Record<string, unknown> | undefined> {
@@ -373,24 +427,40 @@ async function readManifest(file: string, warnings: string[]): Promise<Record<st
   }
 }
 
-/** The package.json files of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1), below `root` only. */
-async function workspaceManifests(root: string, workspaces: unknown, warnings: string[]): Promise<string[]> {
+/**
+ * The folders of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1) and those the
+ * lockfile lists (pnpm keeps the patterns elsewhere), below `root` only.
+ */
+async function workspaceFolders(
+  root: string,
+  workspaces: unknown,
+  listed: readonly string[],
+  warnings: string[],
+): Promise<string[]> {
   const list = isObject(workspaces) ? workspaces['packages'] : workspaces;
+  const below = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..');
   const patterns = (Array.isArray(list) ? list : []).filter(
-    (p): p is string => typeof p === 'string' && !p.startsWith('!') && !isAbsolute(p) && !p.split(/[\\/]/).includes('..'),
+    (p): p is string => typeof p === 'string' && !p.startsWith('!') && below(p),
   );
   const found = new Set<string>();
   const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
   for (const pattern of patterns) {
     for await (const file of glob(`${pattern.replace(/\/+$/, '')}/package.json`, { cwd: root, exclude: skip })) {
-      if (found.size >= MAX_WORKSPACES) {
-        warnings.push(`more than ${MAX_WORKSPACES} workspace folders: the rest were not read`);
-        return [...found];
-      }
-      found.add(join(root, file));
+      if (found.size >= MAX_WORKSPACES) return tooMany(found, warnings);
+      found.add(dirname(file).replaceAll('\\', '/'));
     }
   }
+  for (const folder of listed) {
+    if (folder === '' || !below(folder) || skip(folder)) continue;
+    if (!found.has(folder) && found.size >= MAX_WORKSPACES) return tooMany(found, warnings);
+    found.add(folder);
+  }
   return [...found].sort();
+}
+
+function tooMany(found: ReadonlySet<string>, warnings: string[]): string[] {
+  warnings.push(`more than ${MAX_WORKSPACES} workspace folders: the rest were not read`);
+  return [...found];
 }
 
 /** Every string in nested objects: npm overrides nest by dependent. */

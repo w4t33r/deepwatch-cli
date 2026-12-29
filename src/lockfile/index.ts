@@ -1,5 +1,5 @@
 import { readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { readBunLockfile } from './bun.ts';
@@ -54,7 +54,14 @@ export function rejectUnreadable(path: string): void {
 export async function lockfileAt(path: string): Promise<string> {
   // A path that does not exist is left to the reader, whose error names it.
   const info = await stat(path).catch(() => undefined);
-  return info?.isDirectory() ? findLockfile(path) : path;
+  if (info?.isDirectory()) return findLockfile(path);
+  if (info && basename(path) === 'package-lock.json') {
+    const shrinkwrap = join(dirname(path), 'npm-shrinkwrap.json');
+    if (await stat(shrinkwrap).catch(() => undefined)) {
+      throw new InputError(`npm installs from ${shrinkwrap}, not from the package-lock.json next to it: scan that file, or delete it`);
+    }
+  }
+  return path;
 }
 
 /**
