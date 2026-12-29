@@ -178,7 +178,9 @@ summed into a number of our own, because they answer different questions:
 | [KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (CISA) | Do attackers already use it? | `in CISA KEV since ...` |
 
 The CVSS score is computed from the advisory's vector: the base score for 3.0 and 3.1, and
-for 4.0 with its threat metric, as GitHub does. With both, 4.0 counts. A package shows the
+for 4.0 with its threat metric, as GitHub does. A 4.0 score is shown under the name the standard
+gives it: `CVSS-B` for the base score, `CVSS-BT` when the vector has the threat metric (in the
+JSON as `nomenclature`). With both, 4.0 counts. A package shows the
 highest CVSS and the highest EPSS of its advisories, which may come from different ones;
 `--verbose` and the JSON report list each advisory.
 

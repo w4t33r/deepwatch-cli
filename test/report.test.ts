@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 
-import { cvssText, percent, ratingText, renderCsv, summaryLine } from '../src/report.ts';
+import { cvssText, percent, ratingText, renderCsv, summaryLine, topCvssText } from '../src/report.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding, RatedAdvisory } from '../src/score.ts';
 
@@ -81,6 +81,11 @@ it('rates an advisory by its CVSS, EPSS and KEV, and names what is missing', () 
     rate({ cvss: cvss(10), epss: { epss: 0.94, percentile: 1 }, epssDelta30d: 0.1, kev: { cve: 'C', dateAdded: '2025-12-05', knownRansomware: true } }),
     'CVSS 10.0 CRITICAL, EPSS 94% (up from 84% in 30 days), in CISA KEV since 2025-12-05, used by ransomware',
   );
+  assert.equal(rate({ cvss: { score: 9.3, version: '4.0', nomenclature: 'CVSS-B', vector: '' } }), 'CVSS-B 9.3 CRITICAL, no EPSS score');
+  const v4 = { id: 'a', cves: [], malicious: false, cvss: { score: 8.1, version: '4.0' as const, nomenclature: 'CVSS-BT' as const, vector: '' } };
+  const v3 = { id: 'b', cves: [], malicious: false, cvss: cvss(7.5) };
+  assert.equal(topCvssText(finding({ cvss: 8.1, advisories: [v3, v4] })), 'CVSS-BT 8.1 HIGH', 'the name of the advisory with that score');
+  assert.equal(topCvssText(finding({})), undefined);
   assert.equal(rate({ severity: 'MODERATE' }), 'MODERATE (no CVSS score), no EPSS score');
   assert.equal(rate({}), 'no CVSS score, no EPSS score');
   assert.equal(rate({ malicious: true, severity: 'CRITICAL' }), 'malware');

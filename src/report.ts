@@ -92,7 +92,7 @@ export function ratingText(a: RatedAdvisory): string {
   if (a.malicious) return 'malware';
   const delta = a.epssDelta30d ?? 0;
   return [
-    a.cvss ? cvssText(a.cvss.score) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
+    a.cvss ? cvssText(a.cvss.score, a.cvss.nomenclature) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
     a.epss
       ? `EPSS ${percent(a.epss.epss)}${delta >= EPSS_RISING ? ` (up from ${percent(a.epss.epss - delta)} in 30 days)` : ''}`
       : 'no EPSS score',
@@ -100,10 +100,16 @@ export function ratingText(a: RatedAdvisory): string {
   ].join(', ');
 }
 
-/** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number. */
-export function cvssText(score: number): string {
+/** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number; `CVSS-B 9.3 CRITICAL` for 4.0. */
+export function cvssText(score: number, name = 'CVSS'): string {
   const word = score >= 9 ? 'CRITICAL' : score >= 7 ? 'HIGH' : score >= 4 ? 'MEDIUM' : score > 0 ? 'LOW' : 'NONE';
-  return `CVSS ${score.toFixed(1)} ${word}`;
+  return `${name} ${score.toFixed(1)} ${word}`;
+}
+
+/** The highest CVSS score of a finding, named like the advisory it comes from. */
+export function topCvssText(f: Finding): string | undefined {
+  if (f.cvss === undefined) return undefined;
+  return cvssText(f.cvss, f.advisories.find((a) => a.cvss?.score === f.cvss)?.cvss?.nomenclature);
 }
 
 /** A probability from 0 to 1 as `0.12%` or `94%`. */
@@ -118,7 +124,7 @@ export function badge(f: Finding): string {
   return [
     ...(f.malicious ? ['malware'] : []),
     ...(f.kev ? ['in CISA KEV'] : []),
-    ...(f.malicious ? [] : f.cvss !== undefined ? [cvssText(f.cvss)] : level ? [level] : f.advisories.length > 0 ? ['vulnerable'] : []),
+    ...(f.malicious ? [] : f.cvss !== undefined ? [topCvssText(f) as string] : level ? [level] : f.advisories.length > 0 ? ['vulnerable'] : []),
     ...(f.hijackScore > 0 ? [`hijack score ${f.hijackScore}`] : []),
   ].join(', ') || 'nothing found';
 }

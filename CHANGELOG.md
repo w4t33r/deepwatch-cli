@@ -7,6 +7,11 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Changed
+
+- A CVSS 4.0 score is shown as `CVSS-B` or, with the threat metric, `CVSS-BT`, as the standard
+  asks. The JSON has it as `nomenclature` in `cvss`. The scores and `--fail-on cvss:` are the same.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
