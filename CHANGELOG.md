@@ -9,9 +9,55 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ### Fixed
 
-- A `.claude/settings*.json` in the package's own folder that only lists permissions, which people publish by mistake, no
-  longer counts as settings that run commands (`runtime-capability-added`). A hook added to
-  such a file that an earlier version already had is now reported.
+- A `.claude/settings*.json` in the package's own folder that only lists permissions, which
+  people publish by mistake, no longer counts as settings that run commands
+  (`runtime-capability-added`). A hook added to such a file that an earlier version already
+  had is now reported, and so are settings in a folder written with other capitals.
+
+## [0.5.2] - 2026-12-29
+
+### Security
+
+- `pnpm-lock.yaml` and `yarn.lock` are refused (exit 2) when they use YAML that deepwatch would
+  read differently than pnpm and Yarn do. Package managers do not write such files.
+- Lockfile entries are read the way the package manager installs them. Several forms that
+  package managers accept but do not write themselves made a scan look at another version or URL
+  than the one installed. They are now checked as installed, or refused (exit 2).
+- With a `package.json` next to the lockfile, only the URLs, git repositories and aliases that
+  the project's `package.json` files, overrides and catalogs name count as asked for. What the
+  lockfile repeats of them is no longer trusted: not every package manager checks it.
+- `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
+  because npm installs from that one.
+- Warnings no longer print values from `.npmrc` or an unreadable `package.json`: a registry
+  setting that is not a URL was shown with its variables filled in, which could put a token
+  into a CI log.
+
+### Added
+
+- Warnings for what a scan does not check: folders installed as packages (`file:vendor/x`, npm
+  links that are not workspaces), and a lockfile in which no package has an integrity hash.
+- A warning that names the registries trusted only because the project's own `.npmrc` or
+  `.yarnrc.yml` lists them. `--registry <url>` confirms one.
+- For a `yarn.lock`, the registries in the `.yarnrc.yml` next to it (`npmRegistryServer`,
+  also under `npmScopes`) are configured registries, as those in `.npmrc` are. A package of
+  such a scope that is on npmjs too now gets `public-name-clash`.
+
+### Changed
+
+- `lockfile-name-mismatch` covers every entry of a `yarn.lock`, not only direct dependencies.
+- A package that Yarn 2+ patches is checked under its own name, also when it is installed under
+  another one (`typescript` as a patched `@typescript/typescript6`).
+
+### Fixed
+
+- The advice for a version removed from npm no longer states that every machine with it is
+  compromised when no advisory calls it malware: authors withdraw broken releases too. It
+  still fails the scan. The advice for a new install script no longer says that it ran.
+
+### Known limits
+
+- `pnpm-lock.yaml` with `lockfileVersion` 13, which pnpm 12 writes only when asked to, is
+  still refused (exit 2). Support is planned for 0.6.0.
 
 ## [0.5.1] - 2026-12-29
 
@@ -255,7 +301,8 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/w4t33r/deepwatch-cli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.3.0...v0.4.0
