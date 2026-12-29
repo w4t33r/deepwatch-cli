@@ -50,6 +50,8 @@ describe('isEmptyPackage', () => {
       ['another version', tgz(files({ version: '1.0.0' }))],
       ['a code file', tgz({ ...files(), 'index.js': '' })],
       ['a build file', tgz({ 'package.json': manifest(), 'binding.gyp': '{}' })],
+      ['a second package.json', gzipSync(Buffer.concat([entries, tar({ 'package.json': manifest({ scripts: { postinstall: 'node x' } }) })]))],
+      ['a second package.json instead of the README', gzipSync(Buffer.concat([tar({ 'package.json': manifest() }).subarray(0, -1024), tar({ 'package.json': manifest() })]))],
       ['no README', tgz({ 'package.json': manifest() })],
       ['no JSON', tgz({ 'package.json': 'x', 'README.md': README })],
       ['a link', gzipSync(Buffer.concat([entries, header('package/index.js', 0, '2'), Buffer.alloc(1024)]))],
