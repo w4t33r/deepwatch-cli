@@ -1,5 +1,22 @@
+import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { realName } from './spec.ts';
+
+/** `sha512-<base64>`, with or without options (`?...`). */
+const HASH = /^(?:sha512|sha384|sha256|sha1|md5)-[A-Za-z0-9+/]+={0,2}(?:\?\S*)?$/;
+
+/**
+ * The integrity an entry records, or undefined when it has none. Installers skip a hash they
+ * cannot read, and with no other they install unverified: one that holds nothing to compare
+ * with is an error. `where` names the entry.
+ */
+export function readIntegrity(value: unknown, where: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim().split(/\s+/).some((h) => HASH.test(h))) {
+    throw new InputError(`${where} has an integrity that is no hash`);
+  }
+  return value;
+}
 
 export interface Entry {
   name: string;

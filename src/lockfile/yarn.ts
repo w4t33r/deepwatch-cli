@@ -1,7 +1,7 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
-import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
 import { isGitSpec, isRegistrySpec, realName, splitNameSpec } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
@@ -57,7 +57,7 @@ function parseClassic(text: string): LockfileData {
       const spec = splitNameSpec(text);
       if (spec) out.directEntry(spec.name, spec.spec, path);
     }
-    const integrity = entry.fields.get('integrity');
+    const integrity = readIntegrity(entry.fields.get('integrity'), `yarn.lock: line ${entry.line}: "${first}"`);
     out.add({
       name,
       version,

@@ -1,7 +1,7 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
-import { PackageCollector, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
 import { isGitSpec, splitNameSpec } from './spec.ts';
 
@@ -108,7 +108,7 @@ export function readBunLockfile(text: string): LockfileData {
     const r = reach.get(key) ?? { dev: false, optional: false };
     // Empty for npmjs, else the tarball's URL, whatever it ends in.
     const url = typeof tuple[1] === 'string' ? tuple[1] : '';
-    const integrity = typeof tuple[3] === 'string' ? tuple[3] : undefined;
+    const integrity = readIntegrity(kind === 'registry' ? tuple[3] : undefined, `bun.lock: package "${key}"`);
     const bin = binCommands(id.name, tupleInfo(tuple)['bin']);
     out.add({
       name: id.name,

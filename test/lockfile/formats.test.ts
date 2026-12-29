@@ -391,6 +391,22 @@ describe('entries that package managers read differently than they look', () => 
     }
   });
 
+  it('refuses an integrity that holds no hash, in every format', () => {
+    const url = 'https://registry.npmjs.org/a/-/a-1.0.0.tgz';
+    const formats: Record<string, (integrity: unknown) => unknown> = {
+      npm: (integrity) => parseLockfile('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { version: '1.0.0', resolved: url, integrity } } })),
+      pnpm: (i) => parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  a@1.0.0:\n    resolution: {integrity: ${JSON.stringify(i)}}\nsnapshots:\n  a@1.0.0: {}\n`),
+      yarn: (i) => parseYarnLockfile(`# yarn lockfile v1\n\na@1.0.0:\n  version "1.0.0"\n  resolved "${url}"\n  integrity ${JSON.stringify(String(i))}\n`),
+      bun: (i) => parseBunLockfile(JSON.stringify({ lockfileVersion: 1, workspaces: { '': {} }, packages: { a: ['a@1.0.0', '', {}, i] } })),
+    };
+    for (const [format, parse] of Object.entries(formats)) {
+      for (const bad of ['', ' ', 'x', 'sha512-', 'sha512-?x', 'sha999-AAAA', 'sha512-!!', 1, null]) {
+        assert.throws(() => parse(bad), /integrity that is no hash/, `${format} ${JSON.stringify(bad)}`);
+      }
+      for (const good of ['sha512-AA==', 'sha1-AAAA= sha512-AA==', 'sha512-AAAA?x', 'x sha256-AA==']) parse(good);
+    }
+  });
+
   it('npm: refuses a URL as a version, and checks the registry copy whatever other copies say', () => {
     const lock = (packages: object) => JSON.stringify({ lockfileVersion: 3, packages });
     for (const version of ['https://x.example/a.tgz', 'latest', '>=1', '1.x', '^1.0.0', 'v1.0.0']) {

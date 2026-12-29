@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector, type LockfileData } from './collect.ts';
+import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
 import { isExactVersion, splitNameSpec } from './spec.ts';
 import { parseYamlDocuments, type YamlValue } from './yaml.ts';
@@ -188,6 +188,7 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
   const name = typeof info['name'] === 'string' ? info['name'] : fromKey?.name;
   const version = typeof info['version'] === 'string' ? info['version'] : fromKey?.spec;
   if (!name || !version) throw new InputError(`pnpm-lock.yaml: cannot tell name and version of "${key}"`);
+  const integrity = readIntegrity(resolution['integrity'], `pnpm-lock.yaml: package "${key}"`);
   const tarball = typeof resolution['tarball'] === 'string' ? resolution['tarball'] : undefined;
   const type = resolution['type'];
   if (type !== undefined && (tarball !== undefined || !TYPES.has(String(type)))) {
@@ -220,7 +221,7 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     optional,
     ...(tarball && { resolved: tarball }),
     ...(!tarball && typeof resolution['repo'] === 'string' && { resolved: resolution['repo'] }),
-    ...(typeof resolution['integrity'] === 'string' && { integrity: resolution['integrity'] }),
+    ...(integrity !== undefined && { integrity }),
   });
 }
 
