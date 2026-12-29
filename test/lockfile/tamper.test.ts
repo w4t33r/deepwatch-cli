@@ -357,6 +357,26 @@ describe('allowedRegistries', () => {
     }
   });
 
+  it('keeps lockfile-http for a registry that .yarnrc.yml names, and quotes nothing from the file', async () => {
+    const dir = await tempDir();
+    const file = join(dir, 'yarn.lock');
+    await writeFile(join(dir, '.yarnrc.yml'), "npmRegistryServer: 'http://r.example'\n");
+    const codes = async (extra: string[]) => {
+      const { registries } = await allowedRegistries(file, extra, {});
+      const signals = lockfileSignals([entry({ resolved: 'http://r.example/lodash/-/lodash-4.17.21.tgz' })], new Set(), registries);
+      return [...signals.values()].flat().map((s) => s.code);
+    };
+    assert.deepEqual(await codes([]), ['lockfile-http']);
+    assert.deepEqual(await codes(['http://r.example']), [], 'confirmed');
+    for (const line of ['npmAuthToken:s3cret', 'npmAuthToken: "a" s3cret', 'npmAuthToken: |s3cret']) {
+      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: 'https://r.example'\n${line}\n`);
+      const { registries, warnings } = await allowedRegistries(file, [], {});
+      assert.deepEqual(registries, DEFAULT_REGISTRIES);
+      assert.match(warnings.join(), /line 2: YAML that deepwatch does not read; its registries are not trusted/);
+      assert.doesNotMatch(warnings.join(), /s3cret/);
+    }
+  });
+
   it('never prints the value of a variable', async () => {
     const dir = await tempDir();
     const env = { TOK: 's3cret', npm_config_userconfig: join(dir, 'user.npmrc') };

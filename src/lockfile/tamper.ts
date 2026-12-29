@@ -6,7 +6,7 @@ import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { DirectEntry, Entry, LockfileData } from './collect.ts';
 import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
-import { parseYaml } from './yaml.ts';
+import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -303,7 +303,8 @@ export async function allowedRegistries(
         'make sure that it is yours, --registry <url> or your own npm settings confirm it',
     );
   }
-  found.push(...named.keys());
+  // Yarn asks for an own setting before it uses http: here it does not make http fine.
+  found.push(...[...named].map(([base, text]) => (text.endsWith('(.yarnrc.yml)') ? base.replace(/^http:/, 'https:') : base)));
   return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
 }
 
@@ -350,7 +351,7 @@ export function yarnrcRegistries(text: string, env: Env): ReturnType<typeof npmr
   try {
     doc = parseYaml(text);
   } catch (err) {
-    out.problems.push(`${(err as Error).message}; its registries are not trusted`);
+    out.problems.push(`${whereUnreadable(err)}; its registries are not trusted`);
     return out;
   }
   const add = (settings: unknown, scope?: string) => {
