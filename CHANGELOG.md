@@ -7,6 +7,13 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- A release is compared with the release before it, not with a prerelease in between, which is
+  often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
+  and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted
+  publisher was dropped is also checked against the prereleases of the same version.
+
 ## [0.5.2] - 2026-12-29
 
 ### Security
@@ -46,10 +53,6 @@ the hijack points, the report format or exit-code policies; a patch version does
 - The advice for a version removed from npm no longer states that every machine with it is
   compromised when no advisory calls it malware: authors withdraw broken releases too. It
   still fails the scan. The advice for a new install script no longer says that it ran.
-- A release is compared with the release before it, not with a prerelease in between, which is
-  often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
-  and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted
-  publisher was dropped is also checked against the prereleases of the same version.
 
 ### Known limits
 
