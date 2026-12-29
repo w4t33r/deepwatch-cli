@@ -20,7 +20,7 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - What the [package contents](README.md#package-contents) show fails without a second signal, also
   after the cooldown: obfuscated code, a payload in `binding.gyp`, install-time code that newly does
   what malware does, and code that on import newly runs decoded code, contacts an address malware
-  uses, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
+  uses, hides a name, deletes itself, or does two suspicious things at once. It is a strong suspicion and not
   proof, the report says so, and `--allowlist` can accept it. A new executable alone still does not fail.
 - `new-dependency` also covers breaking releases. It is weak: a new dependency alone does not fail.
 - `new-package`, `size-jump` and, in a breaking release or a new package, `new-dependency` count as
@@ -30,6 +30,9 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Added
 
+- Code that runs on import is also checked for hidden names: a host or a module name put
+  together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
+  sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
 - JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes
   that decided), and `strength` and, for a weak one, `group` on a signal. CSV: `hijack_level`, the
   last column.

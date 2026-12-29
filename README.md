@@ -342,14 +342,16 @@ only counts what no file of the previous version did:
   IPFS, tunnels, public blockchain nodes, a bare public IP address, the Bun download;
 - sends requests to a domain that the previous version did not mention, when the address
   is written in the call (`fetch("https://...")`);
+- hides a name: a host or a module such as `child_process` put together from string pieces,
+  or a URL kept in base64;
 - writes editor or AI agent settings that run commands, or ships such a file (a
   `.claude/settings.local.json` in the package's own folder with nothing but a list of permissions is not one);
 - deletes itself.
 
-A first release has nothing to compare with, so only decoded code, those addresses and
-self-deletion count there. Any of those three alone is sufficient, and so are two different
-things of the list at once: they fail also after the cooldown. Another one alone is strong,
-because honest tools do that too. On the
+A first release has nothing to compare with, so only decoded code, those addresses,
+hidden names and self-deletion count there. Any of those four alone is sufficient, and so
+are two different things of the list at once: they fail also after the cooldown. Another one
+alone is strong, because honest tools do that too. On the
 latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside

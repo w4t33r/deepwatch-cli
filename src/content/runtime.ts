@@ -7,7 +7,7 @@ import { executableKind, readText, type Contents } from './install-code.ts';
  * has little honest reason to start doing, and only count what no file of the previous
  * version did.
  */
-export type RuntimeKind = 'decoded-code' | 'detached' | 'secrets' | 'drop-host' | 'new-host' | 'editor-hook' | 'self-delete';
+export type RuntimeKind = 'decoded-code' | 'detached' | 'secrets' | 'drop-host' | 'new-host' | 'hidden-name' | 'editor-hook' | 'self-delete';
 
 const LABELS: Record<RuntimeKind, string> = {
   'decoded-code': 'runs decoded or downloaded code',
@@ -15,6 +15,7 @@ const LABELS: Record<RuntimeKind, string> = {
   secrets: 'reads tokens or credentials',
   'drop-host': 'contacts an address malware uses to fetch code or send data',
   'new-host': 'sends requests to a new address',
+  'hidden-name': 'hides an address or a module name in pieces or in base64',
   'editor-hook': 'touches editor or AI agent settings that run commands',
   'self-delete': 'deletes itself',
 };
@@ -23,7 +24,10 @@ const LABELS: Record<RuntimeKind, string> = {
 const S = '\\s{0,20}';
 const rule = (source: string, flags = '') => new RegExp(source.replaceAll('~', S), flags);
 
-const RULES: Record<Exclude<RuntimeKind, 'new-host'>, RegExp> = {
+/** Kinds that one regular expression finds; the others need a look at what it matched. */
+type RuleKind = Exclude<RuntimeKind, 'new-host' | 'hidden-name'>;
+
+const RULES: Record<RuleKind, RegExp> = {
   'decoded-code': rule(
     `\\beval~\\(~(?:atob|Buffer\\.from|String\\.fromCharCode)\\b` +
       `|\\bnew\\s{1,20}Function~\\(~['"]require['"]` +
@@ -100,8 +104,26 @@ const HOST = rule(
 const LOCAL_HOST = /(?:^|\.)(?:localhost|local|test|example|invalid|internal)$|(?:^|\.)example\.(?:com|org|net)$/i;
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures|examples?)\/|\.(?:test|spec)\.\w+$/;
 
+/** A string literal without escapes; bounded, like the lists of them below. */
+const PIECE = `(?:'[^'\\\\\\n]{0,80}'|"[^"\\\\\\n]{0,80}"|\`[^\`$\\\\\\n]{0,80}\`)`;
+/** `['exam', 'ple.dev'].join('')`, and with dots between the numbers of an IP address. */
+const JOINED = rule(`\\[~((?:${PIECE}~,~){1,20}${PIECE})~,?~\\]~\\.join~\\(~(?:''|""|'(\\.)'|"(\\.)")~\\)`, 'g');
+/** `'exam' + 'ple.dev'`. */
+const ADDED = rule(`(?:${PIECE}~\\+~){1,20}${PIECE}`, 'g');
+const PIECES = new RegExp(PIECE, 'g');
+/** A literal that is `http://` or `https://` and more in base64. */
+const BASE64_URL = /['"`](aHR0c(?:HM6Ly|Dov)[\w+/-]{4,2000})={0,2}['"`]/g;
+/** `http://www.w3.org/2000/svg` and the like name an XML format; nothing is fetched from there. */
+const NAMESPACE_HOST = /^(?:www\.)?w3\.org$/i;
+/** Ends of host names malware uses; an open pattern would take `'index' + '.js'` for one. */
+const HOST_NAME =
+  /^(?:(?:https?|wss?):\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|xyz|top|site|online|info|biz|club|shop|store|live|fun|pro|icu|lat|homes|space|cloud|tech|link|click|ru|su|cn|cc|co|me|to|tk|ml|ga|cf|gg|pw|ws|la|in|fr|de|nl|eu|uk|us)(?=$|[/:?])/i;
+const IP_ADDRESS = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+/** What a script that starts programs has to name, and an honest one simply writes. */
+const HIDDEN_WORD = /^(?:(?:node:)?child_process|node:[a-z_]{2,20}|(?:exec|spawn|chmod)Sync|userInfo)$/;
+
 /** What a first release is judged by: nothing says what it did before, so only what is hardly ever honest. */
-const ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'self-delete']);
+const ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'hidden-name', 'self-delete']);
 
 export interface RuntimeHit {
   kind: RuntimeKind;
@@ -118,8 +140,9 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
   const known = new Map<RuntimeKind, boolean>();
   // Asked only for what the new version does: most releases never get here.
   const didBefore = (kind: Exclude<RuntimeKind, 'new-host'>) => {
+    const does = kind === 'hidden-name' ? (t: string) => hiddenName(t) !== undefined : (t: string) => RULES[kind].test(t);
     let found = known.get(kind);
-    if (found === undefined) known.set(kind, (found = before.some((d) => RULES[kind].test(readText(d)))));
+    if (found === undefined) known.set(kind, (found = before.some((d) => does(readText(d)))));
     return found;
   };
   // Settings that were there already count when only now they run something.
@@ -131,12 +154,15 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
     if (runsCommands(file, data) && !ranBefore(file) && !hits.has('editor-hook')) add('editor-hook', file, readText(data), 0);
     if (!CODE.test(file)) continue;
     const text = readText(data);
-    for (const [kind, pattern] of Object.entries(RULES) as Array<[Exclude<RuntimeKind, 'new-host'>, RegExp]>) {
+    for (const [kind, pattern] of Object.entries(RULES) as Array<[RuleKind, RegExp]>) {
       if (hits.has(kind) || (!previous && !ALONE.has(kind))) continue;
       const index = kind === 'secrets' ? outsideComments(pattern, text) : pattern.exec(text)?.index;
       if (index !== undefined && !didBefore(kind)) add(kind, file, text, index);
     }
-    if (!previous || hits.has('new-host') || TEST_FILE.test(file)) continue;
+    if (TEST_FILE.test(file)) continue;
+    const hidden = hits.has('hidden-name') ? undefined : hiddenName(text);
+    if (hidden !== undefined && !didBefore('hidden-name')) add('hidden-name', file, text, hidden);
+    if (!previous || hits.has('new-host')) continue;
     const seen = new Set<string>();
     for (const m of text.matchAll(HOST)) {
       const host = (m[1] ?? m[2] ?? '').toLowerCase();
@@ -179,6 +205,38 @@ function* changedFiles(current: Contents, previous: Contents | undefined): Gener
     const old = previous?.files.get(file);
     if (!old || Buffer.compare(old, data) !== 0) yield [file, data];
   }
+}
+
+/**
+ * Where `text` puts together a host name or a module name that none of the pieces shows, or
+ * keeps a URL in base64. In August 2026 over a thousand packages hid their server this way,
+ * and @wppconnect/server 2.10.82 did. A minifier does the opposite: it joins such pieces.
+ */
+function hiddenName(text: string): number | undefined {
+  for (const m of text.matchAll(BASE64_URL)) {
+    const url = Buffer.from(m[1] as string, 'base64').toString('latin1');
+    const host = /^https?:\/\/([\w.-]{1,253})/.exec(url)?.[1];
+    if (host !== undefined && !LOCAL_HOST.test(host) && !NAMESPACE_HOST.test(host)) return m.index;
+  }
+  for (const pattern of [JOINED, ADDED]) {
+    for (const m of text.matchAll(pattern)) {
+      const pieces = (m[0].match(PIECES) ?? []).map((p) => p.slice(1, -1));
+      const dotted = pattern === JOINED && (m[2] ?? m[3]) !== undefined;
+      // The last match is the separator of `join`.
+      if (pattern === JOINED) pieces.pop();
+      const whole = pieces.join(dotted ? '.' : '');
+      if (dotted ? IP_ADDRESS.test(whole) : HIDDEN_WORD.test(whole) || cutHost(whole, pieces)) return m.index;
+    }
+  }
+  return undefined;
+}
+
+/** Whether `whole` starts with a host name whose domain no single piece contains. */
+function cutHost(whole: string, pieces: readonly string[]): boolean {
+  const host = HOST_NAME.exec(whole)?.[0].replace(/^\w+:\/\//, '').toLowerCase();
+  if (host === undefined || LOCAL_HOST.test(host)) return false;
+  const domain = host.split('.').slice(-2).join('.');
+  return !pieces.some((p) => p.toLowerCase().includes(domain));
 }
 
 /** The first match on a line that is not a comment: documentation may well mention `.npmrc`. */
