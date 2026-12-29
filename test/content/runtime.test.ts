@@ -23,6 +23,11 @@ describe('runtimeHits', () => {
       [`eval(atob('YQ=='))`, 'decoded-code'],
       [`new Function('require', 'process', body)(require, process)`, 'decoded-code'],
       [`get(url).then(eval)`, 'decoded-code'],
+      [`new Function.constructor('require', code)(require)`, 'decoded-code'],
+      [`new (Function.constructor)('require', code)`, 'decoded-code'],
+      [`axios.get(url).then((r) => eval(r.data.content))`, 'decoded-code'],
+      [`eval(await res.text())`, 'decoded-code'],
+      [`eval(JSON.parse(body).code)`, 'decoded-code'],
       ["exec(`echo 'YQ==' | (base64 --decode || base64 -D) | bash`)", 'decoded-code'],
       [`spawn(process.execPath, ['-e', s], { detached: true, stdio: 'ignore' }).unref()`, 'detached'],
       [`read(home + '/.npmrc')`, 'secrets'],
@@ -43,6 +48,9 @@ describe('runtimeHits', () => {
       `new Function('return this')()`,
       `new Function('a', 'b', 'return a + b')`,
       `const text = atob(data)`,
+      `self.onmessage = (e) => eval(e.data)`,
+      `if (fn.constructor === Function.constructor) run()`,
+      `const data = JSON.parse(await res.text())`,
       `spawn('xdg-open', [url], { detached: true }).unref()`,
       `fetch("https://eu.lib.dev/v2")`,
       `fetch("http://localhost:3000/x"); fetch("https://example.com/x")`,
@@ -112,7 +120,7 @@ describe('disguisedFiles', () => {
   });
 
   it('takes linear time on hostile text', () => {
-    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', '.npmrc\n', 'fetch("https://x1.com")', ' ']) {
+    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', 'eval( await ', 'Function . ', '.npmrc\n', 'fetch("https://x1.com")', ' ']) {
       const now = after(unit.repeat(Math.ceil(500_000 / unit.length)));
       const start = performance.now();
       runtimeHits(now, before);
