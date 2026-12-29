@@ -70,6 +70,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   people publish by mistake, no longer counts as settings that run commands
   (`runtime-capability-added`). A hook added to such a file that an earlier version already
   had is now reported, and so are settings in a folder written with other capitals.
+- An executable with the version in its name (`lib/sharp-linux-x64-0.35.6.node`) no longer
+  counts as `new-binary` on every release. One that comes next to the old ones still does.
 - A release is compared with the release before it, not with a prerelease in between, which is
   often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
   and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted

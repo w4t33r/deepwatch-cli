@@ -317,7 +317,7 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
 | A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
-| A new executable (ELF, Mach-O, Windows PE) not named `.js` | weak: binary |
+| A new executable (ELF, Mach-O, Windows PE) not named `.js`, unless it takes the place of one that differs only in the version number in its name | weak: binary |
 
 Code run at install time is what the install hooks name (`node install.js`,
 `sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the
