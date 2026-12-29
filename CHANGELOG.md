@@ -38,6 +38,8 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - Code that runs on import is also checked for hidden names: a host or a module name put
   together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
   sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
+- `install-capability-added` also covers an install script that newly both reads the host or user
+  name and uses the network. One that already did, like an install counter, is not flagged.
 - JSON: `hijack` on a finding (`level`: `conclusive`, `suspect` or `review`; `because`: the codes
   that decided), and `strength` and, for a weak one, `group` on a signal. CSV: `hijack_level`, the
   last column.
@@ -71,6 +73,12 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 - npm's empty placeholder packages (`fs@0.0.1-security`, `http@0.0.1-security`) are no longer
   reported as malware when OSV lists every version of the name. The tarball is read first: it
   must be npm's own, with no code at all. A warning names the package and the advisory.
+- An executable with the version in its name (`lib/sharp-linux-x64-0.35.6.node`) no longer
+  counts as `new-binary` on every release. One that comes next to the old ones still does.
+- A release is compared with the release before it, not with a prerelease in between, which is
+  often built or packed in another way: playwright 1.66.0 looked like it changed its workflow,
+  and @openai/codex 0.174.0 like it added dependencies. Whether provenance or the trusted
+  publisher was dropped is also checked against the prereleases in between.
 - A GitHub repository that was renamed, or whose owner was, is no longer reported as
   `provenance-source-changed`: the attestation records the ids of both, which stay the same.
   A repository that went to another owner still is, and a new one under the old name is now.

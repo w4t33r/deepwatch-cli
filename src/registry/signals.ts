@@ -59,11 +59,14 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     signals.push(signal('new-install-script', previous ? `new install script: ${what}` : `install script in a first release: ${what}`));
   }
 
-  if (previous?.provenance && !current.provenance) {
-    signals.push(signal('provenance-dropped', `no provenance (${previous.version} had it)`));
-  } else if (previous && facts.leftTrustedPublisher) {
+  // An earlier release says what is usual, and so do the prereleases since then.
+  const proven = previous?.provenance ? previous.version : facts.provenancePrerelease;
+  const byCi = previous && facts.leftTrustedPublisher ? previous.version : facts.trustedPrerelease;
+  if (proven !== undefined && !current.provenance) {
+    signals.push(signal('provenance-dropped', `no provenance (${proven} had it)`));
+  } else if (byCi !== undefined) {
     // Not both: without CI there is no provenance either.
-    signals.push(signal('trusted-publisher-dropped', `published with a personal token (CI published ${previous.version})`));
+    signals.push(signal('trusted-publisher-dropped', `published with a personal token (CI published ${byCi})`));
   }
 
   const builtFrom = current.provenanceSource;
