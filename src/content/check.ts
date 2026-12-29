@@ -7,8 +7,9 @@ import { fetchBytes, TooLargeError, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
 import { registryBase, type RegistryFacts } from '../registry/registry.ts';
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { LockedPackage, Signal } from '../types.ts';
-import { analyzeContents, CONTENT_POINTS } from './analyze.ts';
+import { analyzeContents } from './analyze.ts';
 import { installCode, type Contents } from './install-code.ts';
 import { readTgz, TarError } from './tar.ts';
 
@@ -44,8 +45,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 5: code that runs on import is compared too (runtime.ts). */
-const CACHE_VERSION = 5;
+/** 6: signals have a strength (tiers.ts). */
+const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
@@ -139,7 +140,7 @@ async function checkOne(t: ContentTarget, previous: string | undefined, opts: Co
   if (mismatch) {
     const text = `the registry served a tarball that does not match the lockfile's ${mismatch} hash`;
     return {
-      signals: [{ code: 'content-integrity-mismatch', text, points: CONTENT_POINTS.integrityMismatch }],
+      signals: [signal('content-integrity-mismatch', text)],
       unread: [],
     };
   }
