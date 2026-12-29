@@ -64,6 +64,10 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Fixed
 
+- The version recommended as a fix for several advisories could itself be affected by one of them.
+- `public-name-clash` is also found for a scope that `.npmrc` sends to the private registry only
+  since an earlier scan cached the package as a mirror of npmjs.
+- A JSON answer over 256 MB is refused (exit 2) instead of read into memory.
 - `scan` and `inspect --lockfile` tell a version or package that npm never had from a removed
   one, as `inspect` does. It still fails `--fail-on suspect`, as `NOT ON NPM` with the new
   signal `never-published`, but is no longer called malware with the advice to rotate

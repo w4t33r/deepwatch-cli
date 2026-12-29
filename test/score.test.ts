@@ -135,6 +135,18 @@ describe('buildFindings', () => {
     assert.equal('cvss' in (f[6] ?? {}), false);
   });
 
+  it('does not give a fix that another advisory affects again', () => {
+    const ranges = (id: string, ...affected: Array<[string, string]>) =>
+      adv({ id, npm: [{ name: 'p', fixed: affected.map(([, fixed]) => fixed), affected: affected.map(([introduced, fixed]) => ({ introduced, fixed })) }] });
+    const fix = (...list: Advisory[]) =>
+      buildFindings([pkg('p')], new Map([['p@1.0.0', list.map((a) => a.id)]]), new Map(list.map((a) => [a.id, a])), intel, 'none')[0]?.fix;
+    const twice = ranges('A', ['0', '1.2.0'], ['2.0.0', '2.1.0']);
+    assert.equal(fix(twice), '1.2.0');
+    assert.equal(fix(twice, ranges('B', ['0', '1.5.0'])), '1.5.0');
+    assert.equal(fix(twice, ranges('B', ['0', '2.0.0'])), '2.1.0');
+    assert.equal(fix(ranges('A', ['0', '1.2.0'], ['2.0.0', '2.1.0'], ['2.1.0', '3.0.0']), ranges('B', ['0', '2.0.0'], ['3.0.0', '3.1.0'])), '3.1.0');
+  });
+
   it('gives a fix that closes all advisories', () => {
     const kevPkg = buildFindings(pkgs, byPackage, advisories, intel, 'kev')[1];
     assert.equal(kevPkg?.advisories[0]?.id, 'K');
