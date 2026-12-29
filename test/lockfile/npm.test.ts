@@ -74,7 +74,7 @@ describe('parseNpmLockfile', () => {
   it('keeps resolved and integrity', () => {
     const lodash = find('lodash@4.17.21');
     assert.equal(lodash.resolved, 'https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz');
-    assert.equal(lodash.integrity, 'sha512-fixture-lodash');
+    assert.equal(lodash.integrity, 'sha512-fixtureLodash');
   });
 
   it('accepts lockfileVersion 2', () => {
