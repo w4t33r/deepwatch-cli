@@ -1,11 +1,11 @@
 import { glob, readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { DirectEntry, Entry, LockfileData } from './collect.ts';
-import { isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
+import { isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
@@ -230,6 +230,12 @@ export function normalizeBase(url: string): string | undefined {
   return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/*$/, '/')}`;
 }
 
+/** A registry for a message, without its path: some registries take a token there. */
+function hostOnly(base: string): string {
+  const { origin, pathname } = new URL(base);
+  return `${origin}/${pathname === '/' ? '' : '...'}`;
+}
+
 export interface RegistryConfig {
   /** Base URLs, DEFAULT_REGISTRIES first. */
   registries: string[];
@@ -265,8 +271,12 @@ export async function allowedRegistries(
     else found.push(base);
   }
   const userconfig = env['npm_config_userconfig'] ?? env['NPM_CONFIG_USERCONFIG'];
-  const files = [join(dirname(lockfile), '.npmrc'), ...(userconfig ? [userconfig] : [])];
-  for (const file of new Set(files)) {
+  const root = dirname(lockfile);
+  const own = [join(root, '.npmrc'), ...(basename(lockfile) === 'yarn.lock' ? [join(root, '.yarnrc.yml')] : [])]
+    .filter((file) => file !== userconfig);
+  /** Registries the project's own files name, with that file. */
+  const named = new Map<string, string>();
+  for (const file of [...own, ...(userconfig ? [userconfig] : [])]) {
     let text: string;
     try {
       text = await readFile(file, 'utf8');
@@ -276,7 +286,7 @@ export async function allowedRegistries(
       }
       continue;
     }
-    const { urls, problems, scopes } = npmrcRegistries(text, env);
+    const { urls, problems, scopes } = file.endsWith('.yarnrc.yml') ? yarnrcRegistries(text, env) : npmrcRegistries(text, env);
     for (const p of problems) warnings.push(`${file}: ${p}`);
     for (const { scope, url } of scopes) {
       const base = normalizeBase(url);
@@ -284,10 +294,25 @@ export async function allowedRegistries(
     }
     for (const url of urls) {
       const base = normalizeBase(url);
-      if (base === undefined) warnings.push(`${file}: registry "${clean(url, 80)}" is not an http(s) URL; ignored`);
-      else found.push(base);
+      // A variable's value may be a secret: only a value that the file itself spells out is shown.
+      const literal = text.includes(url);
+      if (base === undefined) warnings.push(`${file}: a registry is not an http(s) URL; ignored`);
+      else if (!own.includes(file)) found.push(base);
+      else if (!named.has(base)) {
+        named.set(base, `${literal ? hostOnly(base) : 'one set by a variable'} (${basename(file)})`);
+      }
     }
   }
+  // Whoever can change the lockfile can change these files too.
+  const unconfirmed = [...named].filter(([base]) => !found.includes(base)).map(([, text]) => text);
+  if (unconfirmed.length > 0) {
+    warnings.push(
+      `trusted as a registry only because a file of the project names it: ${[...new Set(unconfirmed)].join(', ')}; ` +
+        'make sure that it is yours, --registry <url> or your own npm settings confirm it',
+    );
+  }
+  // Yarn asks for an own setting before it uses http: here it does not make http fine.
+  found.push(...[...named].map(([base, text]) => (text.endsWith('(.yarnrc.yml)') ? base.replace(/^http:/, 'https:') : base)));
   return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
 }
 
@@ -323,6 +348,42 @@ export function npmrcRegistries(
   return { urls, problems, scopes };
 }
 
+/**
+ * The `npmRegistryServer` of a .yarnrc.yml and of its `npmScopes`, with `${VAR}`,
+ * `${VAR-default}` and `${VAR:-default}` expanded the way Yarn 2+ does.
+ */
+export function yarnrcRegistries(text: string, env: Env): ReturnType<typeof npmrcRegistries> {
+  const out: ReturnType<typeof npmrcRegistries> = { urls: [], problems: [], scopes: [] };
+  if (!text.includes('npmRegistryServer')) return out;
+  let doc: unknown;
+  try {
+    doc = parseYaml(text);
+  } catch (err) {
+    out.problems.push(`${whereUnreadable(err)}; its registries are not trusted`);
+    return out;
+  }
+  const add = (settings: unknown, scope?: string) => {
+    const raw = isObject(settings) ? settings['npmRegistryServer'] : undefined;
+    if (typeof raw !== 'string') return;
+    let missing: string | undefined;
+    const url = raw.replace(/\$\{(\w+)(?:(:)?-([^}]*))?\}/g, (_, name: string, colon?: string, fallback?: string) => {
+      const v = env[name];
+      if (v !== undefined && (v !== '' || colon === undefined)) return v;
+      if (fallback === undefined && v === undefined) missing ??= name;
+      return fallback ?? '';
+    });
+    if (missing !== undefined) out.problems.push(`npmRegistryServer uses \${${missing}}, which is not set; ignored`);
+    else {
+      out.urls.push(url);
+      if (scope !== undefined) out.scopes.push({ scope: `@${scope.toLowerCase()}`, url });
+    }
+  };
+  add(doc);
+  const scopes = isObject(doc) ? doc['npmScopes'] : undefined;
+  for (const [scope, settings] of Object.entries(isObject(scopes) ? scopes : {})) add(settings, scope);
+  return out;
+}
+
 /** Workspace folders read at most: the patterns come from the repository being checked. */
 const MAX_WORKSPACES = 1000;
 
@@ -334,6 +395,8 @@ export interface ManifestDeps {
   names: string[];
   /** `folder` is relative to the lockfile, `` for the root. */
   pairs: Array<{ folder: string; name: string; spec: string }>;
+  /** Folders that package.json lists as `workspaces`, without those only the lockfile names. */
+  workspaces: string[];
 }
 
 /**
@@ -347,12 +410,14 @@ export async function manifestDeps(
   folders: readonly string[] = [],
 ): Promise<ManifestDeps> {
   const root = dirname(lockfile);
-  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [] };
+  const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [], workspaces: [] };
   const manifest = await readManifest(join(root, 'package.json'), warnings);
   if (!manifest) return out;
   out.found = true;
   const manifests: Array<[string, Record<string, unknown>]> = [['', manifest]];
-  for (const folder of await workspaceFolders(root, manifest['workspaces'], folders, warnings)) {
+  const { declared, all } = await workspaceFolders(root, manifest['workspaces'], folders, warnings);
+  out.workspaces = declared;
+  for (const folder of all) {
     const workspace = await readManifest(join(root, folder, 'package.json'), warnings);
     if (workspace) manifests.push([folder, workspace]);
   }
@@ -418,6 +483,23 @@ async function readSettings(file: string, warnings: string[]): Promise<Record<st
   }
 }
 
+/**
+ * A warning that names the folders installed as packages, which nothing here reads: those a
+ * package.json asks for, and those an npm lockfile links besides the workspaces.
+ */
+export function folderWarning(
+  lock: Pick<LockfileData, 'links'>,
+  manifest: { pairs: ReadonlyArray<{ name: string; spec: string }>; workspaces: readonly string[] },
+): string | undefined {
+  const own = new Set(manifest.workspaces);
+  const found = new Map<string, string>();
+  for (const { name, folder } of lock.links) if (!own.has(folder)) found.set(name, folder);
+  for (const { name, spec } of manifest.pairs) if (isFolderSpec(spec) && !found.has(name)) found.set(name, spec);
+  if (found.size === 0) return undefined;
+  const list = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => `${name} (${folder})`);
+  return `${found.size} folder(s) installed as packages were not checked, review their files: ${list.join(', ')}`;
+}
+
 async function readManifest(file: string, warnings: string[]): Promise<Record<string, unknown> | undefined> {
   try {
     const doc: unknown = JSON.parse(await readFile(file, 'utf8'));
@@ -440,7 +522,7 @@ async function workspaceFolders(
   workspaces: unknown,
   listed: readonly string[],
   warnings: string[],
-): Promise<string[]> {
+): Promise<{ declared: string[]; all: string[] }> {
   const list = isObject(workspaces) ? workspaces['packages'] : workspaces;
   const below = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..');
   const patterns = (Array.isArray(list) ? list : []).filter(
@@ -450,16 +532,17 @@ async function workspaceFolders(
   const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
   for (const pattern of patterns) {
     for await (const file of glob(`${pattern.replace(/\/+$/, '')}/package.json`, { cwd: root, exclude: skip })) {
-      if (found.size >= MAX_WORKSPACES) return tooMany(found, warnings);
+      if (found.size >= MAX_WORKSPACES) return { declared: [...found], all: tooMany(found, warnings) };
       found.add(dirname(file).replaceAll('\\', '/'));
     }
   }
+  const declared = [...found];
   for (const folder of listed) {
     if (folder === '' || !below(folder) || skip(folder)) continue;
-    if (!found.has(folder) && found.size >= MAX_WORKSPACES) return tooMany(found, warnings);
+    if (!found.has(folder) && found.size >= MAX_WORKSPACES) return { declared, all: tooMany(found, warnings) };
     found.add(folder);
   }
-  return [...found].sort();
+  return { declared, all: [...found].sort() };
 }
 
 function tooMany(found: ReadonlySet<string>, warnings: string[]): string[] {

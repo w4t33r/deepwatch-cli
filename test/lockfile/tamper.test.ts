@@ -15,6 +15,7 @@ import {
   allowedRegistries,
   DEFAULT_REGISTRIES,
   lockfileSignals,
+  folderWarning,
   manifestDeps,
   projectDeps,
   namesPackage,
@@ -336,11 +337,82 @@ describe('allowedRegistries', () => {
       ...DEFAULT_REGISTRIES,
       'https://flag.example/',
       'https://env.example/',
-      'https://project.example/npm/',
       'https://npm.pkg.github.com/',
+      'https://project.example/npm/',
     ]);
-    assert.deepEqual(got.warnings, [`${join(dir, '.npmrc')}: registry "not a url" is not an http(s) URL; ignored`]);
+    assert.equal(got.warnings[0], `${join(dir, '.npmrc')}: a registry is not an http(s) URL; ignored`);
+    assert.match(got.warnings[1] ?? '', /only because a file of the project names it: https:\/\/project\.example\/\.\.\. \(\.npmrc\);/);
+    assert.equal(got.warnings.length, 2);
     assert.deepEqual(got.privateScopes, ['@acme']);
+  });
+
+  it('reads .yarnrc.yml for a yarn.lock, and warns about registries only the project names', async () => {
+    const dir = await tempDir();
+    const yarnrc = (text: string) => writeFile(join(dir, '.yarnrc.yml'), text);
+    const read = (file: string, extra: string[] = [], env = {}) => allowedRegistries(join(dir, file), extra, env);
+    await yarnrc("npmRegistryServer: 'https://${HOST:-a.example}'\nnpmScopes:\n  jsr:\n    npmRegistryServer: 'https://npm.jsr.io'\n");
+    const got = await read('yarn.lock');
+    assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://a.example/', 'https://npm.jsr.io/']);
+    assert.deepEqual(got.privateScopes, ['@jsr']);
+    assert.equal(got.warnings.length, 1);
+    assert.match(got.warnings[0] ?? '', /names it: one set by a variable \(\.yarnrc\.yml\), https:\/\/npm\.jsr\.io\/ \(\.yarnrc\.yml\);/);
+    assert.deepEqual((await read('yarn.lock', ['https://a.example', 'https://npm.jsr.io/'])).warnings, [], 'confirmed');
+    const secret = await read('yarn.lock', ['https://npm.jsr.io'], { HOST: 'secret.example' });
+    assert.deepEqual(secret.registries, [...DEFAULT_REGISTRIES, 'https://npm.jsr.io/', 'https://secret.example/']);
+    assert.match(secret.warnings.join(), /names it: one set by a variable \(\.yarnrc\.yml\);/);
+    for (const url of ['https://r.example/s3cret/npm/', 'https://u:s3cret@r.example/', '//u:s3cret@r.example/']) {
+      await writeFile(join(dir, '.npmrc'), `registry=${url}\n`);
+      const { warnings } = await read('package-lock.json');
+      assert.equal(warnings.length, 1);
+      assert.doesNotMatch(warnings.join(), /s3cret/);
+    }
+    await writeFile(join(dir, '.npmrc'), '');
+    assert.deepEqual(await read('package-lock.json'), { registries: DEFAULT_REGISTRIES, privateScopes: [], warnings: [] }, 'npm does not read it');
+    await yarnrc("npmRegistryServer: 'https://registry.npmjs.org'\n");
+    assert.deepEqual((await read('yarn.lock')).warnings, []);
+    for (const [text, warning] of [["npmRegistryServer: '${NONE}'", /uses \$\{NONE\}, which is not set/], ['npmRegistryServer: *a', /its registries are not trusted/]] as const) {
+      await yarnrc(text);
+      const bad = await read('yarn.lock');
+      assert.deepEqual(bad.registries, DEFAULT_REGISTRIES);
+      assert.match(bad.warnings.join(), warning);
+    }
+  });
+
+  it('keeps lockfile-http for a registry that .yarnrc.yml names, and quotes nothing from the file', async () => {
+    const dir = await tempDir();
+    const file = join(dir, 'yarn.lock');
+    await writeFile(join(dir, '.yarnrc.yml'), "npmRegistryServer: 'http://r.example'\n");
+    const codes = async (extra: string[]) => {
+      const { registries } = await allowedRegistries(file, extra, {});
+      const signals = lockfileSignals([entry({ resolved: 'http://r.example/lodash/-/lodash-4.17.21.tgz' })], new Set(), registries);
+      return [...signals.values()].flat().map((s) => s.code);
+    };
+    assert.deepEqual(await codes([]), ['lockfile-http']);
+    assert.deepEqual(await codes(['http://r.example']), [], 'confirmed');
+    for (const line of ['npmAuthToken:s3cret', 'npmAuthToken: "a" s3cret', 'npmAuthToken: |s3cret']) {
+      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: 'https://r.example'\n${line}\n`);
+      const { registries, warnings } = await allowedRegistries(file, [], {});
+      assert.deepEqual(registries, DEFAULT_REGISTRIES);
+      assert.match(warnings.join(), /line 2: YAML that deepwatch does not read; its registries are not trusted/);
+      assert.doesNotMatch(warnings.join(), /s3cret/);
+    }
+  });
+
+  it('never prints the value of a variable', async () => {
+    const dir = await tempDir();
+    const env = { TOK: 's3cret', npm_config_userconfig: join(dir, 'user.npmrc') };
+    const values = ['https://host.example/${TOK}/npm/', 'https://${TOK}.example/', 'https://host.example/?t=${TOK}', 'https://u:${TOK}@host.example/', 'ftp://host.example/${TOK}', '${TOK}'];
+    for (const value of values) {
+      await writeFile(join(dir, '.npmrc'), `@a:registry=${value}\n`);
+      await writeFile(join(dir, 'user.npmrc'), `registry=${value}\n`);
+      await writeFile(join(dir, '.yarnrc.yml'), `npmRegistryServer: '${value}'\n`);
+      const { warnings } = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
+      assert.doesNotMatch(warnings.join('\n'), /s3cret/i, value);
+      await writeFile(join(dir, 'user.npmrc'), '');
+      const own = await allowedRegistries(join(dir, 'yarn.lock'), [], env);
+      assert.ok(own.warnings.length > 0, value);
+      assert.doesNotMatch(own.warnings.join('\n'), /s3cret/i, value);
+    }
   });
 
   it('warns about an .npmrc it cannot read, and rejects a bad --registry', async () => {
@@ -454,5 +526,25 @@ describe('projectDeps', () => {
     }
     const alone = await tempDir();
     assert.deepEqual(await texts(alone, 'package-lock.json', npm(url, { '': { dependencies: { a: EVIL } } })), [], 'no package.json to compare with');
+  });
+});
+
+describe('folderWarning', () => {
+  it('names folders installed as packages, but not the workspaces', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'packages/one'), { recursive: true });
+    await writeFile(join(dir, 'packages/one/package.json'), JSON.stringify({ dependencies: { up: '../../up', pack: 'file:pack.tgz' } }));
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/*'], dependencies: { v: 'file:vendor/v', one: '*', a: '^1.0.0' } }));
+    const link = (resolved: string) => ({ resolved, link: true });
+    const lock = parseLockfile('package-lock.json', JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': {}, 'node_modules/v': link('vendor/v'), 'node_modules/one': link('packages/one'), 'node_modules/a': link('vendor/a'), 'vendor/a': {} },
+    }));
+    const manifest = await manifestDeps(join(dir, 'package-lock.json'), [], lock.folders);
+    assert.equal(
+      folderWarning(lock, manifest),
+      '3 folder(s) installed as packages were not checked, review their files: a (vendor/a), up (../../up), v (vendor/v)',
+    );
+    assert.equal(folderWarning({ links: [] }, { pairs: [{ name: 'a', spec: '^1.0.0' }], workspaces: [] }), undefined);
   });
 });

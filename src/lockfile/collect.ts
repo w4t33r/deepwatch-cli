@@ -60,6 +60,8 @@ export interface LockfileData {
   folders: string[];
   /** The entry that `name` gets in one of those folders, where the format can tell (npm). */
   installed?: (folder: string, name: string) => string | undefined;
+  /** Folders installed as packages (npm `link` entries, workspaces included): name and folder. */
+  links: Array<{ name: string; folder: string }>;
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }
@@ -96,6 +98,7 @@ export class PackageCollector {
   readonly #direct = new Set<string>();
   readonly #directEntries: DirectEntry[] = [];
   readonly #folders = new Set<string>();
+  readonly #links: LockfileData['links'] = [];
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -154,6 +157,11 @@ export class PackageCollector {
     this.#folders.add(path === '.' ? '' : path);
   }
 
+  /** Record a folder installed as a package. */
+  link(name: string, folder: string): void {
+    this.#links.push({ name, folder });
+  }
+
   /** Record which entry a dependency of the project gets. */
   directEntry(name: string, spec: unknown, to: string | undefined): void {
     if (typeof spec === 'string' && to !== undefined) this.#directEntries.push({ name, spec, to });
@@ -182,6 +190,7 @@ export class PackageCollector {
       directNames: new Set(this.#direct),
       direct: [...this.#directEntries],
       folders: [...this.#folders],
+      links: [...this.#links],
       ...(this.#graph && { graph: this.#graph }),
     };
   }

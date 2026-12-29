@@ -82,6 +82,11 @@ export function tarballPath(spec: string): string | undefined {
   return path;
 }
 
+/** A folder on disk: `file:vendor/a`, `link:../a`, `./a`; not a tarball. */
+export function isFolderSpec(spec: string): boolean {
+  return /^(?:file:|link:|portal:|\.{0,2}\/|~\/)/.test(spec) && tarballPath(spec) === undefined;
+}
+
 /** `1.0.0`, `2.0.0-rc.1+build`: one version as npm writes it, not a range, a tag or `v1.0.0`. */
 export function isExactVersion(text: string): boolean {
   return /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(text);

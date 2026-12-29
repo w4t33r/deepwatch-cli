@@ -72,7 +72,10 @@ export function readNpmLockfile(text: string): LockfileData {
       for (const field of DEP_FIELDS) out.specsOf(raw[field]);
       continue;
     }
-    if (entry.link === true) continue;
+    if (entry.link === true) {
+      out.link(installedAs, typeof entry.resolved === 'string' ? entry.resolved : '');
+      continue;
+    }
 
     const name = typeof entry.name === 'string' ? entry.name : installedAs;
     if (typeof entry.version !== 'string' || entry.version === '') {

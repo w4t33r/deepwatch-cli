@@ -20,6 +20,15 @@ the hijack points, the report format or exit-code policies; a patch version does
 - `scan package-lock.json` is refused (exit 2) when an `npm-shrinkwrap.json` is next to it,
   because npm installs from that one.
 
+### Added
+
+- Warnings for what a scan does not check: folders installed as packages (`file:vendor/x`, npm
+  links that are not workspaces), and a lockfile in which no package has an integrity hash.
+- A warning that names the registries trusted only because the project's own `.npmrc` or
+  `.yarnrc.yml` lists them. `--registry <url>` confirms one.
+- For a `yarn.lock`, the registries in the `.yarnrc.yml` next to it (`npmRegistryServer`,
+  also under `npmScopes`) are configured registries, as those in `.npmrc` are.
+
 ### Changed
 
 - `lockfile-name-mismatch` covers every entry of a `yarn.lock`, not only direct dependencies.
