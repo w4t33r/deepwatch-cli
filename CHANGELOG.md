@@ -7,6 +7,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Fixed
+
+- The advice for a version removed from npm no longer states that every machine with it is
+  compromised when no advisory calls it malware: authors withdraw broken releases too. It
+  still fails the scan. The advice for a new install script no longer says that it ran.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
@@ -20,9 +26,6 @@ the hijack points, the report format or exit-code policies; a patch version does
   replaced with a `-security` placeholder, is still reported as removed (#59).
 - `scan <folder>` and `inspect --lockfile <folder>` use the lockfile in that folder, instead
   of failing with `EISDIR` (#60).
-- The advice for a version removed from npm no longer states that every machine with it is
-  compromised when no advisory calls it malware: authors withdraw broken releases too. It
-  still fails the scan. The advice for a new install script no longer says that it ran.
 
 ## [0.5.0] - 2026-12-22
 
