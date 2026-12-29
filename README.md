@@ -216,13 +216,13 @@ telling when each one came out takes the full packument, which is only read with
 | Published with a personal token, while CI published the previous version (npm trusted publishing; within the cooldown, and not together with missing provenance) | strong |
 | A new dependency from git or a URL instead of the registry (not counted as a new dependency as well) | strong |
 | The first release by an npm account that published no earlier version (within the cooldown) | weak: publisher |
-| A new dependency, in a breaking release too | weak: dependency |
-| Unpacked size grew 5x or more, and by at least 100 KB | weak: size |
+| A new dependency | weak: dependency; in a breaking release, or together with a new package (last row), growth |
+| Unpacked size grew 5x or more, and by at least 100 KB | weak: growth |
 | Published less than `--cooldown` hours ago (default 72) | timing |
 | The first release of the package in more than a year (within the cooldown) | timing |
 | Two or more other release versions published within 24 hours of it (within the cooldown) | timing |
 | Installs a command named like one that scripts expect from the system or the package manager (`node`, `npm`, `git`, `curl`, ...): `node_modules/.bin` comes first in the PATH of `npm run`, so its file runs instead | conclusive |
-| The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | weak: age |
+| The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | weak: growth |
 
 ### What fails
 
@@ -239,7 +239,8 @@ deepwatch, not comparable to CVSS. It goes by what the signals say together, not
 
 So a new install script fails in a release within the cooldown, and a new dependency fails
 when the publisher is new too. A strong or weak signal that nothing confirms is reported and
-does not fail, and three signs of when a version came out are one fact, not three. Replayed on 3,780 releases
+does not fail, and three signs of when a version came out are one fact, not three. So are the
+signs of a young package that grows: it is new, it gets larger, it gets dependencies. Replayed on 3,780 releases
 of 1,505 popular packages as if each was scanned an hour after it was published, 0.90% fail;
 the sum of points that decided before 0.6.0 failed 2.78%. The JSON report has the level of each
 finding as `hijack` (`conclusive`, `suspect` or `review`, and `because`: the signals that decided),
@@ -299,8 +300,8 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
 | Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | sufficient |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |
-| Code that runs when the package is loaded newly does one of the things below | sufficient |
-| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | sufficient |
+| Code that runs when the package is loaded newly does one of the things below | sufficient or strong, see there |
+| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | strong |
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
 | A new executable (ELF, Mach-O, Windows PE) not named `.js` | weak: binary |
 
@@ -337,7 +338,9 @@ only counts what no file of the previous version did:
 - deletes itself.
 
 A first release has nothing to compare with, so only decoded code, those addresses and
-self-deletion count there. A single one fails, also after the cooldown. On the
+self-deletion count there. Any of those three alone is sufficient, and so are two different
+things of the list at once: they fail also after the cooldown. Another one alone is strong,
+because honest tools do that too. On the
 latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
