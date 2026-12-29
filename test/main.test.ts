@@ -35,6 +35,7 @@ function network(override: (call: Call) => Reply | undefined = () => undefined) 
     const special = override(call);
     if (special) return special;
     if (call.method === 'HEAD' && call.url.startsWith(NPM)) return OLD_UPLOAD;
+    if (call.url === `${NPM}/-/npm/v1/security/advisories/bulk`) return { body: {} };
     if (call.url === `${OSV}/v1/querybatch`) {
       // Answer in the order of the request; the recording covers these four packages.
       const recorded = JSON.parse(readFileSync(fixture('osv/querybatch.json'), 'utf8')).results;

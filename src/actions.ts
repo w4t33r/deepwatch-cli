@@ -1,5 +1,5 @@
 import { isUrlSignal } from './lockfile/tamper.ts';
-import { ratingText } from './report.ts';
+import { advisoryUrl, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
 import { meetsLimit, remaining, SUSPECT_THRESHOLD, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
@@ -183,9 +183,9 @@ export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, '
 /** `GHSA-x (CVSS 7.5 HIGH, EPSS 0.1%): summary, https://osv.dev/vulnerability/GHSA-x`. */
 function describe(a: RatedAdvisory): string {
   const id = clean(a.id, 60);
-  const rating = a.malicious ? '' : ` (${ratingText(a)})`;
+  const rating = a.malicious && a.source === undefined ? '' : ` (${ratingText(a)})`;
   const summary = a.summary ? `: ${clean(a.summary, SUMMARY_MAX)}` : '';
-  return `${id}${rating}${summary}, https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+  return `${id}${rating}${summary}, ${advisoryUrl({ ...a, id })}`;
 }
 
 function isDirect(f: Finding): boolean {

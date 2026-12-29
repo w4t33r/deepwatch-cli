@@ -7,6 +7,14 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Added
+
+- A second source for malware: npm's bulk advisory endpoint, which `npm audit` uses and which
+  serves GitHub's advisories. It is asked in addition to OSV, in `scan` and `inspect`, and only
+  about packages from npmjs. A package that only GitHub calls malware fails the scan, marked
+  `malware according to GitHub, not OSV`; its advisory has `"source": "github"` in the JSON
+  report. If the endpoint fails, a warning says so.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed

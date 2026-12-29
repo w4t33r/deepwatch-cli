@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 
+import { addNpmMalware, isFromNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { InputError } from './errors.ts';
@@ -129,7 +130,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
   const step = opts.onProgress ?? (() => {});
   step(`Looking up ${registry.length} packages`);
-  const [osv, facts, confusion] = await Promise.all([
+  const [fromOsv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -146,6 +147,12 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     }),
   ]);
   warnings.push(...facts.warnings, ...confusion.warnings);
+  // After the registry check, which tells whether npmjs has a package the lockfile gives no URL for.
+  const known = (id: string) => facts.facts.has(id);
+  const npmjs = registry.filter((p) => trusted(p) && isFromNpmjs(p, { ...config, known }));
+  const npm = await queryNpmMalware(npmjs, opts.http);
+  warnings.push(...npm.warnings);
+  const osv = addNpmMalware(fromOsv, npm);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {

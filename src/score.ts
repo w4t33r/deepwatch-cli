@@ -15,6 +15,8 @@ export interface RatedAdvisory {
   severity?: GhsaSeverity;
   cves: string[];
   malicious: boolean;
+  /** `github`: GitHub's database, which npm serves, calls it malware and OSV does not. Absent for OSV. */
+  source?: 'github';
   /** Lowest version above the installed one that fixes this advisory. */
   fix?: string;
   /** Absent when the advisory has no CVSS vector: "no data", not a low score. */
@@ -165,6 +167,7 @@ export function rateAdvisory(
   intel: Intel | undefined,
 ): RatedAdvisory {
   const out: RatedAdvisory = { id: adv.id, cves: adv.cves, malicious: adv.malicious };
+  if (adv.source !== undefined) out.source = adv.source;
   if (adv.summary !== undefined) out.summary = adv.summary;
   if (adv.severity !== undefined) out.severity = adv.severity;
   const fix = nearestFix(pkg.version, fixedVersions(adv, pkg.name));

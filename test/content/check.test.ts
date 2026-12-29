@@ -156,6 +156,7 @@ describe('scan with the content check', () => {
   }
   const registry = () =>
     tarballs((call) => {
+      if (call.url.endsWith('/advisories/bulk')) return { body: {} };
       if (call.url.endsWith('/v1/querybatch')) return { body: { results: [{}] } };
       if (call.method === 'HEAD') return { headers: { 'last-modified': new Date(NOW.getTime() - 5 * 86_400_000).toUTCString() } };
       if (call.url === `${NPM}/lib`) {
@@ -203,6 +204,7 @@ describe('scan with the typosquat check', () => {
     };
     await writeFile(join(dir, 'package-lock.json'), JSON.stringify(lock));
     const net = fakeFetch((call) => {
+      if (call.url.endsWith('/advisories/bulk')) return { body: {} };
       if (call.url.endsWith('/v1/querybatch')) return { body: { results: [{}, {}] } };
       if (call.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
       return { status: 404 };

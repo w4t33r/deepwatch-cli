@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
+import { addNpmMalware, isFromNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
 import { paint } from './color.ts';
@@ -25,7 +26,7 @@ import {
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { allowedText, badge, ratingText, signalText } from './report.ts';
+import { advisoryUrl, allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
 import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
@@ -160,7 +161,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
   const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
-  const [osv, found, confusion] = await Promise.all([
+  const [fromOsv, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
@@ -172,6 +173,17 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   if ((status === 'removed' || status === 'not-found') && !(await packageExists(name, registryOpts, base))) {
     status = 'unknown-package';
   }
+  // Asked when a scan of this lockfile would ask. --registry alone decides without one.
+  const asked = lock?.pkg ?? pkg;
+  const rules = {
+    privateScopes: lock?.privateScopes ?? [],
+    privateDefault: lock?.privateDefault ?? false,
+    known: () => status === 'published' || status === 'removed',
+  };
+  const ask = base === NPMJS && !lock?.signals.some(isUrlSignal) && isFromNpmjs(asked, rules);
+  const npm = await queryNpmMalware(ask ? [asked] : [], opts.http);
+  warnings.push(...npm.warnings);
+  const osv = addNpmMalware(fromOsv, npm);
   if (status === 'unknown-package') {
     if (osv.advisories.size === 0) throw new InputError(`${base} has no package named ${name}, and OSV knows none`);
     warnings.push(`${base} has no package named ${name}`);
@@ -319,6 +331,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     })),
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
+    privateDefault: config.privateDefault,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
     signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
   };
@@ -475,8 +488,8 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
   for (const a of advisories) {
     const head = `${a.id}${a.malicious ? ' MALWARE' : ''}`;
     out.push(`  ${clean(head)}: ${clean(a.summary ?? '', 100)}`);
-    out.push(`    https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`);
-    if (!a.malicious) out.push(`    ${clean(ratingText(a))}`);
+    out.push(`    ${clean(advisoryUrl(a))}`);
+    if (!a.malicious || a.source !== undefined) out.push(`    ${clean(ratingText(a))}`);
   }
 
   out.push('', c.bold('Contents'));

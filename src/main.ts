@@ -71,8 +71,8 @@ Options for scan:
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
   --sarif <file>       write the findings as SARIF, for GitHub code scanning
-  --offline            take KEV and EPSS from the cache only (OSV and the
-                       registry are still queried)
+  --offline            take KEV and EPSS from the cache only (OSV, npm's
+                       advisories and the registry are still queried)
   --no-content         do not download the tarballs of suspicious versions to
                        compare their contents (they are never run either way)
   --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: deepwatch in the
