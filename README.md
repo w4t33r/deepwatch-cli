@@ -282,7 +282,8 @@ terminal escape sequences.
 
 A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
 new account: moving to it is a hardening. The provenance repository and workflow are
-read from the attestation the registry links to, and so are the branch and the event; deepwatch does not verify its
+read from the attestation the registry links to, and so are the branch, the event and GitHub's ids of
+the repository and its owner, which tell a renamed repository from another one; deepwatch does not verify its
 signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
@@ -343,7 +344,8 @@ only for what an honest release rarely starts doing, in new and changed `.js` fi
 only counts what no file of the previous version did:
 
 - runs decoded or downloaded code (`eval(atob(...))`, `new Function('require', ...)`,
-  `.then(eval)`, `base64 --decode` in a shell command);
+  `.then(eval)`, `eval(res.data)`, `Function.constructor(...)`,
+  `base64 --decode` in a shell command);
 - starts a Node process that outlives it (`detached`);
 - reads tokens or credentials;
 - contacts an address malware uses: Telegram bots, webhook.site, raw pastes and gists,
