@@ -7,6 +7,17 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-30
+
+### Security
+
+- A project's `.npmrc` that makes npm read settings from another file (`userconfig`,
+  `globalconfig`, a `prefix` whose folder has npm settings) ends the scan with exit code 2 in every
+  spelling. Before, some were missed, and packages without a URL in `package-lock.json` could then
+  come from a registry that deepwatch did not know of.
+- On Windows, a scan no longer opens network paths (`\\server\share`) that settings of the scanned
+  project name.
+
 ## [0.6.1] - 2026-12-30
 
 When you update: package contents and registry facts are read anew, so the first scan takes longer.

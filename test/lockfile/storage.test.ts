@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
 import type { Installer } from '../../src/lockfile/index.ts';
 import { allowedRegistries, yarnrcPairs } from '../../src/lockfile/registries.ts';
+import { isOnOtherComputer } from '../../src/lockfile/storage.ts';
 import type { Env } from '../../src/types.ts';
 
 const E = 'https://npm.corp.test';
@@ -298,6 +299,34 @@ describe('settings files as the package managers read them', () => {
     }
     for (const text of ['foo, https-proxy "http://p.test"\nstrict-ssl false', 'a 1\rhttps-proxy "http://p.test"\rstrict-ssl false', '--*.https-proxy "http://p.test"\n--*.strict-ssl false']) {
       await assert.rejects(warnings({ '.yarnrc': `${text}\n` }, 'yarn1'), /https-proxy/, text);
+    }
+  });
+});
+
+describe('a path on another computer', () => {
+  it('is one that Windows opens on the network, unless the project is there', () => {
+    const root = 'C:\\w';
+    for (const path of ['//h.test/x', '\\\\h.test\\x\\y', '//H.test/x/../../z', '\\\\?\\UNC\\h.test\\x', '\\\\.\\pipe\\x']) {
+      assert.equal(isOnOtherComputer(win32.resolve(root, path), root, win32.parse), true, path);
+      assert.equal(isOnOtherComputer(posix.resolve('/w', path), '/w', posix.parse), false, `${path} is a plain path elsewhere`);
+    }
+    for (const path of ['x', '../x', '/x', 'D:/x', '//']) assert.equal(isOnOtherComputer(win32.resolve(root, path), root, win32.parse), false, path);
+    assert.equal(isOnOtherComputer('\\\\Work\\p\\a\\x', '\\\\work\\p\\a', win32.parse), false);
+    assert.equal(isOnOtherComputer('\\\\work\\q\\x', '\\\\work\\p\\a', win32.parse), true);
+  });
+
+  it('is never opened: npm and Yarn would read settings there', { skip: process.platform !== 'win32' }, async () => {
+    // `.invalid` is no host anywhere. The message shows that nobody asked for it.
+    const dir = await mkdtemp(join(tmpdir(), 'deepwatch-share-'));
+    try {
+      const at = async (files: Record<string, string>, installer: Installer) => {
+        for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+        return allowedRegistries(join(dir, 'x.lock'), { installer, folders: [] }, [], { HOME: join(dir, 'home') });
+      };
+      await assert.rejects(at({ '.npmrc': 'prefix=//h.invalid/x\n' }, 'npm'), /sets prefix, a folder on another computer/);
+      await assert.rejects(at({ '.npmrc': '', '.yarnrc.yml': "injectEnvironmentFiles: ['//h.invalid/x/.env']\nnpmRegistryServer: '${R:-https://registry.npmjs.org}'\n" }, 'yarn'), /names a file on another computer/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
