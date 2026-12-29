@@ -7,7 +7,7 @@ import { after, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import type { OsvResult } from '../../src/advisories/osv.ts';
-import { isEmptyPackage, withoutPlaceholders } from '../../src/content/placeholder.ts';
+import { isEmptyPackage, withoutPlaceholders, type PlaceholderCopy } from '../../src/content/placeholder.ts';
 import { inspect } from '../../src/inspect.ts';
 import { scan } from '../../src/scan.ts';
 import type { LockedPackage } from '../../src/types.ts';
@@ -99,7 +99,7 @@ describe('isEmptyPackage', () => {
 });
 
 describe('a placeholder that OSV calls malware', () => {
-  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean; offline?: boolean } = {}) {
+  async function both(served: Uint8Array | undefined, over: { integrity?: string; resolved?: string; version?: string; content?: boolean; offline?: boolean; second?: object } = {}) {
     const version = over.version ?? VERSION;
     const net = fakeFetch((c) => {
       if (c.url.endsWith('/v1/querybatch')) return { body: { results: [{ vulns: [{ id: 'MAL-1' }] }] } };
@@ -115,7 +115,7 @@ describe('a placeholder that OSV calls malware', () => {
     const lockfile = join(dir, 'package-lock.json');
     const integrity = over.integrity ?? sri(served ?? EMPTY);
     const entry = { version, resolved: over.resolved ?? URL.replace(VERSION, version), integrity };
-    await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry } }));
+    await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry, ...(over.second && { 'node_modules/b/node_modules/fs': over.second }) } }));
     const common = {
       lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'),
       http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, ...(over.content === false && { content: false }), ...(over.offline && { offline: true }),
@@ -144,6 +144,12 @@ describe('a placeholder that OSV calls malware', () => {
     assert.equal((await both(EMPTY, { version: '1.0.0' })).malicious, true, 'another version');
   });
 
+  it('stays malware when a second copy in the lockfile has another hash', async () => {
+    const second = { version: VERSION, resolved: URL, integrity: sri(Buffer.from('other')) };
+    assert.equal((await both(EMPTY, { second })).malicious, true);
+    assert.equal((await both(EMPTY, { second: { ...second, integrity: sri(EMPTY) } })).malicious, false);
+  });
+
   it('is not fetched from a URL that cannot be trusted', async () => {
     const resolved = `https://evil.example/fs/-/fs-${VERSION}.tgz`;
     const got = await both(EMPTY, { resolved });
@@ -154,11 +160,13 @@ describe('a placeholder that OSV calls malware', () => {
 
 describe('withoutPlaceholders', () => {
   const osv = { byPackage: new Map([[`fs@${VERSION}`, ['MAL-1']]]), advisories: new Map([['MAL-1', { malicious: true }]]) } as unknown as OsvResult;
-  const run = async (over: Partial<LockedPackage>, elsewhere = false) => {
+  const run = async (over: Partial<PlaceholderCopy>, elsewhere = false, others: Array<Partial<PlaceholderCopy>> = []) => {
     const net = fakeFetch(() => ({ bytes: EMPTY }));
-    const pkg = { name: 'fs', version: VERSION, dev: false, optional: false, ...over } as LockedPackage;
+    const base = { name: 'fs', version: VERSION, source: 'registry' as const };
+    const pkg = { ...base, ...over } as unknown as LockedPackage;
+    const entries = [over, ...others].map((o) => ({ ...base, ...o }));
     const http = { fetch: net.fetch, attempts: 1, backoffMs: 0 };
-    const got = await withoutPlaceholders(osv, [pkg], { http, fromElsewhere: () => elsewhere });
+    const got = await withoutPlaceholders(osv, [pkg], { http, entries, fromElsewhere: () => elsewhere });
     return { malware: got.osv.byPackage.size === 1, calls: net.calls.length };
   };
   const integrity = sri(EMPTY);
@@ -173,6 +181,33 @@ describe('withoutPlaceholders', () => {
     assert.deepEqual(await run({}), { malware: false, calls: 1 });
     assert.deepEqual(await run({}, true), { malware: true, calls: 0 });
     assert.deepEqual(await run({ integrity }, true), { malware: false, calls: 1 }, 'the same bytes, wherever they come from');
+  });
+
+  it('needs every copy to pass', async () => {
+    const good = { integrity, resolved: URL };
+    const other = sri(Buffer.from('other'));
+    assert.equal((await run(good, true, [good])).malware, false);
+    const bad: Array<[string, Partial<PlaceholderCopy>]> = [
+      ['another hash', { ...good, integrity: other }],
+      ['another registry', { ...good, resolved: URL.replace('registry.npmjs.org', 'npm.example.com') }],
+      ['no hash, and perhaps another registry', { resolved: URL }],
+      ['git', { source: 'git', resolved: 'git+ssh://git@github.com/x/fs.git' }],
+      ['a folder', { source: 'file', resolved: 'file:fs' }],
+      ['inside another package', { bundled: true }],
+    ];
+    for (const [label, copy] of bad) {
+      assert.equal((await run(good, true, [copy])).malware, true, label);
+      assert.equal((await run(copy, true, [good])).malware, true, `${label}, first`);
+    }
+  });
+
+  it('compares every hash of an integrity, and refuses one it cannot compare', async () => {
+    const sha1 = `sha1-${createHash('sha1').update(EMPTY).digest('base64')}`;
+    const other = sri(Buffer.from('other'));
+    assert.equal((await run({ integrity: `${sha1} ${integrity}` }, true)).malware, false);
+    for (const i of [`${sha1} ${other}`, `${sha1} ${other}?x`, `${integrity}?x`, `${sha1} md5-AAAA`, `${sha1} sha512-`]) {
+      assert.equal((await run({ integrity: i }, true)).malware, true, i);
+    }
   });
 });
 

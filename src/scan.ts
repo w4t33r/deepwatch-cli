@@ -15,7 +15,7 @@ import {
   allowedRegistries, folderWarning, fromElsewhere, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
 } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
-import { checkRegistry, tarballUrl } from './registry/registry.ts';
+import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
@@ -135,7 +135,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
   const step = opts.onProgress ?? (() => {});
   step(`Looking up ${registry.length} packages`);
-  const [known, facts, confusion] = await Promise.all([
+  const [listed, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -154,13 +154,13 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
   const { osv, warnings: placeholders } =
     opts.content === false || opts.offline
-      ? { osv: known, warnings: [] }
-      : await withoutPlaceholders(known, registry.filter(trusted), { ...(opts.http && { http: opts.http }), fromElsewhere: (p) => fromElsewhere(p.name, config) });
+      ? { osv: listed, warnings: [] }
+      : await withoutPlaceholders(listed, registry.filter(trusted), { ...(opts.http && { http: opts.http }), entries: parsed.entries, fromElsewhere: (p) => fromElsewhere(p.name, config) });
   warnings.push(...facts.warnings, ...confusion.warnings, ...placeholders);
   for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
-    const found: Signal[] = hijackSignals(f, now(), cooldownHours);
+    const found: Signal[] = hijackSignals(settle(f, listed.byPackage.has(id)), now(), cooldownHours);
     // The lockfile may have told already that it installs a command over a known one.
     const known = signals.get(id) ?? [];
     const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));

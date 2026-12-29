@@ -44,8 +44,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 5: code that runs on import is compared too (runtime.ts). */
-const CACHE_VERSION = 5;
+/** 6: agent settings that only list permissions do not count (runtime.ts). */
+const CACHE_VERSION = 6;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
@@ -167,7 +167,8 @@ export function integrityMismatch(bytes: Uint8Array, integrity: string | undefin
   const order = ['sha512', 'sha384', 'sha256', 'sha1'];
   const hashes = integrity
     .split(/\s+/)
-    .map((h) => /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/=]+)$/.exec(h))
+    // Options (`?...`) change nothing about the hash, and installers compare it.
+    .map((h) => /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/=]+)(?:\?\S*)?$/.exec(h))
     .filter((m): m is RegExpExecArray => m !== null)
     .sort((a, b) => order.indexOf(a[1] as string) - order.indexOf(b[1] as string));
   const best = hashes[0];

@@ -4,11 +4,11 @@ import { gunzipSync } from 'node:zlib';
 import type { OsvResult } from '../advisories/osv.ts';
 import { ServiceError } from '../errors.ts';
 import { fetchBytes, TooLargeError, type HttpOptions } from '../http.ts';
+import type { Entry } from '../lockfile/collect.ts';
 import { mapLimit } from '../pool.ts';
 import { tarballUrl } from '../registry/registry.ts';
 import { clean } from '../text.ts';
 import type { LockedPackage } from '../types.ts';
-import { integrityMismatch } from './check.ts';
 import { readTgz, TarError } from './tar.ts';
 
 /**
@@ -34,10 +34,15 @@ const FIELDS: ReadonlySet<string> = new Set([
 const MAX_BYTES = 16 * 1024;
 const MAX_UNPACKED = 64 * 1024;
 
+/** What a copy in the lockfile says about where its bytes come from. */
+export type PlaceholderCopy = Pick<Entry, 'name' | 'version' | 'source' | 'resolved' | 'integrity' | 'bundled'>;
+
 export interface PlaceholderOptions {
   http?: HttpOptions;
+  /** Every copy the lockfile lists: one that installs other bytes keeps the advisory for all. */
+  entries: readonly PlaceholderCopy[];
   /** Whether the project may install the package from another registry than npm's: then other bytes than those read here. */
-  fromElsewhere: (p: LockedPackage) => boolean;
+  fromElsewhere: (p: { name: string }) => boolean;
 }
 
 /** `osv` without the malware advisories of verified placeholders, and a warning that names them. */
@@ -66,19 +71,29 @@ export async function withoutPlaceholders(
 
 async function isEmpty(p: LockedPackage, opts: PlaceholderOptions): Promise<boolean> {
   const url = tarballUrl(p);
-  if (!url.startsWith(NPMJS)) return false;
+  const copies = opts.entries.filter((e) => e.name === p.name && e.version === p.version);
+  if (!url.startsWith(NPMJS) || copies.length === 0) return false;
   // With a hash, what is read here is what gets installed, wherever it comes from. Yarn 2+
-  // records none for the tarball, so there the registry has to be npm's. An integrity that
-  // cannot be compared is not a match.
-  if (!p.integrity && opts.fromElsewhere(p)) return false;
-  if (p.integrity && !/(^|\s)sha(512|384|256|1)-[A-Za-z0-9+/=]+(\s|$)/.test(p.integrity)) return false;
+  // records none for the tarball, so there the registry has to be npm's.
+  const fromNpm = (c: PlaceholderCopy) =>
+    c.source === 'registry' && !c.bundled && tarballUrl(c) === url && (c.integrity !== undefined || !opts.fromElsewhere(c));
+  if (!copies.every(fromNpm)) return false;
   try {
     const bytes = await fetchBytes(url, opts.http, MAX_BYTES);
-    return integrityMismatch(bytes, p.integrity) === undefined && isEmptyPackage(bytes, p.name);
+    return copies.every((c) => c.integrity === undefined || isHashOf(bytes, c.integrity)) && isEmptyPackage(bytes, p.name);
   } catch (err) {
     if (err instanceof ServiceError || err instanceof TooLargeError || err instanceof TarError) return false;
     throw err;
   }
+}
+
+/**
+ * Whether every hash of an integrity is one of these bytes. Installers pick one of several, and
+ * skip those they cannot read: with a hash in any other form nothing tells which they compare.
+ */
+function isHashOf(bytes: Uint8Array, integrity: string): boolean {
+  const hashes = integrity.trim().split(/\s+/).map((h) => /^(sha512|sha384|sha256|sha1)-([A-Za-z0-9+/]+={0,2})$/.exec(h));
+  return hashes.every((h) => h !== null && createHash(h[1] as string).update(bytes).digest('base64') === h[2]);
 }
 
 /** Whether a tarball holds nothing but a harmless package.json for `name` and npm's README. */
