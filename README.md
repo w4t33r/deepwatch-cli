@@ -76,7 +76,7 @@ Does not block  2 packages, most serious first
   minimist@1.2.5  vulnerability, CVSS 9.8 CRITICAL, EPSS 4.6%, fixed in 1.2.6
   lodash@4.17.20  4 vulnerabilities, up to CVSS 8.1 HIGH and EPSS 21%, fixed in 4.18.0
 
-✖ MALWARE  2 packages: known malicious code, or a version npm removed
+✖ MALWARE  2 packages: known malicious code, or a version taken off npm
 
   flatmap-stream@0.1.1 (dev)
     where  package-lock.json:16, comes in through event-stream@3.3.6

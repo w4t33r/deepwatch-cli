@@ -35,6 +35,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 - A package that Yarn 2+ patches is checked under its own name, also when it is installed under
   another one (`typescript` as a patched `@typescript/typescript6`).
 
+### Fixed
+
+- The advice for a version removed from npm no longer states that every machine with it is
+  compromised when no advisory calls it malware: authors withdraw broken releases too. It
+  still fails the scan. The advice for a new install script no longer says that it ran.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
