@@ -163,7 +163,7 @@ describe('scan and inspect with npm malware', () => {
     fakeFetch((c) => {
       if (c.url === BULK) return bulk(c);
       if (c.url.endsWith('/v1/querybatch')) return { body: { results: (c.body as { queries: unknown[] }).queries.map(() => ({})) } };
-      if (c.method === 'HEAD' && c.url.startsWith(NPM) && /hidden|@corp/.test(c.url)) return { status: 404 };
+      if (c.method === 'HEAD' && c.url.startsWith(`${NPM}/`) && /hidden|@corp/.test(c.url)) return { status: 404 };
       if (c.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
       if (c.url === `${NPM}/art-template`) return { body: { time: { '4.13.5': '2024-01-01T00:00:00Z' }, versions: { '4.13.5': { dist: {} } } } };
       return { status: 404 };
