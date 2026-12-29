@@ -7,6 +7,12 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ## [Unreleased]
 
+### Added
+
+- Code that runs on import is also checked for hidden names: a host or a module name put
+  together from string pieces, or a URL kept in base64 (`runtime-capability-added`, +30,
+  first releases included). Over a thousand packages hid their server this way in 2026.
+
 ## [0.5.1] - 2026-12-29
 
 ### Fixed
