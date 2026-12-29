@@ -32,6 +32,9 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ### Added
 
+- Code that runs on import and evaluates the answer of a server (`eval(res.data)`,
+  `eval(await res.text())`) or builds code through `Function.constructor` counts as running
+  downloaded code (`runtime-capability-added`, sufficient, first releases included).
 - Code that runs on import is also checked for hidden names: a host or a module name put
   together from string pieces, or a URL kept in base64 (`runtime-capability-added`,
   sufficient, first releases included). Over a thousand packages hid their server this way in 2026.
