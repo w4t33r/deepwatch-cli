@@ -120,6 +120,35 @@ describe('parseYaml', () => {
     }
   });
 
+  it('refuses what js-yaml, which pnpm and Yarn use, reads differently', () => {
+    const bad: Array<[string, string, RegExp]> = [
+      ['a merge key', 'a: {b: 1, <<: {c: 2}}', /merge keys/],
+      ['a merge key in a block', 'a:\n  <<: {c: 2}', /merge keys/],
+      ['a comment inside a flow mapping', 'a: {b: 1 # }\n, c: 2}', /comment inside a flow/],
+      ['a line that continues a flow mapping', 'a: {b: 1}\n, c: 2}', /cannot read the key/],
+      ['a space before the colon', 'a : 1', /cannot read the key/],
+      ['a space before the colon in a flow mapping', 'a: {b : 1}', /space before ":"/],
+      ['a tab after the colon', 'a:\t{b: 1}', /cannot read the key/],
+      ['a tab before a value', 'a: \t1', /tab before a value/],
+      ['a tab in a flow mapping', 'a: {b:\t1, c: 2}', /a tab or a comment/],
+      ['a tab before a comment', 'a: b\t#c', /tab in unquoted text/],
+      ['a tab before a comment in a sequence', 'a:\n  - b\t#c', /tab in unquoted text/],
+      ['a tab after a key in a sequence', 'a:\n  - b:\t # c', /tab in unquoted text/],
+      ['a tab in a continued line', 'a: b\n  c\t#d', /tab in unquoted text/],
+      ['a sequence on the line of another', 'a:\n  - - b\n  - c', /starts on the line of another/],
+      ['a key without a value in a flow sequence', 'a: [b:, c]', /key without a space/],
+      ['a comment before the colon', 'a #b: 1', /cannot read the key/],
+      ['an explicit key in a block', 'a:\n  - ? b', /explicit keys/],
+      ['a null key', '~: 1', /key without a name/],
+      ['an explicit key', 'a: [? "b"]', /explicit keys/],
+      ['a lone carriage return in a comment', 'a: 1\n# x\rb: 2', /line 2: carriage return/],
+      ['a key that sets the prototype', 'a:\n  __proto__: {b: 1}', /unexpected key "__proto__"/],
+    ];
+    for (const [label, text, error] of bad) assert.throws(() => parseYaml(text, 'x.yaml'), error, label);
+    assert.deepEqual(parseYaml('a: b # c\td\nd: "e\tf"'), { a: 'b', d: 'e\tf' });
+    assert.deepEqual(parseYaml('a: # note\n  b: 1\nc: # none'), { a: { b: '1' }, c: null });
+  });
+
   it('splits a stream into documents, and parseYaml refuses more than one', () => {
     const text = '---\na: 1\n\n---  # second\na: 2\n...\n---\n';
     assert.deepEqual(parseYamlDocuments(text), [{ a: '1' }, { a: '2' }]);

@@ -1,4 +1,5 @@
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
 
 /**
@@ -6,8 +7,6 @@ import type { Signal } from '../types.ts';
  * every `npm run`, `npx` and lifecycle script, so a package that installs a command named
  * `node` or `git` runs instead of the real one, without any install script.
  */
-
-export const BIN_POINTS = 60;
 
 /** Commands that scripts call and expect from the system or the package manager. */
 const COMMANDS: ReadonlySet<string> = new Set(
@@ -52,9 +51,5 @@ export function binSignal(shadowed: readonly string[]): Signal | undefined {
   if (shadowed.length === 0) return undefined;
   const names = shadowed.slice(0, 3).map((c) => `"${clean(c, 20)}"`).join(', ');
   const more = shadowed.length > 3 ? ` and ${shadowed.length - 3} more` : '';
-  return {
-    code: 'bin-shadows-command',
-    text: `installs its own command ${names}${more}, which npm run and npx start instead of the real one`,
-    points: BIN_POINTS,
-  };
+  return signal('bin-shadows-command', `installs its own command ${names}${more}, which npm run and npx start instead of the real one`);
 }

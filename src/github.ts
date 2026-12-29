@@ -107,8 +107,8 @@ export function stepSummary(report: Report, leftOut = 0): string {
       '',
       '### Findings',
       '',
-      '| | Package | CVSS | EPSS | KEV | Hijack score | Fix | Why |',
-      '| --- | --- | ---: | ---: | --- | ---: | --- | --- |',
+      '| | Package | CVSS | EPSS | KEV | Signals | Fix | Why |',
+      '| --- | --- | ---: | ---: | --- | --- | --- | --- |',
       ...report.findings.slice(0, TABLE_LIMIT).map((f) =>
         [
           f.failing ? '**!**' : '',
@@ -116,7 +116,7 @@ export function stepSummary(report: Report, leftOut = 0): string {
           f.malicious || f.cvss === undefined ? '-' : f.cvss.toFixed(1),
           f.malicious || f.epss === undefined ? '-' : percent(f.epss),
           f.kev ? 'yes' : '-',
-          f.hijackScore > 0 ? String(f.hijackScore) : '-',
+          f.hijack?.level ?? '-',
           f.fix ? code(f.fix, true) : f.malicious ? 'remove' : '-',
           md([...f.signals.map(signalText), ...advisoryText(f), ...allowedText(f)].join('; ')),
         ].join(' | '),
@@ -216,9 +216,9 @@ function actionMarkdown(a: Action): string[] {
   ];
 }
 
-/** A step, with a trailing shell command shown as code. */
+/** A step, with a trailing shell command or allowlist entry shown as code. */
 function step(text: string): string {
-  const m = /^(.*?: )((?:git|npm|deepwatch) .+)$/.exec(text);
+  const m = /^(.*?: )((?:(?:git|npm|deepwatch) |\{"package":).+)$/.exec(text);
   return m ? `${md(m[1] as string)} ${code(m[2] as string)}` : md(text);
 }
 

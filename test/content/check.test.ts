@@ -179,7 +179,8 @@ describe('scan with the content check', () => {
     const report = await scan({ ...opts, cacheDir: await tempDir(), http: http(on.fetch) });
     assert.equal(report.summary.contentChecked, 1);
     assert.deepEqual(report.findings[0]?.signals.map((s) => s.code), ['install-capability-added']);
-    assert.equal(report.findings[0]?.failing, false, '40 alone does not fail suspect');
+    assert.equal(report.findings[0]?.failing, true, 'enough alone, two days past the cooldown');
+    assert.equal(report.findings[0]?.hijack?.level, 'suspect');
 
     const off = registry();
     const quiet = await scan({ ...opts, cacheDir: await tempDir(), content: false, http: http(off.fetch) });

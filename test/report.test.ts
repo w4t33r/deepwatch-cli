@@ -4,6 +4,7 @@ import { it } from 'node:test';
 import { cvssText, percent, ratingText, renderCsv, summaryLine, topCvssText } from '../src/report.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding, RatedAdvisory } from '../src/score.ts';
+import { hijackOf, signal } from '../src/tiers.ts';
 
 const finding = (over: Partial<Finding>): Finding => ({
   name: 'pkg',
@@ -43,7 +44,7 @@ const report = (findings: Finding[]): Report => ({
 
 it('CSV neutralizes spreadsheet formulas and quotes commas and quotes', () => {
   const csv = renderCsv(
-    report([finding({ signals: [{ code: 'fresh', text: '=HYPERLINK("http://x","y"), click', points: 0 }] })]),
+    report([finding({ signals: [signal('fresh', '=HYPERLINK("http://x","y"), click', { strength: 'info' })] })]),
   );
   const row = csv.split('\r\n')[1] ?? '';
   assert.ok(row.includes(`,"'=HYPERLINK(""http://x"",""y""), click",`), row);
@@ -55,13 +56,13 @@ it('says the verdict and the counts on one line', () => {
   assert.match(summaryLine(report([finding({ failing: true })]), true), /: \u001b\[1m\u001b\[31mFAIL\u001b\[39m\u001b\[22m$/);
 });
 
-it('CSV has the signals with their points, and nothing a terminal would act on', () => {
+it('CSV has the signals with their strengths, the level last, and nothing a terminal would act on', () => {
   const signals = [
-    { code: 'fresh' as const, text: 'published 3 h ago', points: 20 },
-    { code: 'new-install-script' as const, text: 'new install script: postinstall "node setup.js"', points: 40 },
+    signal('fresh', 'published 3 h ago'),
+    signal('new-install-script', 'new install script: postinstall "node setup.js"'),
   ];
-  const row = renderCsv(report([finding({ hijackScore: 60, signals })])).split('\r\n')[1] ?? '';
-  assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40",,'), row);
+  const row = renderCsv(report([finding({ hijack: hijackOf(signals) as NonNullable<Finding['hijack']>, hijackScore: 60, signals })])).split('\r\n')[1] ?? '';
+  assert.ok(row.endsWith(',60,"published 3 h ago [timing]; new install script: postinstall ""node setup.js"" [strong]",,,suspect'), row);
   const evil = renderCsv(report([finding({ name: 'evil\u001b]8;;https://x\u0007pkg\u202E' })]));
   assert.ok(!/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u202e]/.test(evil), JSON.stringify(evil));
 });
