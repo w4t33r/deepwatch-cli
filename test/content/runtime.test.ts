@@ -84,6 +84,7 @@ describe('runtimeHits', () => {
       `const css = ['.a{', 'color:red', '}'].join('')`,
       `const msg = 'Use the net' + 'work. Come on in'`,
       `const u = atob('${local}')`,
+      `const ns = atob('${Buffer.from('http://www.w3.org/2000/svg').toString('base64')}')`,
       `const png = 'iVBORw0KGgoAAAANSUhEUg=='`,
     ]) {
       assert.deepEqual(kinds(code), [], code);
