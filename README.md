@@ -480,7 +480,8 @@ settings of the `.npmrc` next to the lockfile and of the user config npm reads
 in the `.yarnrc.yml` next to it, also under `npmScopes`; `$npm_config_registry`; and every
 `--registry <url>`. A registry that only a file of the project names is trusted with a
 warning, because a change to the lockfile can change that file as well; `--registry <url>`
-confirms it. On npmjs and yarnpkg a tarball path must be exactly
+confirms it. No public mirror is trusted by default: the report prints the option to add, such as
+`--registry https://registry.npmmirror.com`, for a registry that you do use. On npmjs and yarnpkg a tarball path must be exactly
 `<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
 their own way (Artifactory, GitHub Packages), so there the path must name the package
 and the version.
@@ -494,7 +495,9 @@ pnpm 9, Yarn 1 and Bun install a git repository or a tarball that an edited entr
 to, and every one of them, npm 12, pnpm 12 and Yarn 4 included, installs another package
 under the name of the one asked for. The dependency specs that a dependency's entry
 claims are only written in the lockfile, so they are not trusted: a registry package that depends on a plain URL is flagged too,
-which is also how some malware fetches its payload from outside the registry.
+which is also how some malware fetches its payload from outside the registry. The report names
+the package that the lockfile says asks for it, so that you can compare with what that package has
+on the registry.
 
 Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
 source and of the name apply to it. Yarn 1 records no roots, but there the tarball URL must

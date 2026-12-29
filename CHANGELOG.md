@@ -27,6 +27,10 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
   one fact, because every young package grows.
 - Findings and the versions whose contents are read are ordered by that strength.
 - The text report, annotations, step summary and CSV `signals` show `[strong]` instead of `+40`.
+- For a git or URL source that the project did not ask for (`lockfile-undeclared-url`), the report
+  names the package that the lockfile says asks for it, and how to check that. It still fails.
+- For a lockfile URL on a registry that deepwatch was not told about (`lockfile-foreign-host`), the
+  report prints the `--registry` option that trusts it, if you do use that registry.
 - A CVSS 4.0 score is shown as `CVSS-B` or, with the threat metric, `CVSS-BT`, as the standard
   asks. The JSON has it as `nomenclature` in `cvss`. The scores and `--fail-on cvss:` are the same.
 
