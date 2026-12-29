@@ -40,7 +40,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "node --test \"test/**/*.test.ts\"",
-    "typecheck": "tsc",
+    "typecheck": "tsc && tsc -p tsconfig.build.json --noEmit",
     "check": "npm run typecheck && npm test",
     "check-pack": "node scripts/check-pack.js",
     "gen:popular": "node scripts/gen-popular.js"

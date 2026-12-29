@@ -17,7 +17,7 @@ git clone https://github.com/w4t33r/deepwatch-cli.git
 cd deepwatch-cli
 npm ci                      # dev dependencies only; install scripts are off (.npmrc)
 node src/cli.ts scan        # run from source, no build step
-npm run check               # type check, then all tests
+npm run check               # type check (src also as the build compiles it), then all tests
 ```
 
 One test file, or tests by name:
