@@ -9,6 +9,8 @@ the hijack points, the report format or exit-code policies; a patch version does
 
 ### Fixed
 
+- `scan package.json` says that it is not a lockfile and which file to pass, instead of
+  complaining about the `lockfileVersion` of `package-lock.json` (#68).
 - `--help`/`-h` after `scan`, `update` or `inspect` now prints the usage and exits 0,
   instead of failing with "Unknown option '--help'" (exit code 2).
 - `inspect` with a version that was never published (a typing mistake) says so and exits 2,

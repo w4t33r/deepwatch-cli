@@ -38,6 +38,11 @@ export function parseLockfile(path: string, text: string): ParsedLockfile {
 
 /** Fail early, before reading the file, on a lockfile format deepwatch cannot parse. */
 export function rejectUnreadable(path: string): void {
+  if (basename(path) === 'package.json') {
+    throw new InputError(
+      'package.json is not a lockfile: pass the lockfile next to it (package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock or bun.lock), or the folder',
+    );
+  }
   if (basename(path) === 'bun.lockb') {
     throw new InputError(
       'bun.lockb is binary; deepwatch reads the text lockfile. Run `bun install --save-text-lockfile --frozen-lockfile --lockfile-only` to write bun.lock, then scan that',

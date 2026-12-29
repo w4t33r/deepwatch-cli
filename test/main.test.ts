@@ -411,6 +411,14 @@ describe('deepwatch scan <folder>', () => {
     assert.match(stdout, /package-lock\.json/);
   });
 
+  it('exits 2 and names the right file when given package.json', async () => {
+    const { code, stdout, stderr } = await run(['scan', fixture('lockfiles/package.json')]);
+    assert.equal(code, 2);
+    assert.equal(stdout, '');
+    assert.match(stderr, /package\.json is not a lockfile: pass the lockfile next to it \(package-lock\.json, /);
+    assert.doesNotMatch(stderr, /lockfileVersion/);
+  });
+
   it('exits 2 with a clear error when the folder has no lockfile', async () => {
     const { code, stderr, calls } = await run(['scan', await tempDir()]);
     assert.equal(code, 2);
