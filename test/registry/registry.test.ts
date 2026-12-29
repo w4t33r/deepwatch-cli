@@ -305,22 +305,22 @@ describe('the registry cache', () => {
 describe('the version to compare with', () => {
   const HOUR = 3_600_000;
   /** A package with these versions: hours since publication, and what the metadata says. */
-  function pack(versions: Record<string, { hours: number; by?: string; hook?: boolean; deps?: string[] }>) {
+  function pack(versions: Record<string, { hours: number; by?: string; hook?: boolean; deps?: string[]; ci?: boolean | 'account' }>) {
     const all = Object.entries(versions);
     const corgiOf = Object.fromEntries(all.map(([v, x]) => [v, {
       version: v,
       hasInstallScript: x.hook === true,
       dependencies: Object.fromEntries((x.deps ?? []).map((d) => [d, '*'])),
-      dist: {},
+      dist: x.ci === true ? { attestations: { url: `${NPM}/-/npm/v1/attestations/lib@${v}`, provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } } : {},
     }]));
     return fakeFetch((c) => {
-      const v = /-(\d+\.\d+\.\d+)\.tgz$/.exec(c.url)?.[1];
+      const v = /-(\d+\.\d+\.\d+(?:-[\w.]+)?)\.tgz$/.exec(c.url)?.[1];
       if (c.method === 'HEAD') return { headers: { 'last-modified': hoursAgo(versions[v as string]?.hours ?? 0) } };
       if (c.url !== `${NPM}/lib`) return { body: { scripts: { postinstall: 'node x.js' } } };
       if (c.accept?.startsWith('application/vnd.npm')) return { body: { versions: corgiOf } };
       return {
         body: {
-          versions: Object.fromEntries(all.map(([v, x]) => [v, { _npmUser: { name: x.by ?? 'alice' } }])),
+          versions: Object.fromEntries(all.map(([v, x]) => [v, { _npmUser: { name: x.by ?? 'alice', ...(x.ci && { trustedPublisher: { id: 'github' } }) } }])),
           time: Object.fromEntries(all.map(([v, x]) => [v, new Date(NOW.getTime() - x.hours * HOUR).toISOString()])),
         },
       };
@@ -354,6 +354,54 @@ describe('the version to compare with', () => {
     assert.equal((await check('1.0.2', young.fetch)).got.previous?.version, '1.0.1');
     const later = pack({ '1.0.0': { hours: 24 * 400 }, '1.0.1': { hours: 101 }, '1.0.2': { hours: 100 } });
     assert.equal((await check('1.0.2', later.fetch)).got.previous?.version, '1.0.1');
+  });
+
+  it('says that the prereleases before this version had provenance, or came from CI, when the release did not', async () => {
+    const day = 24;
+    const rc = { ci: true, by: 'alice' };
+    const versions = { '1.9.0': { hours: day * 90 }, '2.0.0-rc.1': { hours: day * 20, ...rc }, '2.0.0-rc.2': { hours: day * 15, ...rc }, '2.0.0': { hours: 3 } };
+    const { got, signals } = await check('2.0.0', pack(versions).fetch);
+    assert.equal(got.previous?.version, '1.9.0', 'the other signals still compare with the release');
+    assert.deepEqual(signals, ['published 3 h ago', 'no provenance (2.0.0-rc.2 had it)']);
+    // Past the cooldown too, and when a prerelease without provenance came last.
+    const later = { ...versions, '2.0.0-rc.3': { hours: day * 12 }, '2.0.0': { hours: day * 10 } };
+    assert.deepEqual((await check('2.0.0', pack(later).fetch)).signals, ['no provenance (2.0.0-rc.2 had it)']);
+    // Another number does not avoid it.
+    const { '2.0.0': _, ...without } = versions;
+    assert.deepEqual((await check('2.0.1', pack({ ...without, '2.0.1': { hours: 3 } }).fetch)).signals, ['published 3 h ago', 'no provenance (2.0.0-rc.2 had it)']);
+    // Not from a prerelease of a later version or an earlier release, one still within the cooldown, or when this release has it.
+    const others: Array<Parameters<typeof pack>[0]> = [
+      { '1.9.0': versions['1.9.0'], '2.1.0-rc.1': { hours: day * 15, ...rc }, '1.8.0-rc.1': { hours: day * 15, ...rc }, '2.0.0': { hours: 3 } },
+      { '1.9.0': versions['1.9.0'], '2.0.0-rc.1': { hours: 5, ...rc }, '2.0.0': { hours: 3 } },
+      { ...versions, '2.0.0': { hours: 3, ...rc } },
+    ];
+    for (const other of others) assert.deepEqual((await check('2.0.0', pack(other).fetch)).signals, ['published 3 h ago']);
+    // The npm account tells the same, within the cooldown, when nothing has provenance.
+    const account: Parameters<typeof pack>[0] = { '1.9.0': versions['1.9.0'], '2.0.0-rc.1': { hours: day * 20, ci: 'account' }, '2.0.0': { hours: 3 } };
+    const run = await check('2.0.0', pack(account).fetch);
+    assert.deepEqual(run.signals, ['published 3 h ago', 'published with a personal token (CI published 2.0.0-rc.1)']);
+    assert.equal(asScanned(run.got, new Date(NOW.getTime() + 100 * HOUR)).trustedPrerelease, undefined, 'not known past the cooldown');
+  });
+
+  it('is a release for a release, whatever prereleases came in between', async () => {
+    const versions = {
+      '0.9.0-beta.1': { hours: 9999 },
+      '1.0.0': { hours: 24 * 90 },
+      '1.0.1-beta.1': { hours: 24 * 20, by: 'mallory', hook: true, deps: ['evil'] },
+      '1.0.1': { hours: 24 * 10, by: 'mallory', hook: true, deps: ['evil'] },
+      '1.0.2-rc.1': { hours: 24 * 9 },
+    };
+    const { got, signals } = await check('1.0.1', pack(versions).fetch);
+    assert.equal(got.previous?.version, '1.0.0');
+    assert.deepEqual(signals, ['new install script: postinstall "node x.js"', 'new dependency since 1.0.0: evil']);
+    // Within the cooldown as well.
+    const fresh = await check('1.0.1', pack({ ...versions, '1.0.1': { ...versions['1.0.1'], hours: 3 } }).fetch);
+    assert.equal(fresh.got.previous?.version, '1.0.0');
+    assert.equal(fresh.got.skipped, undefined);
+    // A prerelease is compared with whatever came before it, and a first release with its prereleases.
+    assert.equal((await check('1.0.2-rc.1', pack(versions).fetch)).got.previous?.version, '1.0.1');
+    assert.equal((await check('1.0.1-beta.1', pack(versions).fetch)).got.previous?.version, '1.0.0');
+    assert.equal((await check('1.0.0', pack({ ...versions, '1.0.0': { hours: 3 } }).fetch)).got.previous?.version, '0.9.0-beta.1');
   });
 
   it('still sees a dependency added right after a breaking release', async () => {
@@ -624,13 +672,40 @@ describe('readProvenance', () => {
     const payload = Buffer.from(
       JSON.stringify({
         predicate: {
-          invocation: { environment: { GITHUB_EVENT_NAME: 'push' }, configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
+          invocation: { environment: { GITHUB_EVENT_NAME: 'push', GITHUB_REPOSITORY_ID: '42', GITHUB_REPOSITORY_OWNER_ID: '5' }, configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
         },
       }),
     ).toString('base64');
     const doc = { attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] };
-    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml', ref: 'refs/heads/main', event: 'push' });
+    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml', ref: 'refs/heads/main', event: 'push', repositoryId: '42', ownerId: '5' });
     assert.equal(readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload: '!!' } } }] }), undefined);
+  });
+});
+
+describe('readProvenance ids', () => {
+  it('writes the workflow the same way for both formats, so a change of format is no change of source', () => {
+    const read = (entryPoint: string) => {
+      const predicate = { invocation: { configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint } } };
+      const payload = Buffer.from(JSON.stringify({ predicate })).toString('base64');
+      return readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] })?.workflow;
+    };
+    assert.equal(read('Acme/Lib/.github/workflows/release.yml@refs/heads/main'), '.github/workflows/release.yml');
+    assert.equal(read('Acme/Lib/.github/workflows/evil.yml@refs/heads/main'), '.github/workflows/evil.yml');
+    assert.equal(read('Evil/Lib/.github/workflows/release.yml@refs/heads/main'), 'Evil/Lib/.github/workflows/release.yml', 'a workflow of another repository');
+    assert.equal(read('.github/workflows/release.yml'), '.github/workflows/release.yml');
+  });
+
+  it('reads the ids of SLSA v1, and only numbers', () => {
+    const read = (id: unknown) => {
+      const buildDefinition = {
+        externalParameters: { workflow: { repository: 'https://github.com/Acme/Lib', path: 'release.yml' } },
+        internalParameters: { github: { repository_id: id, repository_owner_id: id } },
+      };
+      const payload = Buffer.from(JSON.stringify({ predicate: { buildDefinition } })).toString('base64');
+      return readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload } } }] });
+    };
+    assert.deepEqual(read('42'), { repository: 'github.com/acme/lib', workflow: 'release.yml', repositoryId: '42', ownerId: '42' });
+    for (const id of [undefined, '', 'x', { a: 1 }]) assert.deepEqual(read(id), { repository: 'github.com/acme/lib', workflow: 'release.yml' });
   });
 });
 

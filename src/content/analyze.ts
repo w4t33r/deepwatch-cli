@@ -1,4 +1,5 @@
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
 import { executableKind, installCode, readManifest, readText, type Contents, type Source } from './install-code.ts';
 import { disguisedFiles, runtimeHits, type RuntimeKind } from './runtime.ts';
@@ -9,26 +10,13 @@ import { disguisedFiles, runtimeHits, type RuntimeKind } from './runtime.ts';
  * time (esbuild, sharp) is not flagged, one that starts reading npm tokens is.
  */
 
-export const CONTENT_POINTS = {
-  integrityMismatch: 60,
-  manifestMismatch: 50,
-  capabilityAdded: 40,
-  riskyBuildFile: 40,
-  runtimeCapability: 30,
-  /** Two kinds or more at once: enough without the release being fresh. */
-  runtimeCapabilities: 50,
-  disguisedFile: 30,
-  obfuscated: 30,
-  newBinary: 25,
-} as const;
-
 /** What the registry metadata says about the version (VersionFacts). */
 export interface RegistryView {
   hasInstallScript: boolean;
   dependencies?: readonly string[];
 }
 
-export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated' | 'editor-hook' | 'self-delete';
+export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated' | 'editor-hook' | 'self-delete' | 'identity';
 
 const LABELS: Record<Capability, string> = {
   network: 'uses the network',
@@ -38,7 +26,11 @@ const LABELS: Record<Capability, string> = {
   obfuscated: 'is obfuscated',
   'editor-hook': 'touches editor or AI agent settings that run commands',
   'self-delete': 'deletes itself',
+  identity: 'reads the host or user name',
 };
+
+/** Of what runs on import, the kinds that honest releases hardly ever start; another one needs a second kind or signal. */
+const ENOUGH_ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'hidden-name', 'self-delete']);
 
 const NET_MODULES = '(?:node:)?(?:https?|http2|net|tls|dns|dgram)';
 const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> = {
@@ -52,6 +44,8 @@ const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> =
   'editor-hook': /\.claude\/settings|\bSessionStart\b|\bfolderOpen\b|\.cursor\/rules|\.vscode\/tasks\.json/,
   // As the dropper of the axios takeover did, to leave a clean package behind.
   'self-delete': /\b(?:unlink|rm)(?:Sync)?\(\s*__filename\b/,
+  // Who installed it: counts only next to the network, as in `reportsWho`.
+  identity: /\b(?:hostname|userInfo)\(|\bprocess\.env\.(?:USER|USERNAME|LOGNAME|COMPUTERNAME|HOSTNAME)\b/,
 };
 /** What reaches out in a shell script; running commands is all a shell script does. */
 const SHELL_NETWORK = /\b(?:curl|wget|nc|ncat)\s|\/dev\/tcp\//;
@@ -124,11 +118,7 @@ export function analyzeContents(
       problems.push(`it depends on ${hidden.slice(0, 3).map((d) => clean(d, 40)).join(', ')}, which the registry does not list`);
     }
     if (problems.length > 0) {
-      signals.push({
-        code: 'manifest-mismatch',
-        text: `tarball differs from the registry metadata: ${problems.join('; ')}`,
-        points: CONTENT_POINTS.manifestMismatch,
-      });
+      signals.push(signal('manifest-mismatch', `tarball differs from the registry metadata: ${problems.join('; ')}`));
     }
   }
 
@@ -138,71 +128,88 @@ export function analyzeContents(
   const serious = added.filter((c) => SERIOUS.has(c));
   const reachesOut =
     previous !== undefined && now.has('exec') && now.has('network') && !(before.has('exec') && before.has('network'));
-  if (serious.length > 0 || reachesOut) {
-    const caps = reachesOut ? [...new Set([...serious, ...added.filter((c) => c === 'exec' || c === 'network')])] : serious;
+  // Not in a first release: an honest install counter names the user there too.
+  const reportsWho =
+    previous !== undefined && now.has('identity') && now.has('network') && !(before.has('identity') && before.has('network'));
+  if (serious.length > 0 || reachesOut || reportsWho) {
+    const caps = added.filter(
+      (c) =>
+        serious.includes(c) ||
+        (c === 'network' && (reachesOut || reportsWho)) ||
+        (c === 'exec' && reachesOut) ||
+        (c === 'identity' && reportsWho),
+    );
+    // The part that is most telling comes first, and is the one shown.
+    caps.sort((a, b) => Number(serious.includes(b)) - Number(serious.includes(a)) || Number(b === 'identity') - Number(a === 'identity'));
     const evidence = now.get(caps[0] as Capability) as Evidence;
-    signals.push({
-      code: 'install-capability-added',
-      text:
-        `install-time code now ${caps.map((c) => LABELS[c]).join(', ')} ` +
-        `(${where(evidence)})${previous ? `; ${clean(previous.version, 40)} did not` : ' in a first release'}`,
-      points: CONTENT_POINTS.capabilityAdded,
-    });
+    signals.push(signal(
+      'install-capability-added',
+      `install-time code now ${caps.map((c) => LABELS[c]).join(', ')} ` +
+      `(${where(evidence)})${previous ? `; ${clean(previous.version, 40)} did not` : ' in a first release'}`,
+    ));
   }
 
   const known = new Set(previous ? installCode(previous).riskyBuild.map((r) => r.why) : []);
   const builds = installCode(current).riskyBuild.filter((r) => !known.has(r.why));
   if (builds.length > 0) {
-    signals.push({
-      code: 'risky-build-file',
-      text: `${clean((builds[0] as { file: string }).file, 80)} ${builds.map((r) => r.why).join(', ')}; npm runs it at install without an install script`,
-      points: CONTENT_POINTS.riskyBuildFile,
-    });
+    signals.push(signal('risky-build-file', `${clean((builds[0] as { file: string }).file, 80)} ${builds.map((r) => r.why).join(', ')}; npm runs it at install without an install script`));
   }
 
   const hits = runtimeHits(current, previous).filter((h) => !serious.includes(SAME_AS[h.kind] as Capability));
   if (hits.length > 0) {
-    signals.push({
-      code: 'runtime-capability-added',
-      text:
-        `code in the package now ${hits.slice(0, 3).map((h) => `${h.label} (${where(evidence(h.file, h.text, h.index))})`).join(', ')}` +
-        `${hits.length > 3 ? ` and ${hits.length - 3} more` : ''}${previous ? `; ${clean(previous.version, 40)} did not` : ', in a first release'}`,
-      points: hits.length > 1 ? CONTENT_POINTS.runtimeCapabilities : CONTENT_POINTS.runtimeCapability,
-    });
+    signals.push(signal(
+      'runtime-capability-added',
+      `code in the package now ${hits.slice(0, 3).map((h) => `${h.label} (${where(evidence(h.file, h.text, h.index))})`).join(', ')}` +
+      `${hits.length > 3 ? ` and ${hits.length - 3} more` : ''}${previous ? `; ${clean(previous.version, 40)} did not` : ', in a first release'}`,
+      hits.length > 1 ? { points: 50 } : hits.some((h) => ENOUGH_ALONE.has(h.kind)) ? {} : { strength: 'strong' },
+    ));
   }
 
   const disguised = disguisedFiles(current, previous);
   if (disguised.length > 0) {
-    signals.push({
-      code: 'disguised-file',
-      text: `not the source it is named as: ${disguised.slice(0, 3).map((d) => `${clean(d.file, 80)} is ${d.why}`).join(', ')}`,
-      points: CONTENT_POINTS.disguisedFile,
-    });
+    signals.push(signal('disguised-file', `not the source it is named as: ${disguised.slice(0, 3).map((d) => `${clean(d.file, 80)} is ${d.why}`).join(', ')}`));
   }
 
   const obfuscated = obfuscatedFiles(current, previous);
   if (obfuscated.length > 0) {
-    signals.push({
-      code: 'obfuscated-code',
-      text: `obfuscated code${previous ? ` new since ${clean(previous.version, 40)}` : ' run at install'}: ${obfuscated.map(where).join(', ')}`,
-      points: CONTENT_POINTS.obfuscated,
-    });
+    signals.push(signal('obfuscated-code', `obfuscated code${previous ? ` new since ${clean(previous.version, 40)}` : ' run at install'}: ${obfuscated.map(where).join(', ')}`));
   }
 
   if (previous) {
+    const renamed = renamedBinaries(current, previous);
     const binaries = [...current.files]
       .filter(([path, data]) => !JS.test(path) && executableKind(data) && !executableKind(previous.files.get(path)))
+      .filter(([path]) => !renamed.has(path))
       .map(([path, data]) => `${clean(path, 80)} (${executableKind(data)})`);
     if (binaries.length > 0) {
       const more = binaries.length > 3 ? ` and ${binaries.length - 3} more` : '';
-      signals.push({
-        code: 'new-binary',
-        text: `new executable since ${clean(previous.version, 40)}: ${binaries.slice(0, 3).join(', ')}${more}`,
-        points: CONTENT_POINTS.newBinary,
-      });
+      signals.push(signal('new-binary', `new executable since ${clean(previous.version, 40)}: ${binaries.slice(0, 3).join(', ')}${more}`));
     }
   }
   return signals;
+}
+
+/**
+ * Executables that only got another version number in their name: `sharp-linux-x64-0.35.5.node`
+ * is gone and `sharp-linux-x64-0.35.6.node` is there. Each one that is gone accounts for one
+ * new one of the same kind, so an executable next to the old ones still counts.
+ */
+function renamedBinaries(current: Contents, previous: Contents): Set<string> {
+  const key = (path: string, data: Uint8Array) => `${executableKind(data)} ${path.replace(/\d+(?:\.\d+)+/g, '#')}`;
+  const gone = new Map<string, number>();
+  for (const [path, data] of previous.files) {
+    if (JS.test(path) || current.files.has(path) || !executableKind(data)) continue;
+    gone.set(key(path, data), (gone.get(key(path, data)) ?? 0) + 1);
+  }
+  const renamed = new Set<string>();
+  for (const [path, data] of current.files) {
+    if (JS.test(path) || previous.files.has(path) || !executableKind(data)) continue;
+    const left = gone.get(key(path, data)) ?? 0;
+    if (left === 0) continue;
+    gone.set(key(path, data), left - 1);
+    renamed.add(path);
+  }
+  return renamed;
 }
 
 /** Capabilities of the code the install hooks run, with where each was first seen. */

@@ -2,6 +2,7 @@ import { paint } from './color.ts';
 import type { Finding, RatedAdvisory } from './score.ts';
 import type { Report } from './scan.ts';
 import { clean } from './text.ts';
+import { hijackText } from './tiers.ts';
 import type { Signal } from './types.ts';
 
 /** A rise of the EPSS probability in 30 days that is worth a mention. */
@@ -39,6 +40,7 @@ const CSV_HEADER = [
   'signals',
   'introduced_by',
   'allowed',
+  'hijack_level',
 ];
 
 /** One row per flagged package; advisory ids and signals are joined with "; ". */
@@ -61,6 +63,7 @@ export function renderCsv(report: Report): string {
       formatSignals(f.signals),
       (f.introducedBy ?? []).join('; '),
       allowedText(f).join('; '),
+      f.hijack?.level ?? '',
     ].map((v) => csvCell(String(v)));
   });
   return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';
@@ -77,14 +80,14 @@ export function allowedText(f: Finding): string[] {
   return [...groups].map(([key, ids]) => `${key}: ${[...ids].map((id) => clean(id, 60)).join(', ')}`);
 }
 
-/** `published 3 h ago +20; new install script: ... +40`. */
+/** `published 3 h ago [timing]; new install script: ... [strong]`. */
 export function formatSignals(signals: readonly Signal[]): string {
   return signals.map(signalText).join('; ');
 }
 
-/** `published 3 h ago +20`. */
-export function signalText(s: Pick<Signal, 'text' | 'points'>): string {
-  return s.points === 0 ? s.text : `${s.text} +${s.points}`;
+/** `published 3 h ago [timing]`; one that does not count has no strength. */
+export function signalText(s: Pick<Signal, 'text' | 'strength'>): string {
+  return s.strength === 'info' ? s.text : `${s.text} [${s.strength}]`;
 }
 
 /** `CVSS 7.5 HIGH, EPSS 0.12%, in CISA KEV since 2021-12-10`; missing numbers are named. */
@@ -92,7 +95,7 @@ export function ratingText(a: RatedAdvisory): string {
   if (a.malicious) return a.source === 'github' ? 'malware according to GitHub, not OSV' : 'malware';
   const delta = a.epssDelta30d ?? 0;
   return [
-    a.cvss ? cvssText(a.cvss.score) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
+    a.cvss ? cvssText(a.cvss.score, a.cvss.nomenclature) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
     a.epss
       ? `EPSS ${percent(a.epss.epss)}${delta >= EPSS_RISING ? ` (up from ${percent(a.epss.epss - delta)} in 30 days)` : ''}`
       : 'no EPSS score',
@@ -106,10 +109,16 @@ export function advisoryUrl(a: Pick<RatedAdvisory, 'id' | 'source'>): string {
   return `${base}/${encodeURIComponent(a.id)}`;
 }
 
-/** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number. */
-export function cvssText(score: number): string {
+/** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number; `CVSS-B 9.3 CRITICAL` for 4.0. */
+export function cvssText(score: number, name = 'CVSS'): string {
   const word = score >= 9 ? 'CRITICAL' : score >= 7 ? 'HIGH' : score >= 4 ? 'MEDIUM' : score > 0 ? 'LOW' : 'NONE';
-  return `CVSS ${score.toFixed(1)} ${word}`;
+  return `${name} ${score.toFixed(1)} ${word}`;
+}
+
+/** The highest CVSS score of a finding, named like the advisory it comes from. */
+export function topCvssText(f: Finding): string | undefined {
+  if (f.cvss === undefined) return undefined;
+  return cvssText(f.cvss, f.advisories.find((a) => a.cvss?.score === f.cvss)?.cvss?.nomenclature);
 }
 
 /** A probability from 0 to 1 as `0.12%` or `94%`. */
@@ -118,14 +127,14 @@ export function percent(p: number): string {
   return n >= 10 ? `${Math.round(n)}%` : n > 0 && n < 0.01 ? '<0.01%' : `${Number(n.toPrecision(2))}%`;
 }
 
-/** What a finding is about in a few words: `malware`, `CVSS 9.8 CRITICAL, hijack score 20`. */
+/** What a finding is about in a few words: `malware`, `CVSS 9.8 CRITICAL, signals to review`. */
 export function badge(f: Finding): string {
   const level = f.advisories.find((a) => a.severity)?.severity;
   return [
     ...(f.malicious ? ['malware'] : []),
     ...(f.kev ? ['in CISA KEV'] : []),
-    ...(f.malicious ? [] : f.cvss !== undefined ? [cvssText(f.cvss)] : level ? [level] : f.advisories.length > 0 ? ['vulnerable'] : []),
-    ...(f.hijackScore > 0 ? [`hijack score ${f.hijackScore}`] : []),
+    ...(f.malicious ? [] : f.cvss !== undefined ? [topCvssText(f) as string] : level ? [level] : f.advisories.length > 0 ? ['vulnerable'] : []),
+    ...(f.hijack ? [hijackText(f.hijack, f.signals)] : []),
   ].join(', ') || 'nothing found';
 }
 

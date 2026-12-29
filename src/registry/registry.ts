@@ -6,7 +6,7 @@ import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
 import { isRemoteSpec } from '../lockfile/spec.ts';
 import { mapLimit } from '../pool.ts';
-import { compareVersions } from '../semver.ts';
+import { compareVersions, isPrerelease } from '../semver.ts';
 import type { LockedPackage } from '../types.ts';
 import { riskyScripts, type RiskyScript } from './scripts.ts';
 
@@ -40,6 +40,10 @@ export interface ProvenanceSource {
   ref?: string;
   /** What started the workflow, e.g. `push`. */
   event?: string;
+  /** GitHub's number for the repository: a rename or a move to another owner keeps it. */
+  repositoryId?: string;
+  /** GitHub's number for its owner: a rename keeps it, a move to another owner does not. */
+  ownerId?: string;
 }
 
 export interface RegistryFacts {
@@ -64,7 +68,8 @@ export interface RegistryFacts {
    * The version to compare with; absent for a first release. Within the cooldown: the
    * highest version below that came out at least a cooldown earlier, since a takeover often
    * publishes twice and the second release looks like the first. Otherwise, or when there
-   * is none, the highest version below.
+   * is none, the highest version below. A release is compared with a prerelease only when
+   * the package has no earlier release.
    */
   previous?: VersionFacts;
   /** The highest version below, when `previous` is an earlier one. */
@@ -94,6 +99,14 @@ export interface RegistryFacts {
    * person's token; looked up within the cooldown.
    */
   leftTrustedPublisher?: boolean;
+  /**
+   * A prerelease between `previous` and this version (`2.0.0-rc.2` for 2.0.0, and for 2.0.1
+   * when 2.0.0 never came out) that has provenance, when this version has none. `previous` is
+   * then an earlier release and may not tell.
+   */
+  provenancePrerelease?: string;
+  /** The same for CI: it published this prerelease, and a token this version; looked up within the cooldown. */
+  trustedPrerelease?: string;
   /** Days from the package's very first version to this one; looked up within the cooldown. */
   packageDays?: number;
 }
@@ -119,8 +132,11 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 7: remote dependencies, the branch and event of a build, and commands over known ones. */
-const CACHE_VERSION = 7;
+/**
+ * 8: a release is compared with the release before it, not with a prerelease; the ids of the
+ * repository a build came from and of its owner.
+ */
+const CACHE_VERSION = 8;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -255,17 +271,42 @@ export function settledTimes(
   return before.length === 0 ? time : { ...Object.fromEntries(before), [version]: time[version] };
 }
 
-/** The highest version below `version`; with `time`, only among the versions it lists. */
+/**
+ * The highest version below `version`; with `time`, only among the versions it lists. A
+ * release is compared with a release, unless there is none: prereleases come from other
+ * workflows (playwright's nightly builds) or hold something else (`0.174.0-win32-x64` of
+ * @openai/codex).
+ */
 function versionBefore(
   versions: Record<string, unknown>,
   version: string,
   time?: Readonly<Record<string, unknown>>,
 ): VersionFacts | undefined {
-  const before = Object.keys(versions)
+  const below = Object.keys(versions)
     .filter((v) => (compareVersions(v, version) ?? 0) < 0 && (time === undefined || Object.hasOwn(time, v)))
-    .sort((a, b) => compareVersions(a, b) ?? 0)
-    .at(-1);
+    .sort((a, b) => compareVersions(a, b) ?? 0);
+  const releases = isPrerelease(version) ? [] : below.filter((v) => !isPrerelease(v));
+  const before = releases.at(-1) ?? below.at(-1);
   return before === undefined ? undefined : versionFacts(before, versions[before]);
+}
+
+/**
+ * The prereleases of `version` itself and those above `previous`, the highest first; with
+ * `time`, only those it lists. Whoever publishes picks the number, so not only its own.
+ */
+function prereleasesOf(
+  versions: Record<string, unknown>,
+  version: string,
+  previous: string | undefined,
+  time?: Readonly<Record<string, unknown>>,
+): string[] {
+  if (isPrerelease(version)) return [];
+  const between = (v: string): boolean =>
+    (compareVersions(v, version) ?? 0) < 0 && previous !== undefined && (compareVersions(v, previous) ?? 0) > 0;
+  return Object.keys(versions)
+    .filter((v) => isPrerelease(v) && (v.startsWith(`${version}-`) || between(v)))
+    .filter((v) => time === undefined || Object.hasOwn(time, v))
+    .sort((a, b) => compareVersions(b, a) ?? 0);
 }
 
 /** Whether the registry still serves the tarball, and it is the upload the facts are about. */
@@ -378,6 +419,11 @@ export async function lookup(
     facts.leftTrustedPublisher = true;
   }
   if (last && last.version !== previous?.version) facts.skipped = last;
+  const candidates = prereleasesOf(versions, pkg.version, previous?.version, settled);
+  const proven = current.provenance ? undefined : candidates.find((v) => versionFacts(v, versions[v])?.provenance);
+  if (proven !== undefined) facts.provenancePrerelease = proven;
+  const byCi = docs.full === undefined ? undefined : candidates.find((v) => leftTrustedPublisher(docs.full, pkg.version, v));
+  if (byCi !== undefined) facts.trustedPrerelease = byCi;
 
   // A scan compares sources only when both versions have provenance; inspect shows each.
   if (deep || (previous?.provenance && current.provenance)) {
@@ -486,6 +532,7 @@ export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, c
       burst: _b,
       dormantDays: _d,
       leftTrustedPublisher: _t,
+      trustedPrerelease: _r,
       packageDays: _a,
       ...rest
     } = facts;
@@ -635,7 +682,7 @@ async function provenanceSource(
 }
 
 /**
- * The repository, workflow, ref and event of the SLSA provenance in an npm attestations document:
+ * The repository (with its id), workflow, ref and event of the SLSA provenance in an npm attestations document:
  * `predicate.buildDefinition.externalParameters.workflow` (SLSA v1), or
  * `predicate.invocation.configSource` (v0.2, the first npm provenance).
  */
@@ -655,27 +702,44 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
     const predicate = isObject(statement) && isObject(statement['predicate']) ? statement['predicate'] : {};
     const v1 = dig(predicate, 'buildDefinition', 'externalParameters', 'workflow');
     if (typeof v1?.['repository'] === 'string' && typeof v1['path'] === 'string') {
-      const event = dig(predicate, 'buildDefinition', 'internalParameters', 'github')?.['event_name'];
+      const github = dig(predicate, 'buildDefinition', 'internalParameters', 'github');
+      const event = github?.['event_name'];
       return {
         repository: normalizeRepo(v1['repository']),
         workflow: v1['path'],
         ...(typeof v1['ref'] === 'string' && { ref: v1['ref'] }),
         ...(typeof event === 'string' && { event }),
+        ...ids(github?.['repository_id'], github?.['repository_owner_id']),
       };
     }
     const v02 = dig(predicate, 'invocation', 'configSource');
     if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
       const ref = /@(refs\/.+)$/.exec(v02['uri'])?.[1];
-      const event = dig(predicate, 'invocation', 'environment')?.['GITHUB_EVENT_NAME'];
+      const environment = dig(predicate, 'invocation', 'environment');
+      const event = environment?.['GITHUB_EVENT_NAME'];
       return {
         repository: normalizeRepo(v02['uri']),
-        workflow: v02['entryPoint'],
+        workflow: workflowPath(v02['entryPoint'], normalizeRepo(v02['uri'])),
         ...(ref !== undefined && { ref }),
         ...(typeof event === 'string' && { event }),
+        ...ids(environment?.['GITHUB_REPOSITORY_ID'], environment?.['GITHUB_REPOSITORY_OWNER_ID']),
       };
     }
   }
   return undefined;
+}
+
+/** `O/R/.github/workflows/x.yml@refs/heads/main`, as SLSA v0.2 writes it, -> `.github/workflows/x.yml`, as v1 does. */
+function workflowPath(entryPoint: string, repository: string): string {
+  // Only the build's own repository is left out: a workflow of another one keeps its name.
+  const own = `${repository.slice(repository.indexOf('/') + 1)}/`;
+  const path = entryPoint.replace(/@refs\/.*$/, '');
+  return path.toLowerCase().startsWith(own) ? path.slice(own.length) : path;
+}
+
+function ids(repository: unknown, owner: unknown): { repositoryId?: string; ownerId?: string } {
+  const isId = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
+  return { ...(isId(repository) && { repositoryId: repository }), ...(isId(owner) && { ownerId: owner }) };
 }
 
 /** `git+https://github.com/O/R.git@refs/heads/main` -> `github.com/o/r`. */

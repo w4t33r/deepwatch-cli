@@ -1,4 +1,5 @@
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
 import { POPULAR } from './popular.ts';
 
@@ -7,12 +8,6 @@ import { POPULAR } from './popular.ts';
  * `crossenv`, `@types-node/x`). Offline: the popular names ship with deepwatch
  * (popular.ts). A popular name is never a squat itself.
  */
-
-/**
- * Below the 30 that a fresh release (+20) would lift to 50: a legitimate package with a
- * name like a popular one (wouter, tslog) must not fail on each of its releases.
- */
-export const TYPOSQUAT_POINTS = 25;
 
 export interface Squat {
   /** The popular package it imitates. */
@@ -87,7 +82,7 @@ export function typosquatSignal(name: string): Signal | undefined {
   const squat = typosquatOf(name);
   if (!squat) return undefined;
   const text = `name looks like the popular ${clean(squat.target, 60)} (${squat.how})`;
-  return { code: 'typosquat', text, points: TYPOSQUAT_POINTS };
+  return signal('typosquat', text);
 }
 
 function plain(name: string): string {

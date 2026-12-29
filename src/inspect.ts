@@ -5,6 +5,7 @@ import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
+import { withoutPlaceholders } from './content/placeholder.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -29,15 +30,16 @@ import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { advisoryUrl, allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
-import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
+import { buildFindings, noLongerFailing, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
+import { hijackText } from './tiers.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 /**
  * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
- * (unlike a scan), but the hijack score and the verdict are the ones a scan would give.
+ * (unlike a scan), but the hijack signals and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
@@ -112,7 +114,7 @@ export interface Inspection {
   };
   /** Whether the tarball was read; its signals are in `finding`. */
   contents: { checked: boolean; note?: string };
-  /** Score, signals and advisories as a scan would report them; absent when nothing was found. */
+  /** Signals and advisories as a scan would report them; absent when nothing was found. */
   finding?: Finding;
   failOn: FailOn;
   failed: boolean;
@@ -167,7 +169,6 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     lookupSafely(pkg, { ...registryOpts, deep: true }),
     checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
-  warnings.push(...confusion.warnings);
   const raw = typeof found.facts === 'object' ? found.facts : undefined;
   // Asked when a scan of this lockfile would ask, and warned about when it would warn.
   const rules = {
@@ -177,9 +178,14 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   };
   const npmjs = askableAtNpmjs(lock?.signals.some(isUrlSignal) ? [] : [lock?.pkg ?? pkg], rules);
   const npm = await queryNpmMalware(npmjs.ask, opts.http);
-  warnings.push(...npmjs.warnings, ...npm.warnings);
-  const osv = addNpmMalware(fromOsv, npm);
-  const facts = raw && settle(raw, osv.byPackage.has(id));
+  const listed = addNpmMalware(fromOsv, npm);
+  // As a scan does, after both malware sources.
+  const { osv, warnings: placeholders } =
+    opts.content === false || opts.offline || lock?.signals.some(isUrlSignal)
+      ? { osv: listed, warnings: [] }
+      : await withoutPlaceholders(listed, [locked], { ...http, ...(lock?.entries.length && { entries: lock.entries }) });
+  warnings.push(...confusion.warnings, ...npmjs.warnings, ...npm.warnings, ...placeholders);
+  const facts = raw && settle(raw, listed.byPackage.has(id));
   let status: Inspection['registry']['status'] = facts?.removed
     ? 'removed'
     : facts && !facts.neverPublished
@@ -250,7 +256,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     const own = opts.allowlist.filter((e) => e.package === id);
     warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
   }
-  if (finding) warnings.push(...unjudged([finding], opts.failOn));
+  if (finding) warnings.push(...unjudged([finding], opts.failOn), ...noLongerFailing([finding], opts.failOn));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -316,6 +322,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
     pkg: parsed.packages.find((p) => `${p.name}@${p.version}` === id),
+    entries,
     copies: entries.map((e) => ({
       path: e.path,
       ...(e.resolved !== undefined && { resolved: e.resolved }),
@@ -506,12 +513,12 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     }
   }
 
-  out.push('', `${c.bold('Hijack score')} ${i.finding?.hijackScore ?? 0}`);
+  out.push('', `${c.bold('Hijack signals')}${i.finding?.hijack ? `  ${hijackText(i.finding.hijack, i.finding.signals)}` : ''}`);
   const why = i.finding?.signals ?? [];
   out.push(...(why.length > 0 ? why.map((s) => `  ${clean(signalText(s))}`) : ['  no signal of a takeover']));
   for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn });
+    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn, generatedAt: i.generatedAt });
     const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
     out.push(
       '',

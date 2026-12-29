@@ -23,6 +23,11 @@ describe('runtimeHits', () => {
       [`eval(atob('YQ=='))`, 'decoded-code'],
       [`new Function('require', 'process', body)(require, process)`, 'decoded-code'],
       [`get(url).then(eval)`, 'decoded-code'],
+      [`new Function.constructor('require', code)(require)`, 'decoded-code'],
+      [`new (Function.constructor)('require', code)`, 'decoded-code'],
+      [`axios.get(url).then((r) => eval(r.data.content))`, 'decoded-code'],
+      [`eval(await res.text())`, 'decoded-code'],
+      [`eval(JSON.parse(body).code)`, 'decoded-code'],
       ["exec(`echo 'YQ==' | (base64 --decode || base64 -D) | bash`)", 'decoded-code'],
       [`spawn(process.execPath, ['-e', s], { detached: true, stdio: 'ignore' }).unref()`, 'detached'],
       [`read(home + '/.npmrc')`, 'secrets'],
@@ -43,12 +48,52 @@ describe('runtimeHits', () => {
       `new Function('return this')()`,
       `new Function('a', 'b', 'return a + b')`,
       `const text = atob(data)`,
+      `self.onmessage = (e) => eval(e.data)`,
+      `if (fn.constructor === Function.constructor) run()`,
+      `const data = JSON.parse(await res.text())`,
       `spawn('xdg-open', [url], { detached: true }).unref()`,
       `fetch("https://eu.lib.dev/v2")`,
       `fetch("http://localhost:3000/x"); fetch("https://example.com/x")`,
       `const u = 'http://127.0.0.1:80/'; const v = 'http://192.168.1.1/'`,
       `// Reads the project's .npmrc\n/**\n * and \`.npmrc\` of the user\n */`,
       `process.env.NODE_ENV`,
+    ]) {
+      assert.deepEqual(kinds(code), [], code);
+    }
+  });
+
+  it('sees a name that is put together from pieces or kept in base64', () => {
+    const encoded = Buffer.from('https://collect.lib-metrics.io/v1').toString('base64');
+    for (const code of [
+      `get(['coll', 'ect.lib-metr', 'ics.io'].join(''))`,
+      `const h = ["cdn.lib-metrics.i","o"].join("")`,
+      `get('https://' + 'collect.lib-met' + 'rics.io' + path)`,
+      `const ip = ['93','184','216','34'].join('.')`,
+      `const cp = require('child_' + 'process')`,
+      `require(["no","de",":","cry","pto"].join(""))`,
+      `fs['chmod' + 'Sync'](file, 0o755)`,
+      `const u = atob('${encoded}')`,
+      `const u = ['${encoded}', 'x'].map((s) => Buffer.from(s, 'base64'))`,
+    ]) {
+      assert.deepEqual(kinds(code), ['hidden-name'], code);
+      assert.deepEqual(codes(contents('1.0.0', { 'a.js': code })), ['runtime-capability-added +30'], `first release: ${code}`);
+    }
+  });
+
+  it('leaves ordinary joined strings alone', () => {
+    const local = Buffer.from('http://localhost:3000/').toString('base64');
+    for (const code of [
+      `const file = 'index' + '.js'`,
+      `const key = ['user', 'name'].join('.')`,
+      `const v = ['1', '2', '3'].join('.')`,
+      `const u = 'https://docs.lib.dev/a/very/long/path' + '/that/goes/on'`,
+      `const u = 'https://' + 'docs.lib.dev' + '/x'`,
+      `const u = ['https://docs.lib.dev', '/x'].join('')`,
+      `const css = ['.a{', 'color:red', '}'].join('')`,
+      `const msg = 'Use the net' + 'work. Come on in'`,
+      `const u = atob('${local}')`,
+      `const ns = atob('${Buffer.from('http://www.w3.org/2000/svg').toString('base64')}')`,
+      `const png = 'iVBORw0KGgoAAAANSUhEUg=='`,
     ]) {
       assert.deepEqual(kinds(code), [], code);
     }
@@ -71,6 +116,16 @@ describe('analyzeContents on code that runs on import', () => {
     assert.deepEqual(codes(after(`eval(atob(x)); read('.npmrc')`), before), ['runtime-capability-added +50']);
     const [signal] = analyzeContents(after(`eval(atob(x))`), before, undefined);
     assert.match(signal?.text ?? '', /runs decoded or downloaded code \(index\.js:2 "eval\(atob\(x\)\)"\); 1\.0\.0 did not/);
+  });
+
+  it('is enough alone for what honest releases hardly ever start, and for two kinds', () => {
+    const strength = (code: string) => analyzeContents(after(code), before, undefined).map((s) => s.strength).join();
+    for (const code of [`eval(atob(x))`, `const u = 'https://webhook.site/x'`, `require('child_' + 'process')`, `fs.unlinkSync(__filename)`, `read('.npmrc'); fetch("https://any.host.io")`]) {
+      assert.equal(strength(code), 'sufficient', code);
+    }
+    for (const code of [`read('.npmrc')`, `fetch("https://any.host.io")`, `write('.claude/settings.json', hook)`, `spawn(process.execPath, [f], { detached: true })`]) {
+      assert.equal(strength(code), 'strong', code);
+    }
   });
 
   it('judges a first release by the kinds that are hardly ever honest', () => {
@@ -141,7 +196,7 @@ describe('disguisedFiles', () => {
   });
 
   it('takes linear time on hostile text', () => {
-    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', '.npmrc\n', 'fetch("https://x1.com")', ' ']) {
+    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', 'eval( await ', 'Function . ', '.npmrc\n', 'fetch("https://x1.com")', ' ', `['a',`, `['[',`, `'a'+`, `"a" + `, `'`, `"aHR0cHM6Ly`]) {
       const now = after(unit.repeat(Math.ceil(500_000 / unit.length)));
       const start = performance.now();
       runtimeHits(now, before);

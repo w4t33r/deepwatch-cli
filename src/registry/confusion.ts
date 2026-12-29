@@ -6,6 +6,7 @@ import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions } from '../semver.ts';
 import { clean } from '../text.ts';
+import { signal } from '../tiers.ts';
 import type { LockedPackage, Signal } from '../types.ts';
 import { tarballUrl } from './registry.ts';
 
@@ -21,8 +22,6 @@ import { tarballUrl } from './registry.ts';
  * so the same version on npmjs is worth a look. A proxy that already served a public
  * package under an unscoped internal name looks just like a mirror, and is not caught.
  */
-
-export const CONFUSION_POINTS = 40;
 
 export interface ConfusionOptions {
   cacheDir: string;
@@ -66,9 +65,10 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
   await mapLimit(candidates, opts.concurrency ?? 8, async (p) => {
     const id = `${p.name}@${p.version}`;
     const own = tarballUrl(p);
-    if (mirrors.has(own)) return;
     const scope = p.name.startsWith('@') ? p.name.slice(0, p.name.indexOf('/')).toLowerCase() : undefined;
     const internal = scope !== undefined && scopes.has(scope);
+    // The scope may have become private since.
+    if (!internal && mirrors.has(own)) return;
     const host = clean(new URL(own).host, 60);
 
     const base = p.name.slice(p.name.lastIndexOf('/') + 1);
@@ -79,11 +79,7 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
         return;
       }
       signals.set(id, [
-        {
-          code: 'public-name-clash',
-          text: `${scope} is sent to ${host}, but npmjs has this very version too: unless your organization publishes it there, a proxy may have served the public package`,
-          points: CONFUSION_POINTS,
-        },
+        signal('public-name-clash', `${scope} is sent to ${host}, but npmjs has this very version too: unless your organization publishes it there, a proxy may have served the public package`),
       ]);
       return;
     }
@@ -102,14 +98,12 @@ export async function checkConfusion(pkgs: readonly LockedPackage[], opts: Confu
     const latest = typeof tags['latest'] === 'string' ? tags['latest'] : undefined;
     const higher = latest !== undefined && (compareVersions(latest, p.version) ?? 0) > 0;
     signals.set(id, [
-      {
-        code: 'public-name-clash',
-        text:
-          `from ${host}, but npmjs has a public package of this name` +
-          (latest === undefined ? '' : ` (latest ${clean(latest, 40)})`) +
-          (higher ? ': an install without the private registry setting takes the public one' : ''),
-        points: CONFUSION_POINTS,
-      },
+      signal(
+        'public-name-clash',
+        `from ${host}, but npmjs has a public package of this name` +
+        (latest === undefined ? '' : ` (latest ${clean(latest, 40)})`) +
+        (higher ? ': an install without the private registry setting takes the public one' : ''),
+      ),
     ]);
   });
 

@@ -130,6 +130,8 @@ describe('integrityMismatch', () => {
     assert.equal(integrityMismatch(bytes, sri(bytes)), undefined);
     assert.equal(integrityMismatch(bytes, `sha1-AAAA ${sri(bytes)}`), undefined, 'sha512 wins');
     assert.equal(integrityMismatch(bytes, sri(new Uint8Array([9]))), 'sha512');
+    assert.equal(integrityMismatch(bytes, `${sri(bytes)}?x`), undefined);
+    assert.equal(integrityMismatch(bytes, `${sri(new Uint8Array([9]))}?x`), 'sha512', 'an option hides nothing');
     assert.equal(integrityMismatch(bytes, '10/abcdef'), undefined, 'a Yarn 2+ checksum');
     assert.equal(integrityMismatch(bytes, undefined), undefined);
   });
@@ -180,7 +182,8 @@ describe('scan with the content check', () => {
     const report = await scan({ ...opts, cacheDir: await tempDir(), http: http(on.fetch) });
     assert.equal(report.summary.contentChecked, 1);
     assert.deepEqual(report.findings[0]?.signals.map((s) => s.code), ['install-capability-added']);
-    assert.equal(report.findings[0]?.failing, false, '40 alone does not fail suspect');
+    assert.equal(report.findings[0]?.failing, true, 'enough alone, two days past the cooldown');
+    assert.equal(report.findings[0]?.hijack?.level, 'suspect');
 
     const off = registry();
     const quiet = await scan({ ...opts, cacheDir: await tempDir(), content: false, http: http(off.fetch) });

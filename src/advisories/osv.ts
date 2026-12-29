@@ -1,7 +1,8 @@
 import { ServiceError } from '../errors.ts';
 import { fetchJson, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
-import type { Advisory, GhsaSeverity } from './types.ts';
+import { compareVersions } from '../semver.ts';
+import type { Advisory, AffectedRange, GhsaSeverity } from './types.ts';
 
 export interface OsvOptions {
   baseUrl?: string;
@@ -159,13 +160,10 @@ export function parseAdvisory(raw: unknown): Advisory | undefined {
     if (!isObject(a) || !isObject(a['package'])) continue;
     const { ecosystem, name } = a['package'];
     if (ecosystem !== 'npm' || typeof name !== 'string') continue;
-    const fixed = (Array.isArray(a['ranges']) ? a['ranges'] : [])
+    const affected = (Array.isArray(a['ranges']) ? a['ranges'] : [])
       .filter(isObject)
-      .flatMap((r) => (Array.isArray(r['events']) ? r['events'] : []))
-      .filter(isObject)
-      .map((e) => e['fixed'])
-      .filter((f): f is string => typeof f === 'string');
-    npm.push({ name, fixed });
+      .flatMap((r) => affectedRanges(Array.isArray(r['events']) ? r['events'] : []));
+    npm.push({ name, fixed: affected.flatMap((r) => r.fixed ?? []), affected });
   }
 
   const adv: Advisory = {
@@ -183,6 +181,33 @@ export function parseAdvisory(raw: unknown): Advisory | undefined {
   if (typeof raw['modified'] === 'string') adv.modified = raw['modified'];
   if (typeof level === 'string' && GHSA_LEVELS.has(level)) adv.severity = level as GhsaSeverity;
   return adv;
+}
+
+/** The events of one OSV range, in the order of their versions, as pairs of start and end. */
+function affectedRanges(events: readonly unknown[]): AffectedRange[] {
+  const out: AffectedRange[] = [];
+  for (const e of events.filter(isObject)) {
+    const { introduced, fixed, last_affected: last } = e;
+    if (typeof introduced === 'string') out.push({ introduced });
+    const open = out.at(-1);
+    if (typeof fixed === 'string') {
+      if (open && open.fixed === undefined && open.last === undefined) open.fixed = fixed;
+      else out.push({ introduced: '0', fixed });
+    } else if (typeof last === 'string' && open) open.last = last;
+  }
+  return out;
+}
+
+/** Whether the ranges of an advisory hold a version of `name`. */
+export function isAffected(adv: Advisory, name: string, version: string): boolean {
+  const cmp = (other: string) => compareVersions(version, other === '0' ? '0.0.0-0' : other) ?? 0;
+  return adv.npm.some(
+    (a) =>
+      a.name === name &&
+      (a.affected ?? []).some(
+        (r) => cmp(r.introduced) >= 0 && (r.fixed === undefined || cmp(r.fixed) < 0) && (r.last === undefined || cmp(r.last) <= 0),
+      ),
+  );
 }
 
 /** Versions of `name` that fix this advisory, from every npm range for that package. */
