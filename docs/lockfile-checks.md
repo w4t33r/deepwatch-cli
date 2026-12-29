@@ -27,18 +27,21 @@ It counts as bundled only if the entry of the other package lists it in `bundleD
 if a package listed there needs it.
 
 On npmjs and yarnpkg a tarball path must be exactly
-`<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
-their own way (Artifactory, GitHub Packages), so there the path must name the package
-and the version.
+`<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs their own way
+(Artifactory, GitHub Packages), so there the path must name the package and the version, where
+such a registry puts them. A path without `/-/` can be read in more than one way: deepwatch looks
+for the name and version of the entry in it, and cannot tell whether the server reads the folder
+in front of them as part of the name.
 
 A URL on npmjs or yarnpkg is checked as the package that it names, in every format, even when the
 lockfile or the project calls it something else: the report uses the name in the URL, and says
 what the lockfile calls it. The same goes for the other host names of npmjs when a package.json of
 the project asks for the URL. A URL there that names no package is a problem, whoever asks for it.
 
-Two more are a problem whoever asks for them: an address that deepwatch cannot read, and a local
-tarball in a Yarn 1 or pnpm lockfile whose name does not end in `.tgz`, `.tar.gz` or `.tar`. If the
-file is yours, rename it.
+In a Yarn 1 or pnpm lockfile, an address must be a full `http(s)://` URL, a git repository or a
+local file: `file:`, and for Yarn 1 also `./`, `../` and `/`. Anything else is a problem, whoever
+asks for it, because these installers join it to the registry's URL. So is a local tarball there
+whose name does not end in `.tgz`, `.tar.gz` or `.tar`: if the file is yours, rename it.
 
 ## Which registries are trusted
 
@@ -56,6 +59,7 @@ lockfile can change that file as well:
 | every package to another registry | exit `2`: the lockfile then does not say where packages come from. The message names the file and the setting, and prints the `--registry` option that confirms the registry |
 | every package to another registry, with Yarn 1 | Yarn 1 keeps to the hosts in its lockfile, so a URL there on that registry fails |
 | a scope to another registry | the packages of that scope that come from there fail (`lockfile-foreign-host`), also when the lockfile has no URL |
+| a scope to another registry, and npm's `scope` setting names that scope | with npm, every package without a URL and without a registry of its own fails as well: npm takes them from there |
 | a scope to GitHub Packages | trusted for that scope, if npmjs has no package of that name, has this version with the same hash, or [has it from the same GitHub account](#dependency-confusion); otherwise it fails, as a package that npmjs has without provenance does: `--registry https://npm.pkg.github.com` confirms the registry |
 | `@jsr` to JSR (`npm.jsr.io`) | trusted for that scope |
 
@@ -106,6 +110,18 @@ option inside another one is an error too. So are the other settings of the proj
 package manager install from something else than the scanned lockfile: `no-lockfile` of Yarn 1, a
 `lockfile-dir` of pnpm that leads to another folder, and pnpm's lockfiles for git branches
 (`git-branch-lockfile`, `merge-git-branch-lockfiles`) once there is one next to the scanned file.
+
+Settings that only a plain install follows (`package-lock=false`, `shrinkwrap=false`, pnpm's
+`lockfile: false`) are a warning: use `npm ci` or `pnpm install --frozen-lockfile`. In CI always
+use the strict install: a plain one also resolves again when the lockfile does not fit
+package.json. Two more warnings: with `shared-workspace-lockfile=false` each package of a pnpm
+workspace has a lockfile of its own, so scan those too; and npm 12 does not read an
+`npm-shrinkwrap.json`, so rename one that has no `package-lock.json` next to it.
+
+If a package.json or pnpm-workspace.yaml further up in the checkout lists the scanned folder as a
+workspace, npm, pnpm, Yarn 1 and Bun use the lockfile there. deepwatch says so and names the
+lockfile to scan; a list that it cannot read is a warning too. It does not look above the
+checkout.
 
 A `.pnpmfile.cjs` or `.pnpmfile.mjs` is named in a warning: it is code that can change what pnpm
 installs, and deepwatch does not read it.

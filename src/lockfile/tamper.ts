@@ -2,11 +2,11 @@ import { glob, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 
 import { InputError } from '../errors.ts';
-import { clean, withoutCredentials } from '../text.ts';
+import { clean, withoutCredentials, withoutEnd } from '../text.ts';
 import { signal } from '../tiers.ts';
 import type { Signal, SignalCode } from '../types.ts';
 import { PackageCollector, type DirectEntry, type Entry, type LockfileData, type RegistryRule } from './collect.ts';
-import { isExactVersion, isFolderSpec, isRegistrySpec, realName, repoKey, tarballPath, webUrl } from './spec.ts';
+import { hasDotSegments, isExactVersion, isFolderSpec, isLocalAddress, isRegistrySpec, realName, repoKey, tarballPath, webUrl } from './spec.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
@@ -134,7 +134,10 @@ function calledId({ name, version }: { name: string; version: string }): string 
 
 /** Name and version in a tarball path of the usual shape: `@s/n/-/n-1.0.0.tgz`. */
 function packageOf(path: string): { name: string; version: string } | undefined {
-  const m = /(?:^|\/)((?:@[^/]+\/)?[^/@.][^/]*)\/-\/(.+)\.tgz$/.exec(safeDecode(path));
+  const text = safeDecode(path);
+  // Asked first: otherwise every `name/-/` in a long path is tried up to its end.
+  if (!text.endsWith('.tgz') || /[\r\n\u2028\u2029]/.test(text)) return undefined;
+  const m = /(?:^|\/)((?:@[^/]+\/)?[^/@.][^/]*)\/-\/(.+)\.tgz$/.exec(text);
   const [, name, file] = (m ?? []) as Array<string | undefined>;
   if (name === undefined || file === undefined) return undefined;
   const start = [name, name.slice(name.lastIndexOf('/') + 1)].find((n) => file.startsWith(`${n}-`));
@@ -318,17 +321,21 @@ function hashesOf(integrity: string | undefined): Map<string, string> {
   return new Map([...all].map(([algorithm, set]) => [algorithm, [...set].sort().join(' ')]));
 }
 
+function unreadable(resolved: string): Signal {
+  // A query may hold a token, so it is not shown.
+  const written = resolved.replace(/\?.*$/s, '');
+  return signal('lockfile-undeclared-url', `address that deepwatch cannot read: ${clean(written, 90)}`, { url: written });
+}
+
 /** A git repository or a file that no spec of the project names, or undefined. */
 function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
   const resolved = e.resolved as string;
   const tarball = tarballPath(resolved);
   // Neither a URL that can be read nor anything else that can: what gets installed is a guess, whoever asks for it.
-  const isUnreadable = e.source === 'remote' && tarball === undefined && !resolved.startsWith('crate:');
-  if (isUnreadable || (e.source !== 'git' && /https?:/i.test(resolved))) {
-    // A query may hold a token, so it is not shown.
-    const written = resolved.replace(/\?.*$/s, '');
-    return signal('lockfile-undeclared-url', `address that deepwatch cannot read: ${clean(written, 90)}`, { url: written });
-  }
+  const isUnreadable = tarball === undefined
+    ? e.source === 'remote' && !resolved.startsWith('crate:')
+    : !isLocalAddress(resolved);
+  if (isUnreadable || (e.source !== 'git' && /https?:/i.test(resolved))) return unreadable(resolved);
   let what: string;
   if (tarball !== undefined) {
     const asked = declared.paths
@@ -339,7 +346,7 @@ function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
   } else {
     if (declared.crates.has(e.path)) return undefined;
     const folder = e.source === 'file';
-    const repo = folder ? undefined : repoKey(resolved);
+    const repo = folder || hasDotSegments(resolved) ? undefined : repoKey(resolved);
     if (repo !== undefined && declared.repos.has(repo)) return undefined;
     // A folder of the project is in the repository, where a reviewer sees its files. One outside
     // that the project asks for may bring others.
@@ -348,7 +355,7 @@ function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
     else what = e.source === 'git' || repo !== undefined ? 'git source' : resolved.startsWith('crate:') ? 'crate' : 'source';
   }
   // As the lockfile writes it, without scheme and commit, to find the line and its history.
-  const written = resolved.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, '').replace(/#.*$/, '');
+  const written = resolved.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, '').replace(/#.*$/s, '');
   const text = `${what} no project package.json asks for: ${clean(written, 90)}`;
   return signal('lockfile-undeclared-url', text, { url: written });
 }
@@ -376,6 +383,10 @@ function entrySignals(
     const rule = e.source === 'registry' ? untrustedRule(e.name, rules) : undefined;
     return rule ? [unnamedHost(e, rule), ...later] : later;
   }
+  // Without both slashes, or with a space in front, npm finds a host in it, but Yarn 1 and pnpm a path on the registry.
+  // Control characters are dropped by some readers, also between two dots, and kept by others.
+  const isOddUrl = (webUrl(e.resolved) !== undefined || /^\s*https?:/i.test(e.resolved)) && !/^https?:\/\//i.test(e.resolved);
+  if (isOddUrl || /[\u0000-\u001f\u007f]/.test(e.resolved)) return [unreadable(e.resolved), ...later];
   // A URL is judged as one even where the lockfile also names a folder: it is what gets fetched.
   const url = e.source === 'git' ? undefined : webUrl(e.resolved);
   if (url === undefined) {
@@ -403,7 +414,7 @@ function entrySignals(
     found.unshift(signal('lockfile-foreign-host', text, { url: key }));
   } else if (base === undefined) {
     // A query may hold a token, so it is not shown.
-    const other = url.search !== '' && [...declared.urls].some((u) => u.replace(/\?.*$/, '') === key);
+    const other = url.search !== '' && [...declared.urls].some((u) => u.replace(/\?.*$/s, '') === key);
     const text = `URL tarball no project package.json asks for: ${shown}${other ? ' (with this query)' : ''}`;
     found.unshift(signal('lockfile-undeclared-url', text, { url: key }));
   } else if (!isNamed || e.called) {
@@ -441,8 +452,9 @@ function unnamedHost(e: Entry, rule: RegistryRule): Signal {
  * Whether a tarball path under a registry names this package and version. npmjs and
  * yarnpkg: exactly `<name>/-/<base>-<version>.tgz`. Other registries shape it their own
  * way (Artifactory `@s/n/-/@s/n-1.0.0.tgz`, GitHub Packages `download/@s/n/1.0.0/<sha>`):
- * the name must be there as whole path segments, not inside another scope, followed by
- * the version: in the name of the tarball, or else as a segment of its own.
+ * with `/-/` the path is read as on npmjs, only that it may begin with the path of a repository.
+ * Without it the name must be there as whole path segments, not inside another scope, and right
+ * after it the version, alone or in the name of the tarball.
  */
 export function namesPackage(path: string, name: string, version: string, strict: boolean): boolean {
   const rel = safeDecode(path);
@@ -450,14 +462,30 @@ export function namesPackage(path: string, name: string, version: string, strict
   if (rel === `${name}/-/${base}-${version}.tgz` || rel === `${name}/-/${name}-${version}.tgz`) return true;
   if (strict) return false;
   const segs = rel.split('/');
-  const file = /^(.+)\.(?:tgz|tar\.gz)$/.exec(segs.at(-1) as string)?.[1];
+  // A server may read any of these as another path than the one that stands here.
+  if (/[;?#\\]/.test(rel) || segs.some((s) => s === '.' || s === '..')) return false;
+  if (rel.includes('/-/')) {
+    // Font Awesome has a folder for the version: `@s/n/-/1.0.0/n-1.0.0.tgz`.
+    // Artifactory may repeat the name as a folder: `n/-/n/n-1.0.0.tgz`.
+    const inPath = packageOf(path.replace(`/-/${version}/`, '/-/').replace(`/-/${name}/${name}-`, () => `/-/${name}-`));
+    return inPath?.name === name && inPath.version === version;
+  }
   const want = name.split('/');
+  // No package has such a name.
+  if (want.length > 2) return false;
+  let end = -1;
   for (let i = 0; i + want.length <= segs.length; i++) {
+    end += (segs[i] as string).length + 1;
     const here = want.every((w, j) => segs[i + j] === w);
     const inOtherScope = want.length === 1 && i > 0 && (segs[i - 1] as string).startsWith('@');
     if (!here || inOtherScope) continue;
-    if (file !== undefined) return file === version || file === `${base}-${version}`;
-    return segs.slice(i + want.length).includes(version);
+    // `download/@s/n-1.0.0.tgz` (npmmirror) and `versions/1.0.0/content` (Azure Artifacts) have a word between.
+    const rest = want.length === 1 ? end : end + 1 + (want[1] as string).length;
+    const after = rel.slice(rest + 1).replace(/^(?:-|download|versions)\//, '');
+    if ([`${version}.tgz`, `${base}-${version}.tgz`, `${name}-${version}.tgz`].includes(after)) return true;
+    // In the folder of the version: this tarball, or one plain word (`content`, the hash of GitHub Packages).
+    const inFolder = after.startsWith(`${version}/`) ? after.slice(version.length + 1) : undefined;
+    if (after === version || inFolder === `${base}-${version}.tgz` || /^[\w-]+$/.test(inFolder ?? '')) return true;
   }
   return false;
 }
@@ -466,7 +494,7 @@ export function namesPackage(path: string, name: string, version: string, strict
 export function normalizeBase(url: string): string | undefined {
   const parsed = webUrl(url);
   if (parsed === undefined) return undefined;
-  return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/*$/, '/')}`;
+  return `${parsed.protocol}//${parsed.host}${withoutEnd(parsed.pathname, '/')}/`;
 }
 
 /** Workspace folders read at most: the patterns come from the repository being checked. */
@@ -623,7 +651,7 @@ async function workspaceFolders(
   const found = new Set<string>();
   const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
   for (const pattern of patterns) {
-    for await (const file of glob(`${pattern.replace(/\/+$/, '')}/package.json`, { cwd: root, exclude: skip })) {
+    for await (const file of glob(`${withoutEnd(pattern, '/')}/package.json`, { cwd: root, exclude: skip })) {
       if (found.size >= MAX_WORKSPACES) return { declared: [...found], all: tooMany(found, warnings) };
       found.add(dirname(file).replaceAll('\\', '/'));
     }
@@ -648,9 +676,13 @@ function nestedSpecs(value: unknown, keys: string[] = []): Array<{ keys: string[
   return isObject(value) ? Object.entries(value).flatMap(([key, v]) => nestedSpecs(v, [...keys, key])) : [];
 }
 
+const MAX_PATH = 4096;
+
 /** `file:../a/./b.tgz` in `folder` -> `../a/b.tgz`, relative to where the folder is. */
 function localPath(spec: string, folder = ''): string {
-  const path = safeDecode(spec.replace(/^(?:file|link|portal|exec):(?:\/\/(?=\/))?/, '').replace(/#.*$/, '')).replaceAll('\\', '/');
+  const path = safeDecode(spec.replace(/^(?:file|link|portal|exec):(?:\/\/(?=\/))?/, '').replace(/#.*$/s, '')).replaceAll('\\', '/');
+  // No system opens a longer one, and node:path takes minutes for a million of `../`. It counts as outside.
+  if (path.length > MAX_PATH) return `../${path}`;
   return (isAbsolute(path) ? posix.normalize(path) : posix.join(folder, path)).replace(/(.)\/$/, '$1');
 }
 

@@ -1,19 +1,21 @@
 # Hijack signals
 
-Advisories only cover what someone has already reported. A package taken over an
-hour ago has none yet, so deepwatch also compares each installed version with the
-version before it on the registry, and looks for what a takeover tends to change.
-A takeover often publishes twice, and the second release looks just like the first. So
-a version within the cooldown is compared with the last one that came out at least a
-cooldown before it, and `npm diff` and the version to pin name that one too. If there is
-none, it is compared with the version right before, which may come from the same hands: an
-install script, a risky install command and the package contents then also count as they
-do in a first release. Past the cooldown it is the version right before:
-telling when each one came out takes the full packument, which is only read within it.
-The [package contents](#package-contents) follow the rule for the cooldown at any age.
-A release is always compared with an earlier release, and with a prerelease only when
+Advisories only cover what someone has already reported. A package taken over an hour ago has none
+yet, so deepwatch also compares each installed version with the version before it on the registry,
+and looks for what a takeover tends to change. A takeover often publishes twice, and the second
+release looks just like the first. So a version within the cooldown is compared with the last one
+that came out at least a cooldown before it, and `npm diff` and the version to pin name that one
+too. If there is none, it is compared with the version right before, which may come from the same
+hands: an install script, a risky install command and the package contents then also count as they
+do in a first release. Past the cooldown it is the version right before, because telling when each
+one came out takes the full packument. The exception is a version right before that already has
+the same change (no provenance, an install script, a risky install command, a dependency from
+outside the registry): if it came out less than a cooldown earlier, the comparison is with an
+older one here as well. The [package contents](#package-contents) follow the rule for the cooldown
+at any age. A release is always compared with an earlier release, and with a prerelease only when
 there is no other: nightly builds often come from another workflow. Only a dropped provenance or
-trusted publisher is also looked for in the prereleases between the two (`2.0.0-rc.2` for `2.0.0`).
+trusted publisher is also looked for in the prereleases between the two (`2.0.0-rc.2` for
+`2.0.0`).
 
 | Signal | Strength |
 | --- | --- |
@@ -54,17 +56,16 @@ package that grows: it is new, it gets larger, a breaking release brings new dep
 not confirm a strong signal about the contents either, because a big release has new code. They do
 confirm a new install script or lost provenance, which growth does not explain.
 
-How often that stops an honest release, on real releases judged as if scanned an hour after they
-were published. None of them is known to be malicious, but nobody checked each one by hand:
+How often that stops an honest release, on real releases judged as if scanned an hour and five days
+after they were published. None of them is known to be malicious, but nobody checked each one by
+hand:
 
-| Releases | Fail | With the sum of points before 0.6.0 |
-| --- | --- | --- |
-| 3,779 of popular packages | 0.8% | 2.8% |
-| 1,436 of little-used packages | 2.4% | 5.0% |
-| 1,703 first versions of new packages | 4.2% | 11.9% |
-
-The last column is an earlier measurement of the same releases. Packages with an install script fail
-more often: 13 of 169 (7.7%).
+| Releases | Judged | Fail after an hour | Fail on day 5 |
+| --- | --- | --- | --- |
+| of popular packages | 3,779 | 0.8% | 0.03% |
+| of little-used packages | 1,436 | 2.4% | 0.8% |
+| first versions of new packages | 1,703 | 4.2% | 1.5% |
+| with an install script | 175 | 7.4% | 4.6% |
 
 The JSON report has the level of each finding as `hijack` (`conclusive`, `suspect` or `review`,
 and `because`: the signals that decided), and each signal has its `strength`. `hijackScore` and
@@ -100,17 +101,19 @@ owner, which tell a renamed repository from another one; deepwatch does not veri
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get the
 abbreviated packument for the comparison, plus both attestations when both versions have
-provenance, and their own manifest when they have an install script; only uploads within the
-cooldown get the full packument for an exact publish time and the publishers. Results are cached
-by tarball URL, except for versions within the cooldown, which are looked up on every scan. A
-cached version costs one `HEAD` a day, to notice that npm removed it, and is judged by its age
-today: the cache never changes the verdict of a scan, except that a removal can go unnoticed for
-up to a day. Packages are checked on the registry they were resolved from; a private registry that
-refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and Bun do not record the
-registry of a package, so npmjs is assumed: when npmjs has no package of that name at all (a
-private package), that is a warning too, and only a missing version of a package npmjs knows is
-flagged. Only the fields above are kept: dependency names, the provenance repository and workflow,
-and whether the publisher is new, but never maintainer or publisher names and e-mails.
+provenance, and their own manifest when they have an install script; uploads within the cooldown
+get the full packument for an exact publish time and the publishers. An older one gets it only
+when the version right before has the same change and came out shortly before it, which takes one
+more `HEAD` to see. Results are cached by tarball URL, except for versions within the cooldown,
+which are looked up on every scan. A cached version costs one `HEAD` a day, to notice that npm
+removed it, and is judged by its age today: the cache never changes the verdict of a scan, except
+that a removal can go unnoticed for up to a day. Packages are checked on the registry they were
+resolved from; a private registry that refuses access is listed in a warning, not flagged. pnpm,
+Yarn 2+ and Bun do not record the registry of a package, so npmjs is assumed: when npmjs has no
+package of that name at all (a private package), that is a warning too, and only a missing version
+of a package npmjs knows is flagged. Only the fields above are kept: dependency names, the
+provenance repository and workflow, and whether the publisher is new, but never maintainer or
+publisher names and e-mails.
 
 ## Package contents
 
@@ -136,6 +139,7 @@ the next scan downloads only what is new.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | conclusive |
 | The tarball is damaged, or built so that tools can read different files from it (no packer writes such archives) | conclusive |
+| Two different files have names that differ in case only: Windows and macOS install just one of them. Documentation that nothing in the package loads does not count | sufficient: Linux keeps both |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | conclusive |
 | Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network, or to both read the host or user name and use the network | sufficient |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | sufficient |

@@ -125,6 +125,9 @@ export async function findLockfile(dir: string): Promise<string> {
   } catch (err) {
     throw new InputError(`cannot list ${dir}: ${(err as Error).message}`);
   }
+  // Windows and macOS open a file by its name in any case, and so does the package manager.
+  const lower = new Set([...files].map((f) => f.toLowerCase()));
+  for (const f of KNOWN) if (!files.has(f) && lower.has(f) && (await stat(join(dir, f)).catch(() => undefined))) files.add(f);
   const found = KNOWN.filter((f) => files.has(f));
   const chosen = found.filter((f) => !(f === 'package-lock.json' && files.has('npm-shrinkwrap.json')));
   const managers = new Set(chosen.map((f) => (f.startsWith('bun.') ? 'bun' : f)));

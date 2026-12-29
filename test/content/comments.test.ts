@@ -25,6 +25,27 @@ describe('comments', () => {
     assert.deepEqual(found("y.replace(/a/g, `$1`) // a\nn = z[0] / 'q'.length / 2 // b"), ['// a', '// b']);
   });
 
+  it('knows that a value follows a word such as return, unless it is the name of a property', () => {
+    for (const word of ['return', 'typeof', 'throw', 'a in', 'else', ';\n  void', 'case', 'return\n']) {
+      assert.deepEqual(found(`{${word} /[\`'"/*]/.test(x) // a\n// b`), ['// a', '// b'], word);
+    }
+    // A division by a string. Read as a regular expression, `/'/` would leave a comment behind it.
+    for (const name of ['x.return', 'x?.in', 'x. return', 'x.\n return', 'x.#in', 'x./**/return', 'x.// c\nreturn', 'é_return', '\\u0061return', '\\u{61}return', '\\u{61}in']) {
+      assert.ok(!found(`y = ${name} /'/ // a'`).includes("// a'"), name);
+    }
+  });
+
+  it('does not take code for a comment after a name that ends in a word such as in', () => {
+    const text = "x = \\u{61}in / 1; x = '//*'; hit = 1; x = '*/';";
+    assert.ok(!found(text).some((c) => c.includes('hit')));
+    assert.deepEqual(found('if (a) {}\nreturn /[/*]/.test(b) // a'), ['// a']);
+  });
+
+  it('takes from for a name', () => {
+    assert.deepEqual(found('n = from / 2 + `a` // a\nfor (; from <= to;) x() // b'), ['// a', '// b']);
+    assert.deepEqual(found('let from\n/[`/*]/.test(y)\n// b'), []);
+  });
+
   it('follows templates and what they hold', () => {
     assert.deepEqual(found("`a // ${ { b: `/* ${c} */`, d: '}' }.b /* e */ } // f` // g"), ['/* e */', '// g']);
     assert.deepEqual(found("`${ f() / 2 }` // a"), [], 'a division or not');

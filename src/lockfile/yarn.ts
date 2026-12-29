@@ -3,7 +3,7 @@ import { clean } from '../text.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, readIntegrity, type DepGraphData, type LockfileData } from './collect.ts';
-import { isExactVersion, isFolderSpec, isGitSpec, isRegistrySpec, realName, splitNameSpec, tarballPath, webUrl } from './spec.ts';
+import { isExactVersion, isFolderSpec, isGitSpec, isLocalAddress, isRegistrySpec, realName, splitNameSpec, tarballPath } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
 /**
@@ -168,11 +168,11 @@ function classicSource(spec: string, resolved: string | undefined, name: string,
   // A file of any name is unpacked as a tarball: only one that looks like it is judged as such.
   if (resolved?.startsWith('file:')) return tarballPath(resolved) === undefined ? 'remote' : 'file';
   // A header lists several specs: with a URL, the first one does not decide.
-  if ((spec.startsWith('file:') || spec.startsWith('link:')) && webUrl(resolved ?? '') === undefined) return 'file';
+  if (/^(?:file|link):/.test(spec) && (resolved === undefined || isLocalAddress(resolved))) return 'file';
   if (resolved === undefined) return 'registry';
   if (isGitSpec(resolved)) return 'git';
   const base = name.slice(name.lastIndexOf('/') + 1);
-  const path = resolved.replace(/#.*$/, '');
+  const path = resolved.replace(/#.*$/s, '');
   return path.endsWith(`/-/${base}-${version}.tgz`) ? 'registry' : 'remote';
 }
 
@@ -285,7 +285,7 @@ function berryLocator({ name, spec }: { name: string; spec: string }, resolution
     return locator.source === undefined ? { ...locator, source: 'file' } : locator;
   }
   if (isGitSpec(spec) || /#commit=/.test(spec)) return { source: 'git', name, url: spec };
-  if (/^(file|link|portal|exec):/.test(spec)) return { source: 'file', name, url: spec.replace(/(?:#|::).*$/, '') };
+  if (/^(file|link|portal|exec):/.test(spec)) return { source: 'file', name, url: spec.replace(/(?:#|::).*$/s, '') };
   if (/^https?:/.test(spec)) return { source: 'remote', name, url: spec };
   throw new InputError(`yarn.lock: unknown resolution protocol in "${resolution}"`);
 }

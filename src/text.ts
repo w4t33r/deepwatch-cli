@@ -62,3 +62,10 @@ export function shellQuote(arg: string): string {
   const text = clean(arg);
   return /^[A-Za-z0-9._~:/@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 }
+
+/** Without these characters at the end. A pattern with `+$` tries again at each of them, everywhere in the text. */
+export function withoutEnd(text: string, chars: string): string {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1] as string)) end--;
+  return text.slice(0, end);
+}

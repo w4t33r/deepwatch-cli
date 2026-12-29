@@ -8,7 +8,7 @@ Checks your lockfile **before** you install: what to fix first, and which packag
 it was just hijacked. For npm, pnpm, Yarn and Bun.
 
 ```sh
-npx deepwatch-cli@0.6.0 scan
+npx deepwatch-cli@0.6.1 scan
 ```
 
 Vulnerability scanners know what someone has already reported. A package taken over an hour
@@ -35,7 +35,7 @@ deepwatch is young (0.x): the report format may still change between minor versi
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.6.0 scan          # run once, without installing
+npx deepwatch-cli@0.6.1 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -43,7 +43,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.6.0`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.6.1`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -58,7 +58,7 @@ deepwatch --version
 ```
 
 ```
-deepwatch 0.6.0  package-lock.json
+deepwatch 0.6.1  package-lock.json
 
   ✔ Lockfile    6 packages, no sign of tampering
   ✖ Advisories  4 packages with known problems: 2 with malware
@@ -130,10 +130,18 @@ which scanner runs. In GitHub Actions:
 - uses: actions/setup-node@v7
   with:
     node-version: '24'
-- run: npx --yes deepwatch-cli@0.6.0 scan "$GITHUB_WORKSPACE"
+- run: npx --yes deepwatch-cli@0.6.1 scan "$GITHUB_WORKSPACE"
   working-directory: ${{ runner.temp }}
 - run: npm ci
 ```
+
+Or as one step after the checkout, without Node to set up:
+
+```yaml
+- uses: w4t33r/deepwatch-cli@<commit SHA>   # v0.6.1
+```
+
+[GitHub Action](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/github-action.md#github-action) has its inputs, and says why to pin the commit.
 
 Findings show up as annotations on the lockfile and in the step summary. Scan the main branch
 [every day](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/ci.md#daily-scan) too: a version is often called malware only after it was merged.
@@ -150,6 +158,7 @@ Findings show up as annotations on the lockfile and in the step summary. Scan th
 - <a id="accepted-risk"></a>[Accepted risk](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/accepted-risk.md#accepted-risk): the `--allowlist` file
 - <a id="inspect-a-package"></a>[Inspect a package](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/inspect.md#inspect-a-package): `deepwatch inspect`
 - <a id="daily-scan"></a><a id="code-scanning"></a>[In CI](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/ci.md#in-ci): caching, annotations, the daily scan, code scanning
+- [GitHub Action](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/github-action.md#github-action): deepwatch as a step of a workflow, its inputs and rules
 - <a id="data-sources-and-cache"></a>[Data sources and cache](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/data-sources.md#data-sources-and-cache): what is downloaded and kept
 - <a id="what-leaves-your-machine"></a>[What leaves your machine](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/what-leaves-your-machine.md#what-leaves-your-machine): who learns what about your project
 - [Architecture](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/architecture.md#architecture): how deepwatch is built, in three diagrams

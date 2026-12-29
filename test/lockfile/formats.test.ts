@@ -385,6 +385,15 @@ describe('findLockfile', () => {
     });
   });
 
+  it('counts a name in another case where the system opens the file by it', async (t) => {
+    const dir = await dirWith('Package-Lock.json', 'pnpm-lock.yaml');
+    if (!(await stat(join(dir, 'package-lock.json')).catch(() => undefined))) {
+      assert.equal(await findLockfile(dir), join(dir, 'pnpm-lock.yaml'));
+      return t.skip('names are case-sensitive here');
+    }
+    await assert.rejects(findLockfile(dir), /several lockfiles .*package-lock\.json, pnpm-lock\.yaml/);
+  });
+
   it('refuses to guess between package managers, or when there is none', async () => {
     await assert.rejects(findLockfile(await dirWith('package-lock.json', 'yarn.lock')), /several lockfiles/);
     await assert.rejects(findLockfile(await dirWith('package.json')), /no lockfile/);

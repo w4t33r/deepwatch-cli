@@ -7,6 +7,57 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-30
+
+When you update: package contents and registry facts are read anew, so the first scan takes longer.
+
+### Security
+
+- An address in a Yarn 1 or pnpm lockfile that the installer takes for a path on the registry (one
+  without `https://`, or with control characters) is a finding, also when a package.json of the
+  project has the same text. Before, such an entry was only named in a warning, and the package that
+  gets installed was not checked.
+- npm's `scope` setting is followed: a `package-lock.json` entry without a URL that npm would take
+  from the registry of that scope fails, unless you have confirmed that registry.
+
+### Added
+
+- deepwatch as a [GitHub Action](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/github-action.md#github-action):
+  one step after the checkout, without Node to set up and without `npx`. Pin the commit of a release.
+
+### Changed
+
+- Settings of the project that make a plain install take other versions than the lockfile has
+  (`package-lock=false`, `shrinkwrap=false`, pnpm's `lockfile: false`) give a warning that names the
+  install command to use. So does `shared-workspace-lockfile=false`, with which each package of a
+  pnpm workspace has a lockfile of its own.
+- An `npm-shrinkwrap.json` without a `package-lock.json` gives a warning, because npm 12 does not
+  read it.
+- Scanning the lockfile in a folder that a root further up lists as a workspace gives a warning that
+  names the root's lockfile: npm, pnpm, Yarn 1 and Bun install from that one.
+
+### Fixed
+
+- A change that a package made in two releases shortly after each other (no provenance, a new
+  install script, a dependency from outside the registry, a risky install command) is also reported
+  when the second one is older than the cooldown. Some releases that 0.6.0 passed can fail now,
+  until 30 days after they were published, as the first of the two already did: 2 of 7,095 releases
+  of an ordinary sample on day 5, and 16 of 1,140 releases that came out within 73 hours of the one
+  before.
+- Files are looked up as Windows and macOS do as well, where `x.js` and `X.JS` are one name, and two
+  different files with such names in one tarball are reported (`ambiguous-archive`).
+- A second lockfile whose name is written in another case (`Package-Lock.json`) is seen on Windows
+  and macOS.
+- On a registry other than npmjs, a tarball URL in the lockfile names a package only if name and
+  version stand where that registry puts them.
+- A new address in a package is found however many known ones the file asks for before it.
+- Very long settings, lockfile addresses and package files no longer hang a scan.
+- `inspect` no longer compares a version that npm took down with one that came out after it.
+- A comment that names a credentials file is no longer taken for code when a regular expression
+  stands behind `return` earlier in the file.
+- `.yarnrc`: a value that is a lone `-` (`version-git-message -`) no longer stops the scan.
+- `deepwatch scan -- -h` takes `-h` for a file name, not for the help.
+
 ## [0.6.0] - 2026-12-29
 
 When you update:

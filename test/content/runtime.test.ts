@@ -19,6 +19,45 @@ const codes = (current: Contents, previous?: Contents) =>
   analyzeContents(current, previous, { hasInstallScript: false }).map((s) => `${s.code} +${s.points}`);
 
 describe('runtimeHits', () => {
+  it('looks up thousands of addresses without a search for each', () => {
+    const version = (v: string, code: (i: number) => string) =>
+      contents(v, { 'package.json': PKG, ...Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`f${i}.js`, code(i)])) });
+    const hosts = (i: number) => Array.from({ length: 50 }, (_, k) => `fetch("https://api.h${i}x${k}.com/")`).join('\n');
+    // All of them were in the last file already.
+    const all = Array.from({ length: 2000 }, (_, i) => hosts(i).replaceAll('fetch', 'link')).join('\n');
+    const old = version('1.0.0', (i) => (i === 1999 ? all : `a(${i})`));
+    const start = cpuTime();
+    assert.deepEqual(runtimeHits(version('1.0.1', hosts), old), []);
+    assert.ok(cpuTime() - start < 5000, `${cpuTime() - start} ms`);
+    assert.deepEqual(runtimeHits(version('1.0.1', (i) => (i === 7 ? 'fetch("https://new.dev/")' : hosts(i))), old).map((h) => h.kind), ['new-host']);
+  });
+
+  it('finds a new address behind any number of known ones', () => {
+    const known = Array.from({ length: 200 }, (_, i) => `fetch("https://h${i}.com/")`).join('\n');
+    const old = contents('1.0.0', { 'package.json': PKG, 'index.js': known });
+    const hits = (code: string) => runtimeHits(contents('1.0.1', { 'package.json': PKG, 'index.js': code }), old).map((h) => h.kind);
+    assert.deepEqual(hits(`${known}\nfetch("https://new.dev/")`), ['new-host']);
+    assert.deepEqual(hits(`${known}\n1`), []);
+  });
+
+  it('goes on when the version before is made of millions of names', () => {
+    // 2.2 million different names in one word, then in short ones; past the limit an address is searched for.
+    const numbers = Array.from({ length: 2_200_000 }, (_, i) => i.toString(36));
+    for (const text of [numbers.join('.'), numbers.map((n) => `${n}.x`).join(' ')]) {
+      const old = contents('1.0.0', { 'package.json': PKG, 'index.js': `${text}\n"last.dev"` });
+      const start = cpuTime();
+      const code = 'fetch("https://last.dev/"); fetch("https://new.dev/")';
+      const hits = runtimeHits(contents('1.0.1', { 'package.json': PKG, 'index.js': code }), old);
+      assert.deepEqual(hits.map((h) => [h.kind, code.slice(h.index)]), [['new-host', 'fetch("https://new.dev/")']]);
+      assert.ok(cpuTime() - start < 15_000, `${cpuTime() - start} ms`);
+    }
+  });
+
+  it('knows an address that was only part of another word', () => {
+    const old = contents('1.0.0', { 'package.json': PKG, 'index.js': 'const u = "www_lib.dev_x"' });
+    assert.deepEqual(runtimeHits(contents('1.0.1', { 'package.json': PKG, 'index.js': 'fetch("https://lib.dev/")' }), old), []);
+  });
+
   it('knows what takeovers of 2024-2026 did on import', () => {
     for (const [code, kind] of [
       [`eval(atob('YQ=='))`, 'decoded-code'],

@@ -7,8 +7,8 @@ the KEV/EPSS cache between runs:
 set -e                                           # stop at the first command that fails
 project="$PWD"
 cd "$(mktemp -d)"
-npx --yes deepwatch-cli@0.6.0 update             # once a day, or when the cache is empty
-npx --yes deepwatch-cli@0.6.0 scan "$project" --offline --json "$project/report.json"
+npx --yes deepwatch-cli@0.6.1 update             # once a day, or when the cache is empty
+npx --yes deepwatch-cli@0.6.1 scan "$project" --offline --json "$project/report.json"
 cd "$project"
 npm ci                                           # only runs if the scan passed
 ```
@@ -38,10 +38,12 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx --yes deepwatch-cli@0.6.0 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
+- run: npx --yes deepwatch-cli@0.6.1 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
   working-directory: ${{ runner.temp }}   # outside the project, see above
 - run: npm ci
 ```
+
+The [GitHub Action](github-action.md#github-action) does the same in one step, without a cache.
 
 With a private registry that only a file of the project names, such as its `.npmrc`, the scan ends
 with exit code `2` until you confirm it: add `--registry https://npm.example.com` ([which
@@ -84,7 +86,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - run: npx --yes deepwatch-cli@0.6.0 scan "$GITHUB_WORKSPACE"
+      - run: npx --yes deepwatch-cli@0.6.1 scan "$GITHUB_WORKSPACE"
         working-directory: ${{ runner.temp }}
 ```
 
@@ -106,7 +108,7 @@ steps:
   - uses: actions/setup-node@v7
     with:
       node-version: '24'
-  - run: npx --yes deepwatch-cli@0.6.0 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
+  - run: npx --yes deepwatch-cli@0.6.1 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
     working-directory: ${{ runner.temp }}
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''

@@ -43,7 +43,7 @@ export function readGyp(text: string): GypFile {
       if (value[open] === '(') commands.push(value.slice(open + 1, end));
       at = value.indexOf('<!', end);
     }
-    if (/\.gypi?(?::[\w-]+)?$/.test(value) && !value.includes('<')) includes.push(value.replace(/:[\w-]+$/, ''));
+    if (/\.gypi?(?::[\w-]+)?$/i.test(value) && !value.includes('<')) includes.push(value.replace(/:[\w-]+$/, ''));
     // `'action': ['node', 'x.js']`: the strings up to the end of the list.
     if (value === 'action' && commands.length < MAX_COMMANDS) {
       const words: string[] = [];

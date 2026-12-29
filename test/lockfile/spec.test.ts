@@ -25,7 +25,7 @@ describe('withoutUserInfo', () => {
     assert.equal(withoutUserInfo(' https://u:p@h.example/x '), ' https://h.example/x ');
     assert.equal(withoutUserInfo('\nssh://t0ken@github.com:o/r.git'), '\nssh://git@github.com:o/r.git');
     assert.equal(withoutUserInfo(' https://a.example:p\\@registry.npmjs.org/x'), ' https://[hidden]');
-    assert.equal(withoutUserInfo('ht\ttps://u:p@h.example/x'), 'https://h.example/x');
+    assert.equal(withoutUserInfo('ht\ttps://u:p@h.example/x'), ' https://h.example/x', 'still not as usual');
   });
 
   it('never makes a URL point somewhere else', () => {

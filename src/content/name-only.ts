@@ -1,6 +1,6 @@
 import { comments } from './comments.ts';
 import { readManifest, type Contents } from './install-code.ts';
-import { CODE, loadedCode } from './loaded.ts';
+import { CODE, isDocumentation, loadedCode } from './loaded.ts';
 import { readText } from './modules.ts';
 import { readTar } from './tar.ts';
 
@@ -17,8 +17,6 @@ const MAX_CONTENT = 10_000;
 const MAX_FILES = 10;
 /** Characters of code, comments and spaces left out: an empty export, or a line that says the name is taken. */
 const MAX_CODE = 200;
-/** Documentation, unless the package loads it: Node runs a file of any name. */
-const DOCS = /(?:^|\/)(?:readme|licen[cs]e|changelog)[^/]*$|\.md$/i;
 /** What a line that does nothing has no need of: other code, the network, the environment, or a spelling that hides them. */
 const DOES_SOMETHING = /\b(?:require|import|from|fetch|process|eval|Function|constructor|globalThis|global|WebSocket|XMLHttpRequest)\b|:\/\/|\\[ux]/;
 
@@ -32,8 +30,8 @@ export function mayHoldNameOnly(version: string): boolean {
  * Throws a TarError for one it cannot read.
  */
 export function holdsNameOnly(bytes: Uint8Array): boolean {
-  const { files, odd } = readTar(bytes, { maxUnpacked: 256 * 1024, maxEntries: MAX_FILES });
-  if (odd.length > 0) return false;
+  const { files, odd, sameNames } = readTar(bytes, { maxUnpacked: 256 * 1024, maxEntries: MAX_FILES });
+  if (odd.length > 0 || sameNames.length > 0) return false;
   const contents: Contents = { version: '0.0.0', files };
   const manifest = readManifest(contents);
   const size = [...contents.files.values()].reduce((n, data) => n + data.length, 0);
@@ -53,7 +51,7 @@ function hasNoProgram(contents: Contents): boolean {
   if (loaded.unread.length > 0) return false;
   let length = 0;
   for (const [path, data] of contents.files) {
-    if (path === 'package.json' || (DOCS.test(path) && !CODE.test(path) && !loaded.files.has(path))) continue;
+    if (path === 'package.json' || isDocumentation(contents, path)) continue;
     const code = CODE.test(path) ? withoutComments(readText(data)) : readText(data);
     length += code.replace(/\s+/g, '').length;
     if (length > MAX_CODE || DOES_SOMETHING.test(code)) return false;

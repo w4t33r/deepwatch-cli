@@ -1,3 +1,5 @@
+import { withoutEnd } from '../text.ts';
+
 /**
  * Split `name@spec` where the name may be scoped: `@s/n@1.0.0` -> { @s/n, 1.0.0 },
  * `is-number@https://x` -> { is-number, https://x }. Undefined when there is no spec.
@@ -54,7 +56,7 @@ export function isGitSpec(spec: string): boolean {
  * Undefined for what cannot be one.
  */
 export function repoKey(spec: string): string | undefined {
-  const text = spec.trim().replace(/^git\+/, '').replace(/#.*$/, '');
+  const text = spec.trim().replace(/^git\+/, '').replace(/#.*$/s, '');
   const hosted = /^(?:(github|gitlab|bitbucket):)?([\w.-]+(?:\/[\w.-]+)+)$/.exec(text);
   const scp = /^(?:ssh:\/\/)?(?:[\w.-]+@)([\w.-]+):(?!\d+\/)(.+)$/.exec(text);
   let host: string;
@@ -62,6 +64,8 @@ export function repoKey(spec: string): string | undefined {
   if (hosted && !text.startsWith('.')) {
     host = { github: 'github.com', gitlab: 'gitlab.com', bitbucket: 'bitbucket.org' }[hosted[1] ?? 'github'] as string;
     path = hosted[2] as string;
+    // Without a host only `owner/repo` is a repository.
+    if (hosted[1] === undefined && path.split('/').length !== 2) return undefined;
   } else if (scp) {
     [host, path] = [scp[1] as string, scp[2] as string];
   } else {
@@ -78,15 +82,31 @@ export function repoKey(spec: string): string | undefined {
   // GitLab's archive API names the project as one encoded segment.
   const api = /^\/?api\/v4\/projects\/([^/]+)\//.exec(path);
   if (api) path = (api[1] as string).replace(/%2f/gi, '/');
-  path = path.replace(/^\/+|\/+$/g, '').replace(/\/-\/.*$/, '');
+  path = withoutEnd(path.replace(/^\/+/, ''), '/').replace(/\/-\/.*$/s, '');
   // On these hosts whatever follows owner/repo is an archive path.
   if (host === 'github.com' || host === 'bitbucket.org') path = path.split('/').slice(0, 2).join('/');
   return `${host}/${path.replace(/\.git$/, '')}`.toLowerCase();
 }
 
+/**
+ * Whether an installer reads the address of an entry as a file on this computer. Yarn 1 and pnpm
+ * ask the registry for any other text without a scheme: `a/-/a-1.0.0.tgz` is the package `a` there.
+ */
+export function isLocalAddress(resolved: string): boolean {
+  return /^(?:file:|\.{0,2}[\\/])/.test(resolved);
+}
+
+/**
+ * Whether an address leads elsewhere than its start says: an installer that joins it to the
+ * registry's URL follows the dots, so `github:o/r/../../a/-/a-1.0.0.tgz` is no repository of `o`.
+ */
+export function hasDotSegments(address: string): boolean {
+  return !address.startsWith('file:') && /\\|(?:^|[/:])(?:\.|%2e){1,2}(?:[/?#]|$)/i.test(address);
+}
+
 /** A tarball on disk: `file:../pkgs/a.tgz` -> `pkgs/a.tgz`; undefined for a folder or anything else. */
 export function tarballPath(spec: string): string | undefined {
-  const path = spec.replace(/^file:/, '').replace(/#.*$/, '').replace(/^(?:\.{0,2}\/)+/, '');
+  const path = spec.replace(/^file:/, '').replace(/#.*$/s, '').replace(/^(?:\.{0,2}\/)+/, '');
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) || !/\.(?:tgz|tar\.gz|tar)$/i.test(path)) return undefined;
   return path;
 }
@@ -170,5 +190,6 @@ function cleared(url: string): string | undefined {
   const u = new URL(url);
   u.username = '';
   u.password = '';
-  return u.href;
+  // Written anew, an odd address would look like a usual one: the space keeps it odd.
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? u.href : ` ${u.href}`;
 }

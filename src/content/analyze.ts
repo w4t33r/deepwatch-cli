@@ -96,7 +96,7 @@ const SAME_AS: Partial<Record<RuntimeKind, Capability>> = {
   'self-delete': 'self-delete',
 };
 
-const JS = /\.(?:c|m)?js$/;
+const JS = /\.(?:c|m)?js$/i;
 
 interface Evidence {
   file: string;

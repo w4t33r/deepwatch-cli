@@ -4,7 +4,7 @@ import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts
 import { classify } from './graph.ts';
 import { parseJson } from './json.ts';
 import { fromNextFormat } from './pnpm-next.ts';
-import { isExactVersion, nodeId, splitNameSpec, stripPeers, tarballPath, withoutUserInfo } from './spec.ts';
+import { isExactVersion, nodeId, splitNameSpec, stripPeers, tarballPath, webUrl, withoutUserInfo } from './spec.ts';
 import { DOCUMENT_MARKER, parseYamlDocuments, type YamlValue } from './yaml.ts';
 
 type Obj = { [key: string]: YamlValue };
@@ -260,6 +260,8 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     return;
   }
   const source = sourceOf(resolution, tarball, name, version);
+  // pnpm never writes a path without `file:`, and would take it from the registry, whatever it starts with.
+  const isJoined = tarball !== undefined && source !== 'registry' && !tarball.startsWith('file:') && webUrl(tarball) === undefined;
   out.add({
     name,
     version,
@@ -268,6 +270,7 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     dev,
     optional,
     ...(tarball && { resolved: tarball }),
+    ...(isJoined && { oddSource: `tarball: ${withoutUserInfo(tarball)}` }),
     ...(!tarball && typeof resolution['repo'] === 'string' && { resolved: resolution['repo'] }),
     ...(integrity !== undefined && { integrity }),
   });

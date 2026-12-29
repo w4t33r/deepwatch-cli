@@ -43,6 +43,8 @@ this repository's own lockfile with deepwatch before installing anything.
 | `src/tiers.ts`, `src/score.ts`, `src/actions.ts` | what fails a scan, and the advice for it |
 | `src/terminal.ts`, `src/github.ts`, `src/sarif.ts`, `src/report.ts` | the outputs |
 
+`action.yml` and `action/` are the GitHub Action: it turns its inputs into options of `scan`.
+
 [docs/architecture.md](docs/architecture.md) shows the parts and the steps of a scan in diagrams;
 a test compares it with the imports. [CLAUDE.md](CLAUDE.md) describes the architecture in detail, with the reasons behind it. It is
 written for a coding assistant, but it is the best description for people too.
@@ -90,7 +92,8 @@ By contributing you agree that your work is under the [MIT license](LICENSE).
 ## Releases (maintainers)
 
 In a pull request, rename `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z] - <date>`, start a new
-empty `[Unreleased]`, set the version, and update the pinned version in `README.md` and `docs/ci.md`:
+empty `[Unreleased]`, set the version, and update the pinned version in `README.md`, `docs/ci.md`
+and `docs/github-action.md`:
 
 ```sh
 npm version X.Y.Z --no-git-tag-version

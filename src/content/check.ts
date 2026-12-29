@@ -11,7 +11,7 @@ import { signal } from '../tiers.ts';
 import type { LockedPackage, Signal } from '../types.ts';
 import { analyzeContents, strongest } from './analyze.ts';
 import { installCode, type Contents } from './install-code.ts';
-import { loadedCode } from './loaded.ts';
+import { isDocumentation, loadedCode } from './loaded.ts';
 import { DEFAULT_LIMITS, readTar, readTgz, TarError, type TarContents, type TarLimits } from './tar.ts';
 
 /**
@@ -65,7 +65,7 @@ const CACHE_FILE = 'content.json';
  * package loads is read whatever its name (loaded.ts); hidden names and evaluated answers of a
  * server count, agent settings that only list permissions (runtime.ts) or a renamed executable do not.
  */
-const CACHE_VERSION = 6;
+const CACHE_VERSION = 7;
 const DEFAULT_LIMIT = 100;
 const DEFAULT_PLAIN_LIMIT = 500;
 const TIMEOUT_MS = 120_000;
@@ -303,7 +303,9 @@ async function checkOne(t: ContentTarget, limits: Limits, opts: ContentOptions):
   // The version before may be part of the same takeover: what a first release fails for counts too.
   const alone = before && unsettled ? analyzeContents(current, undefined, t.facts.current) : [];
   const signals = strongest([...compared, ...alone]);
+  const pairs = contents.sameNames.filter((pair) => !pair.every((path) => isForPeople(current, path)));
   if (contents.odd.length > 0) signals.unshift(ambiguous(contents.odd));
+  else if (pairs.length > 0) signals.unshift(twoInOne(pairs));
   return {
     signals,
     unread: [...installCode(current).unread, ...loadedCode(current).unread],
@@ -385,6 +387,20 @@ function tarballOf(t: ContentTarget, version: string): string {
 function ambiguous(why: readonly string[]): Signal {
   const shown = why.slice(0, 3).join(', ') + (why.length > 3 ? ` and ${why.length - 3} more` : '');
   return signal('ambiguous-archive', `the tarball is built so that tools can read different files from it: ${clean(shown, 200)}`);
+}
+
+/** For people only: neither the install nor the code of the package runs it. */
+function isForPeople(contents: Contents, path: string): boolean {
+  const install = installCode(contents);
+  return isDocumentation(contents, path) && !install.isCutShort && !install.sources.some((s) => s.name === path);
+}
+
+/** Not conclusive, unlike `ambiguous`: where case counts, both files are there. */
+function twoInOne(pairs: ReadonlyArray<readonly [string, string]>): Signal {
+  const [a, b] = pairs[0] as readonly [string, string];
+  const more = pairs.length > 1 ? `, and ${pairs.length - 1} more` : '';
+  const text = `Windows and macOS install one of two different files whose names differ in case only: ${clean(a, 60)} and ${clean(b, 60)}${more}`;
+  return signal('ambiguous-archive', text, { strength: 'sufficient' });
 }
 
 /** Whether integrityMismatch had a hash to compare. */

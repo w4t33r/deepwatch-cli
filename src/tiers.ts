@@ -90,7 +90,7 @@ export const CONTENT_CODES: ReadonlySet<SignalCode> = new Set<SignalCode>([
 export function signal(
   code: SignalCode,
   text: string,
-  over: ({ strength?: 'strong' | 'info'; group?: SignalGroup } | { strength: 'weak'; group: SignalGroup }) & { points?: number; url?: string } = {},
+  over: ({ strength?: 'sufficient' | 'strong' | 'info'; group?: SignalGroup } | { strength: 'weak'; group: SignalGroup }) & { points?: number; url?: string } = {},
 ): Signal {
   const tier = TIERS[code];
   const strength = over.strength ?? tier.strength;

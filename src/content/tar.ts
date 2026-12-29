@@ -1,5 +1,7 @@
 import { gunzipSync } from 'node:zlib';
 
+import { foldName } from './modules.ts';
+
 /**
  * A reader for npm package tarballs (gzipped ustar, with pax and GNU long names). It only
  * reads: nothing is written to disk, and paths are kept as strings, never resolved
@@ -38,6 +40,11 @@ export interface TarContents {
   files: Map<string, Uint8Array>;
   /** What in the archive may be read in more than one way, each kind once. */
   odd: string[];
+  /**
+   * Different files whose names differ in case only, two and two. Windows and macOS keep one of
+   * them, the later one; Linux keeps both, so unlike what is in `odd` it can be meant.
+   */
+  sameNames: Array<[string, string]>;
 }
 
 /** Longer pax headers and long names are skipped by npm. */
@@ -132,7 +139,19 @@ export function readTar(bytes: Uint8Array, limits: TarLimits = DEFAULT_LIMITS): 
     files.set(path, data);
   }
   if (zeros === 2 && tar.subarray(at).some((b) => b !== 0)) odd.add('data after the end');
-  return { files, odd: [...odd] };
+  return { files, odd: [...odd], sameNames: sameNames(files) };
+}
+
+function sameNames(files: ReadonlyMap<string, Uint8Array>): Array<[string, string]> {
+  const known = new Map<string, string>();
+  const out: Array<[string, string]> = [];
+  for (const [path, data] of files) {
+    const name = foldName(path);
+    const other = known.get(name);
+    if (other === undefined) known.set(name, path);
+    else if (Buffer.compare(files.get(other) as Uint8Array, data) !== 0) out.push([other, path]);
+  }
+  return out;
 }
 
 const isGzip = (bytes: Uint8Array) => bytes[0] === 0x1f && bytes[1] === 0x8b;
