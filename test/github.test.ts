@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { annotations, code, command, diagram, escapeData, escapeProperty, md, stepSummary } from '../src/github.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding } from '../src/score.ts';
+import { signal } from '../src/tiers.ts';
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   name: 'pkg',
@@ -69,14 +70,14 @@ describe('annotations', () => {
   it('keeps text from outside on one command line', () => {
     const evil = finding({
       name: 'evil\n::stop-commands::token\r\n::add-mask::x',
-      signals: [{ code: 'fresh', text: 'line\n::error::spoofed %0A', points: 1 }],
+      signals: [signal('fresh', 'line\n::error::spoofed %0A')],
       advisories: [],
     });
     const [line] = annotations(report([evil]), '/repo', '/').lines;
     assert.equal(line?.split('\n').length, 1);
     // In the title even `:` is escaped; in the message the text's own `::` stay inside one line.
     assert.match(line ?? '', /title=deepwatch%3A evil %3A%3Astop-commands%3A%3Atoken %3A%3Aadd-mask%3A%3Ax@1\.0\.0%2C CVSS 7\.5 HIGH::/);
-    assert.match(line ?? '', /::line ::error::spoofed %250A \+1$/, 'a literal %0A stays literal');
+    assert.match(line ?? '', /::line ::error::spoofed %250A \[timing\]$/, 'a literal %0A stays literal');
   });
 
   it('annotates at most 10 errors and 10 warnings, and counts the rest', () => {
@@ -96,17 +97,17 @@ describe('stepSummary', () => {
     const tampered = finding({
       name: 'lodash',
       failing: true,
-      hijackScore: 60,
+      hijack: { level: 'conclusive', because: ['lockfile-url-mismatch'] },
       advisories: [],
       cvss: undefined,
       epss: undefined,
-      signals: [{ code: 'lockfile-url-mismatch', text: 'lockfile URL is for another package', points: 60, url: 'registry.npmjs.org/@evil/lodash/-/lodash-1.0.0.tgz' }],
+      signals: [signal('lockfile-url-mismatch', 'lockfile URL is for another package', { url: 'registry.npmjs.org/@evil/lodash/-/lodash-1.0.0.tgz' })],
     });
     const text = stepSummary(report([tampered, finding()], { warnings: ['careful'] }), 2);
     assert.match(text, /^## deepwatch: FAIL\n\n`\/repo\/app\/package-lock\.json`: 3 package\(s\) checked/);
     assert.match(text, /\n### Action required\n\n\*\*LOCKFILE\*\* `lodash@1\.0\.0` at `node_modules\/pkg`\n/);
     assert.match(text, /\n2\. Find the change: `git log -p -S registry\.npmjs\.org\/@evil\/lodash\/-\/lodash-1\.0\.0\.tgz -- \/repo\/app\/package-lock\.json`\n/);
-    assert.match(text, /\n\| \*\*!\*\* \| `lodash@1\.0\.0` \| - \| - \| - \| 60 \| - \| lockfile URL is for another package \+60 \|\n/);
+    assert.match(text, /\n\| \*\*!\*\* \| `lodash@1\.0\.0` \| - \| - \| - \| conclusive \| - \| lockfile URL is for another package \\\[conclusive\\\] \|\n/);
     assert.match(text, /\n\|  \| `pkg@1\.0\.0` \| 7\.5 \| 1\.2% \| - \| - \| - \| GHSA-x: Bad thing \|\n/);
     assert.match(text, /\n### Warnings\n\n- careful\n/);
     assert.match(text, /_deepwatch 0\.1\.0\. 2 finding\(s\) without an annotation: GitHub shows 10 of each kind_\n$/);
@@ -115,11 +116,16 @@ describe('stepSummary', () => {
   it('shows text from outside as text: no links, images, HTML or broken table cells', () => {
     const evil = finding({
       name: 'evil|`x`',
-      signals: [{ code: 'fresh', text: '[click](https://evil.example) ![t](https://evil.example/p.png) <img src=x> &lt;b&gt;', points: 0 }],
+      signals: [signal('fresh', '[click](https://evil.example) ![t](https://evil.example/p.png) <img src=x> &lt;b&gt;')],
     });
     const text = stepSummary(report([evil]));
     assert.match(text, /\\\[click\\\]\(https:\/\/evil\.example\) !\\\[t\\\]\(https:\/\/evil\.example\/p\.png\) \\<img src=x\\> \\&lt;b\\&gt;/);
     assert.match(text, /\| ``evil\\\|`x`@1\.0\.0`` \|/);
+  });
+
+  it('shows an allowlist entry as code to copy', () => {
+    const lost = finding({ failing: true, previous: '0.9.0', advisories: [], signals: [signal('fresh', 'new'), signal('provenance-dropped', 'no provenance')], hijack: { level: 'suspect', because: ['fresh', 'provenance-dropped'] } });
+    assert.match(stepSummary(report([lost])), /with your reason: `\{"package":"pkg@1\.0\.0","ids":\["provenance-dropped"\],"reason":"","expires":"2026-12-28"\}`\n/);
   });
 
   it('counts findings beyond the table limit', () => {
@@ -137,7 +143,7 @@ describe('diagram', () => {
       report([
         bad('evil', ['kit@1.0.0', 'axios@1.14.1', 'evil@1.0.0'], { malicious: true }),
         bad('worse', ['kit@1.0.0', 'worse@1.0.0']),
-        finding({ name: 'axios', version: '1.14.1', hijackScore: 45 }),
+        finding({ name: 'axios', version: '1.14.1', signals: [signal('fresh', 'published 1 h ago')], hijack: { level: 'review', because: ['fresh'] } }),
       ]),
     );
     const block = /\n### How they get in\n\n```mermaid\n([^]*?)\n```\n/.exec(text)?.[1];
@@ -148,7 +154,7 @@ describe('diagram', () => {
         '  project(["this project"])',
         '  n0["kit@1.0.0"]',
         '  project --> n0',
-        '  n1["axios@1.14.1<br/>CVSS 7.5 HIGH, hijack score 45"]',
+        '  n1["axios@1.14.1<br/>CVSS 7.5 HIGH, signals to review"]',
         '  n0 --> n1',
         '  n2["evil@1.0.0<br/>MALWARE"]',
         '  n1 --> n2',
