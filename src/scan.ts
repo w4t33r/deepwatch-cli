@@ -10,7 +10,9 @@ import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
+import {
+  allowedRegistries, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, projectDeps,
+} from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
@@ -91,13 +93,13 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const config = await allowedRegistries(opts.lockfile, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(opts.lockfile, warnings);
-  const specs = new Set([...parsed.specs, ...manifest.specs]);
-  const signals = lockfileSignals(parsed.entries, specs, config.registries, parsed.direct);
+  const manifest = await manifestDeps(opts.lockfile, warnings, parsed.folders);
+  const { specs, direct } = projectDeps(parsed, manifest);
+  const signals = lockfileSignals(parsed.entries, specs, config.registries, direct);
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
       'some lockfile URLs point to registries deepwatch was not told about; if you use one, ' +
-        'pass --registry <url> or set registry in the .npmrc next to the lockfile',
+        'pass --registry <url> or set registry in the .npmrc next to the lockfile (Yarn 2+: npmRegistryServer in .yarnrc.yml)',
     );
   }
   // Offline, and for versions of any age. pnpm and Yarn 1 do not record the commands:
@@ -125,6 +127,9 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     const list = other.map((p) => `${p.name}@${p.version} (${p.source})`).join(', ');
     warnings.push(`${other.length} package(s) not from the registry were not checked: ${list}`);
   }
+
+  const folders = folderWarning(parsed, manifest);
+  if (folders !== undefined) warnings.push(folders);
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };

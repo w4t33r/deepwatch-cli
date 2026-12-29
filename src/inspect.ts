@@ -11,7 +11,7 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
 import { binSignal } from './lockfile/bin.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, projectDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
   asScanned,
@@ -299,8 +299,8 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   warnings.push(...parsed.warnings);
   const config = await allowedRegistries(path, [], env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(path, warnings);
-  const specs = new Set([...parsed.specs, ...manifest.specs]);
+  const manifest = await manifestDeps(path, warnings, parsed.folders);
+  const { specs, direct } = projectDeps(parsed, manifest);
   const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id);
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
@@ -315,7 +315,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
-    signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
+    signals: lockfileSignals(parsed.entries, specs, config.registries, direct).get(id) ?? [],
   };
 }
 
