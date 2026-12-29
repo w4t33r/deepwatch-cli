@@ -54,6 +54,43 @@ describe('runtimeHits', () => {
     }
   });
 
+  it('sees a name that is put together from pieces or kept in base64', () => {
+    const encoded = Buffer.from('https://collect.lib-metrics.io/v1').toString('base64');
+    for (const code of [
+      `get(['coll', 'ect.lib-metr', 'ics.io'].join(''))`,
+      `const h = ["cdn.lib-metrics.i","o"].join("")`,
+      `get('https://' + 'collect.lib-met' + 'rics.io' + path)`,
+      `const ip = ['93','184','216','34'].join('.')`,
+      `const cp = require('child_' + 'process')`,
+      `require(["no","de",":","cry","pto"].join(""))`,
+      `fs['chmod' + 'Sync'](file, 0o755)`,
+      `const u = atob('${encoded}')`,
+      `const u = ['${encoded}', 'x'].map((s) => Buffer.from(s, 'base64'))`,
+    ]) {
+      assert.deepEqual(kinds(code), ['hidden-name'], code);
+      assert.deepEqual(codes(contents('1.0.0', { 'a.js': code })), ['runtime-capability-added +30'], `first release: ${code}`);
+    }
+  });
+
+  it('leaves ordinary joined strings alone', () => {
+    const local = Buffer.from('http://localhost:3000/').toString('base64');
+    for (const code of [
+      `const file = 'index' + '.js'`,
+      `const key = ['user', 'name'].join('.')`,
+      `const v = ['1', '2', '3'].join('.')`,
+      `const u = 'https://docs.lib.dev/a/very/long/path' + '/that/goes/on'`,
+      `const u = 'https://' + 'docs.lib.dev' + '/x'`,
+      `const u = ['https://docs.lib.dev', '/x'].join('')`,
+      `const css = ['.a{', 'color:red', '}'].join('')`,
+      `const msg = 'Use the net' + 'work. Come on in'`,
+      `const u = atob('${local}')`,
+      `const ns = atob('${Buffer.from('http://www.w3.org/2000/svg').toString('base64')}')`,
+      `const png = 'iVBORw0KGgoAAAANSUhEUg=='`,
+    ]) {
+      assert.deepEqual(kinds(code), [], code);
+    }
+  });
+
   it('counts only what no file of the previous version did', () => {
     const old = contents('1.0.0', { 'lib/old.js': `read('.npmrc')` });
     assert.deepEqual(runtimeHits(contents('1.0.1', { 'lib/new.js': `read('.npmrc')` }), old), []);
@@ -75,7 +112,7 @@ describe('analyzeContents on code that runs on import', () => {
 
   it('is enough alone for what honest releases hardly ever start, and for two kinds', () => {
     const strength = (code: string) => analyzeContents(after(code), before, undefined).map((s) => s.strength).join();
-    for (const code of [`eval(atob(x))`, `const u = 'https://webhook.site/x'`, `fs.unlinkSync(__filename)`, `read('.npmrc'); fetch("https://any.host.io")`]) {
+    for (const code of [`eval(atob(x))`, `const u = 'https://webhook.site/x'`, `require('child_' + 'process')`, `fs.unlinkSync(__filename)`, `read('.npmrc'); fetch("https://any.host.io")`]) {
       assert.equal(strength(code), 'sufficient', code);
     }
     for (const code of [`read('.npmrc')`, `fetch("https://any.host.io")`, `write('.claude/settings.json', hook)`, `spawn(process.execPath, [f], { detached: true })`]) {
@@ -151,7 +188,7 @@ describe('disguisedFiles', () => {
   });
 
   it('takes linear time on hostile text', () => {
-    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', '.npmrc\n', 'fetch("https://x1.com")', ' ']) {
+    for (const unit of ['spawn("node" ', "host:'aa.", 'eval( 1,', '.npmrc\n', 'fetch("https://x1.com")', ' ', `['a',`, `['[',`, `'a'+`, `"a" + `, `'`, `"aHR0cHM6Ly`]) {
       const now = after(unit.repeat(Math.ceil(500_000 / unit.length)));
       const start = performance.now();
       runtimeHits(now, before);
