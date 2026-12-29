@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 deepwatch (npm package `deepwatch-cli`, command `deepwatch`) scans a lockfile **before** install. It reads the lockfile and registry metadata, and never installs or runs a dependency; only for suspicious versions does it download tarballs to read their contents in memory. It rates known vulnerabilities by public standards (CVSS, EPSS, CISA KEV), adds registry hijack signals up to an explainable 0-100 hijack score, then exits 0 (pass), 1 (a finding meets `--fail-on`) or 2 (error, no verdict). `README.md` is the user-facing spec for options, scoring tables and lockfile support.
 
-Three commands: `scan [lockfile]`, `inspect <name@version>` (one version's registry history with no age limits, scored and exited like a scan) and `update` (refresh the KEV/EPSS cache).
+Three commands: `scan [lockfile or folder]` (default: the current folder), `inspect <name@version>` (one version's registry history with no age limits, scored and exited like a scan) and `update` (refresh the KEV/EPSS cache).
 
 ## Commands
 
