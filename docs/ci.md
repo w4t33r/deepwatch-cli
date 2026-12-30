@@ -84,7 +84,7 @@ deepwatch:
       tracked="$(git ls-files -- .deepwatch-cache)"
       if [ -n "$tracked" ]; then echo "the repository must not bring a .deepwatch-cache"; exit 2; fi
     - cd "$(mktemp -d)"   # outside the project, see above
-    - npx --yes deepwatch-cli@0.6.1 scan "$CI_PROJECT_DIR" --cache-dir "$CI_PROJECT_DIR/.deepwatch-cache" --json "$CI_PROJECT_DIR/report.json"
+    - npx --yes deepwatch-cli@0.6.3 scan "$CI_PROJECT_DIR" --cache-dir "$CI_PROJECT_DIR/.deepwatch-cache" --json "$CI_PROJECT_DIR/report.json"
   cache:
     key: deepwatch
     paths:
