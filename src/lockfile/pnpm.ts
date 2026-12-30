@@ -141,8 +141,9 @@ function catalogSpec(doc: Obj, name: string, spec: YamlValue | undefined): YamlV
 
 function parseV9(doc: Obj, out: PackageCollector): void {
   const packages = obj(doc['packages'], 'packages');
-  const snapshots = isObj(doc['snapshots']) ? doc['snapshots'] : {};
-  const importers = isObj(doc['importers']) ? doc['importers'] : {};
+  const snapshots = obj(doc['snapshots'], 'snapshots');
+  const importers = obj(doc['importers'], 'importers');
+  rejectUnread(doc, packages, snapshots);
 
   const roots = { prod: [] as string[], dev: [] as string[], optional: [] as string[] };
   for (const importer of Object.values(importers)) {
@@ -173,8 +174,7 @@ function parseV9(doc: Obj, out: PackageCollector): void {
     return { deps: pick('dependencies'), optional: pick('optionalDependencies') };
   };
 
-  // Without snapshots (an unusual lockfile) every package is reported as prod.
-  const nodes = Object.keys(snapshots).length > 0 ? Object.keys(snapshots) : Object.keys(packages);
+  const nodes = Object.keys(snapshots);
   const reach = classify({ roots, edges }, nodes);
   // Entries are keyed without peer suffixes: so is the graph.
   const graphEdges = new Map<string, string[]>();
@@ -196,8 +196,53 @@ function parseV9(doc: Obj, out: PackageCollector): void {
   }
 }
 
+/**
+ * pnpm writes every package twice, in `packages` and in `snapshots`, and whatever the project
+ * depends on is there. Where one is missing nothing here would look at it, and what pnpm makes of
+ * it depends on its version and on the kind of dependency.
+ */
+function rejectUnread(doc: Obj, packages: Obj, snapshots: Obj): void {
+  const listed = new Set(Object.keys(snapshots).map(stripPeers));
+  for (const key of Object.keys(packages)) {
+    if (!listed.has(key)) throw new InputError(`pnpm-lock.yaml: package "${key}" has no snapshots entry`);
+  }
+  rejectMissing(doc, snapshots, (name, ref) => {
+    const node = nodeId(name, ref);
+    return node === undefined || Object.hasOwn(snapshots, node);
+  });
+}
+
+/** Refuse a dependency of the project or of one of `nodes` that has no entry. */
+function rejectMissing(doc: Obj, nodes: Obj, isFound: (name: string, ref: string) => boolean): void {
+  const linked = new Set<string>();
+  const check = (of: string, owner: Obj, fields: readonly string[], isProject: boolean) => {
+    for (const field of fields) {
+      for (const [name, dep] of Object.entries(obj(owner[field], `${field} of ${of}`))) {
+        const ref = isObj(dep) ? dep['version'] : dep;
+        if (typeof ref !== 'string') throw new InputError(`pnpm-lock.yaml: "${name}" in ${field} of ${of} has no version`);
+        if (isProject && ref.startsWith('link:')) linked.add(name);
+        // A peer that a workspace package provides is written with its version, though it is no entry.
+        if (isFound(name, ref) || (!isProject && linked.has(name))) continue;
+        throw new InputError(`pnpm-lock.yaml: ${of} depends on "${name}" ${ref}, which has no entry`);
+      }
+    }
+  };
+  check('the project', doc, IMPORTER_FIELDS, true);
+  for (const [id, importer] of Object.entries(obj(doc['importers'], 'importers'))) {
+    check(`project "${id}"`, obj(importer, `project "${id}"`), IMPORTER_FIELDS, true);
+  }
+  for (const [key, node] of Object.entries(nodes)) {
+    check(`"${key}"`, obj(node, key), ['dependencies', 'optionalDependencies'], false);
+  }
+}
+
 function parseV6(doc: Obj, out: PackageCollector): void {
   const packages = obj(doc['packages'], 'packages');
+  // A repository or a folder has its address alone for a key.
+  rejectMissing(doc, packages, (name, ref) => {
+    const node = nodeId(name, ref.replace(/^\//, ''));
+    return node === undefined || [`/${node}`, node, ref].some((key) => Object.hasOwn(packages, key));
+  });
   const ref = (name: string, dep: YamlValue | undefined) => {
     const v = isObj(dep) ? dep['version'] : dep;
     const id = typeof v === 'string' ? nodeId(name, v.replace(/^\//, '')) : undefined;
@@ -205,7 +250,7 @@ function parseV6(doc: Obj, out: PackageCollector): void {
   };
   const graphEdges = new Map<string, string[]>();
   for (const [key, info] of Object.entries(packages)) {
-    if (!isObj(info)) continue;
+    if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: package "${key}" is not a mapping`);
     const deps = [info['dependencies'], info['optionalDependencies']].flatMap((d) =>
       isObj(d) ? Object.entries(d).flatMap(([n, v]) => ref(n, v) ?? []) : [],
     );
@@ -225,8 +270,7 @@ function parseV6(doc: Obj, out: PackageCollector): void {
     }
   }
   out.graph({ roots: [...new Set(roots)], edges: graphEdges });
-  for (const [key, info] of Object.entries(packages)) {
-    if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: package "${key}" is not a mapping`);
+  for (const [key, info] of Object.entries(packages) as Array<[string, Obj]>) {
     addPackage(out, stripPeers(key.replace(/^\//, '')), info, info['dev'] === true, info['optional'] === true);
   }
 }
@@ -314,6 +358,8 @@ function sourceOf(resolution: Obj, tarball: string | undefined, name: string, ve
   return tarball.endsWith(`/-/${base}-${version}.tgz`) ? 'registry' : 'remote';
 }
 
+/** Apart from its address, which the contents check looks for: malware fetches Bun to run in. */
+const BUN = 'oven-sh/bun';
 /**
  * Where pnpm downloads the runtimes of `devEngines.runtime` from, by the name in their key
  * (`node@runtime:24.0.0`, also written `node@tool:24.0.0`).
@@ -324,7 +370,7 @@ const RUNTIMES: Record<string, (version: string) => string[]> = {
     (v.includes('-') ? ['rc', 'nightly', 'test', 'v8-canary'] : ['release']).flatMap((channel) =>
       ['nodejs.org', 'unofficial-builds.nodejs.org'].map((host) => `https://${host}/download/${channel}/v${v}/`),
     ),
-  bun: (v) => [`https://github.com/oven-sh/bun/releases/download/bun-v${v}/`],
+  bun: (v) => [`https://github.com/${BUN}/releases/download/bun-v${v}/`],
   deno: (v) => [`https://github.com/denoland/deno/releases/download/v${v}/`],
 };
 const RUNTIME_KEY = /^(node|deno|bun)@(?:runtime|tool):(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;

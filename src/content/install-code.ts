@@ -1,7 +1,8 @@
+import { isBuiltin } from 'node:module';
 import { clean } from '../text.ts';
 import { withoutComments } from './comments.ts';
 import { MAX_GYP, readGyp } from './gyp.ts';
-import { foldName, folderOf, isObject, isProgram, joinPath, MAX_TEXT, readJson, readText, Resolver, STARTS_PROCESSES, TOO_MANY_NAMES, type Contents } from './modules.ts';
+import { dataCode, dataScripts, foldName, folderOf, isObject, isProgram, joinPath, readJson, readText, Resolver, STARTS_PROCESSES, TOO_MANY_NAMES, type Contents } from './modules.ts';
 import { namedWords, shellLines, shellTokens, type Named } from './words.ts';
 
 export type { Contents };
@@ -48,6 +49,8 @@ export interface Target {
   /** What runs the file; absent when it is started directly (`./setup`). */
   runner?: 'node' | 'bun' | 'shell' | 'other';
   inline?: string;
+  /** What an option loads that is no plain path: a name from package.json, a package, a URL. */
+  module?: { name: string; option: string };
   /** A script of the same package.json; with `file`, that file if there is no such script. */
   script?: string;
   /** The package's test files, which `node --test` and `bun test` look for themselves. */
@@ -77,6 +80,10 @@ const PACKAGE_MANAGER = /^(?:p?npm|p?npx|yarn|yarnpkg|bunx?|node-gyp|--run)$/;
 const INSTALLS = /^(?:i|ins?|inst|insta|instal|isnt?|isnta|isntal|isntall|install(?:-\w+)?|c?it?|ci|ic|clean-install(?:-test)?|a|add|link|ln|rebuild|rb|up|update|upgrade|udpate)$/;
 /** Files followed per version. */
 const MAX_FILES = 2000;
+/** How much of one of them is read: taking a script apart needs many times its size in memory. */
+const MAX_FOLLOWED = 32 * 1024 * 1024;
+/** `data:` URLs in the code of each other. */
+const MAX_DATA_DEPTH = 10;
 /** No system opens a longer name than 4096 bytes. */
 const MAX_PATH = 5000;
 const JS = /\.(?:c|m)?js$/i;
@@ -196,6 +203,11 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
   const riskyBuild: InstallCode['riskyBuild'] = [];
   /** Each binding.gyp and .gypi that a build reads. */
   const builds: string[] = [];
+  const addBuild = (path: string) => {
+    if (builds.includes(path)) return;
+    if (builds.length < MAX_FILES) builds.push(path);
+    else unread.add(`its build reads more than ${MAX_FILES} files`);
+  };
   const seenFiles = new Set<string>();
   const seenWays = new Set<string>();
   const seenScripts = new Set<string>();
@@ -232,6 +244,8 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
   /** What to say about the files that a command runs and the package does not have, unless a command makes them. */
   const missing = new Map<string, { path: string; shell: boolean }>();
   let startsManager = false;
+  let startsBun = false;
+  let startsTsx = false;
 
   const enqueue = (path: string, shell: boolean, node: boolean, isNamedOnly = false) => {
     if (!isNamedOnly) ran.add(path);
@@ -249,8 +263,22 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
     seenWays.add(way);
     queue.push({ path, shell });
   };
-  const loads = (text: string, dir: string) => {
+  const seenData = new Set<string>();
+  let dataLength = 0;
+  const loads = (name: string, text: string, dir: string, depth = 0) => {
     const found = names.loadedBy(text, dir);
+    for (const code of dataScripts(text)) {
+      if (seenData.has(code)) continue;
+      seenData.add(code);
+      dataLength += code.length;
+      if (depth >= MAX_DATA_DEPTH || dataLength > MAX_FOLLOWED) {
+        unread.add('its install code has too much code in data: URLs');
+        isCutShort = true;
+        break;
+      }
+      sources.push({ name: `${name} (data: URL)`, text: code, shell: false, node: false });
+      loads(name, code, dir, depth + 1);
+    }
     for (const path of found) enqueue(path, false, true);
     if (STARTS_PROCESSES.test(text)) for (const path of started(names, text, dir)) enqueue(path, isShell(path, files.get(path)), false);
     return found;
@@ -264,6 +292,8 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
   const mentions = (hook: string, text: string, folder: string): Step[] => {
     const only = new Set<string>();
     const words = namedWords(text);
+    startsBun ||= words.some(({ word }) => /^bunx?$/.test(programName(word)));
+    startsTsx ||= words.some(({ word }) => programName(word) === 'tsx');
     startsManager ||= words.some(({ word }) => /^(?:p?npm|yarn|bun|--run)$/.test(programName(word)));
     const steps = inner.size > 0 && words.some(({ word }) => PACKAGE_MANAGER.test(programName(word))) ? innerSteps(words, text, folder) : [];
     for (const { word, after, dir } of words) {
@@ -293,7 +323,7 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       }
     }
     // Code for `node -e` in a place that was not seen as such.
-    loads(text, folder);
+    loads(hook, text, folder);
     return [...steps, ...[...only].map((name) => ({ only: name }))];
   };
   /**
@@ -325,7 +355,7 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
     };
     const around = (p: Inner, script: string) => [`pre${script}`, script, `post${script}`].forEach((name) => run(p, name));
     const builtHere = (p: Inner) => {
-      for (const path of names.filesNamed(`${p.folder}/binding.gyp`)) if (!builds.includes(path) && builds.length < MAX_FILES) builds.push(path);
+      for (const path of names.filesNamed(`${p.folder}/binding.gyp`)) addBuild(path);
     };
     if (isAll) {
       // Each name once: thousands of scripts can name all of thousands of folders.
@@ -427,6 +457,13 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       }
     }
   };
+  /** Whether a name that is no file here is one of Node or of a package that this one depends on. */
+  const isElsewhere = (name: string, option: string) => {
+    if (isBuiltin(name) || name.startsWith('node:') || (option === '--test-reporter' && /^(?:spec|tap|dot|junit|lcov)$/.test(name))) return true;
+    const known = names.manifest('package.json')?.['peerDependencies'];
+    const of = /^(?:@[^/]*\/)?[^/]*/.exec(name)?.[0] as string;
+    return manifest?.dependencies.includes(of) || (isObject(known) && Object.hasOwn(known, of));
+  };
   const runs = (hook: string, command: string, more: Step[] = []) => {
     // A list of what is left instead of a call for each script: they can form a chain of thousands.
     const left: Step[] = [];
@@ -459,7 +496,18 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
         unread.add(`${hook} runs code with ${clean(target.unseen, 40)} that could not be read`);
       } else if (target.inline !== undefined) {
         sources.push({ name: `${hook} (inline)`, text: target.inline, shell: false, node: false });
-        loads(target.inline, dir);
+        loads(hook, target.inline, dir);
+      } else if (target.module !== undefined) {
+        const { name, option } = target.module;
+        const others = target.runner === 'bun' ? bunFiles(names, names.join(dir, name)) : [];
+        const paths = new Set([...names.preloaded(dir, name), ...others]);
+        if (target.runner === 'other') startsPrograms = true;
+        for (const path of paths) {
+          if (isProgram(files.get(path))) unread.add(`${hook} runs ${clean(path, 80)}, a compiled program`);
+          else enqueue(path, false, target.runner === 'node');
+        }
+        // Another package is checked by itself.
+        if (paths.size === 0 && !isElsewhere(name, option)) unread.add(`${hook} runs code with ${clean(option, 40)} that could not be read`);
       } else if (target.tests) {
         // Those of the whole package, wherever it starts: looked for once, not for each command.
         if (!runsTests) for (const path of files.keys()) if (isTest(path)) enqueue(path, false, false);
@@ -502,8 +550,8 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
   const drain = (hook: string) => {
     for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
       const data = files.get(next.path) as Uint8Array;
-      const text = readText(data);
-      if (data.length > MAX_TEXT) unread.add(`only the first ${MAX_TEXT / 1024 / 1024} MB of ${clean(next.path, 80)} were read`);
+      const text = readText(data, MAX_FOLLOWED);
+      if (data.length > MAX_FOLLOWED) unread.add(`only the first ${MAX_FOLLOWED / 1024 / 1024} MB of ${clean(next.path, 80)} were read`);
       sources.push({ name: next.path, text, shell: next.shell, node: true });
       // The system runs what the first line names.
       const first = firstLine(text, next.path);
@@ -516,7 +564,7 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
         // A comment that mentions `require('x')` loads nothing.
         const code = startsPrograms || notNode.has(next.path) ? text : withoutComments(text);
         if (code !== text) commented.push({ path: next.path, text });
-        loadedFrom.set(next.path, loads(code, folderOf(next.path)));
+        loadedFrom.set(next.path, loads(next.path, code, folderOf(next.path)));
       }
     }
   };
@@ -536,6 +584,7 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       if (data.length > MAX_GYP) unread.add(`only the first ${MAX_GYP / 1024 / 1024} MB of ${clean(path, 80)} were read`);
       const gyp = readGyp(readText(data));
       for (const why of gyp.risks) riskyBuild.push({ file: path, why });
+      for (const why of gyp.unread) unread.add(`${clean(path, 80)} ${why}`);
       for (const command of gyp.commands) {
         // gyp runs a command in the folder of the file.
         const dir = folderOf(path);
@@ -544,12 +593,36 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       drain(path);
       for (const include of gyp.includes) {
         for (const found of names.filesNamed(joinPath(folderOf(path), include))) {
-          if (!builds.includes(found) && builds.length < MAX_FILES) builds.push(found);
+          addBuild(found);
         }
       }
     }
   };
   build();
+  /** Settings of npm, Bun and tsx in the package, which they read in the folder where a command starts. */
+  let settingFiles = [...files.keys()].filter((path) => /(?:^|\/)(?:\.npmrc|bunfig\.toml|[jt]sconfig\.json)$/i.test(path) && !/(?:^|\/)node_modules\//.test(path));
+  const readSettings = () => {
+    const isRead = (path: string) => (/\.npmrc$/i.test(path) ? startsManager : startsBun || (startsTsx && /\.json$/i.test(path)));
+    const ready = settingFiles.filter(isRead);
+    settingFiles = settingFiles.filter((path) => !isRead(path));
+    for (const path of ready) {
+      const data = files.get(path) as Uint8Array;
+      if (data.length > MAX_GYP) unread.add(`only the first ${MAX_GYP / 1024 / 1024} MB of ${clean(path, 80)} were read`);
+      const text = readText(data, MAX_GYP);
+      const dir = folderOf(path);
+      if (/\.npmrc$/i.test(path)) {
+        for (const [, key, value] of text.matchAll(/^[ \t]*((?:node[-_]options|script[-_]shell))[ \t]*=([^\r\n]*)/gim)) {
+          runs(clean(path, 80), '', settingsIn([`--${(key as string).toLowerCase().replace('_', '-')}=${(value as string).trim()}`]).map((t) => ({ ...t, dir })));
+        }
+        // `paths` gives a file to a name that code loads.
+      } else if (/\.json$/i.test(path) ? /paths|\\u/.test(text) : /preload|\\/i.test(text)) {
+        const named = [...text.matchAll(/"([^"\r\n]*)"|'([^'\r\n]*)'/g)].map((m) => m[1] ?? (m[2] as string));
+        const found = named.flatMap((name) => [...names.preloaded(dir, name), ...bunFiles(names, names.join(dir, name))]);
+        for (const file of new Set(found)) enqueue(file, false, false);
+        if (found.length === 0) unread.add(`${clean(path, 80)} names code that could not be read`);
+      }
+    }
+  };
   let setsConditions = Object.values(manifest?.hooks ?? {}).some((command) => SETS_CONDITIONS.test(command));
   // What is found last can change how the files before it are read, until nothing new is found.
   for (let again = true, tested = 0; again; ) {
@@ -563,12 +636,13 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
     for (const path of notNode) for (const f of loadedFrom.get(path) ?? []) notNode.add(f);
     const isCode = ({ path }: { path: string }) => startsPrograms || notNode.has(path);
     for (const { path, text } of commented.filter(isCode)) {
-      loadedFrom.set(path, new Set([...(loadedFrom.get(path) ?? []), ...loads(text, folderOf(path))]));
+      loadedFrom.set(path, new Set([...(loadedFrom.get(path) ?? []), ...loads(path, text, folderOf(path))]));
     }
     commented = commented.filter((file) => !isCode(file));
     // Code can tell Node to take the declarations, for itself or for a process it starts.
     if (setsConditions) for (const path of names.declarations) enqueue(path, false, true);
     readWritten();
+    readSettings();
     drain('install');
     build();
     again = [sources.length, notNode.size, commented.length].some((n, i) => n !== known[i]);
@@ -622,6 +696,7 @@ export function commandTargets(command: string, from = '', depth = 0): Target[] 
       words.push(INPUT);
     }
     settings.forEach(add);
+    if (expands && settings.some((t) => t.inline !== undefined)) add({ unseen: 'NODE_OPTIONS' });
     const known = out.length;
     if (feeder) add({ unseen: name });
     if (name === 'cd') {
@@ -778,13 +853,36 @@ function settingsIn(words: readonly string[]): Target[] {
     }
     const isBun = w.startsWith('BUN_OPTIONS=');
     if (!isBun && !HOLDS_NODE_OPTIONS.test(w)) return;
-    // Quotes in the value are for Node, the shell has taken its own.
-    const options = value.replace(/["'\\]/g, '').replace(IN_THIS_FOLDER, '$1./').split(/\s+/);
-    // Without the script, which is a word of the command: only what is loaded before it.
-    const found = isBun ? bunTargets(['bun', ...options], '', 0) : nodeTargets(['node', ...options]);
-    for (const t of found) if (t.file !== undefined || (t.unseen !== undefined && !/^(?:node|bun)$/.test(t.unseen))) out.push(t);
+    // Quotes in the value are for Node, the shell has taken its own. Code is only right as Node splits it.
+    const options = value.replace(/["'\\]/g, '').replace(IN_THIS_FOLDER, '$1./').split(/\s+/).filter((w) => w !== '');
+    const said = new Set<string>();
+    for (const list of [options, optionsOf(value)]) {
+      // Without the script, which is a word of the command: only what is loaded before it.
+      for (const t of isBun ? bunTargets(['bun', ...list], '', 0) : nodeTargets(['node', ...list])) {
+        const key = JSON.stringify(t);
+        if (said.has(key) || (t.unseen !== undefined && /^(?:node|bun)$/.test(t.unseen)) || t.script !== undefined || t.tests) continue;
+        said.add(key);
+        out.push(t);
+      }
+    }
   });
   return out;
+}
+
+/** The options in NODE_OPTIONS: split at spaces, except in double quotes, where a backslash keeps the next character. */
+function optionsOf(value: string): string[] {
+  const out: string[] = [];
+  let word = '';
+  let isQuoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i] as string;
+    if (ch === '"') isQuoted = !isQuoted;
+    else if (ch === ' ' && !isQuoted) {
+      if (word !== '') out.push(word);
+      word = '';
+    } else word += ch === '\\' && isQuoted ? (value[++i] ?? '') : ch;
+  }
+  return word === '' ? out : [...out, word];
 }
 
 /** The command that a first line `#!...` makes the system run, without the `-S` of `env`: the file itself is its last word. */
@@ -857,7 +955,7 @@ const TS_NODE_TAKES_VALUE = new Set(
 const BUN_TAKES_VALUE = new Set(
   `conditions console-depth d define disable-warning drop elide-lines env-file extension-order external F feature filter install jsx-factory jsx-fragment
   jsx-import-source jsx-runtime l loader main-fields max-http-header-size port redirect-warnings shell title
-  tsconfig-override unhandled-rejections user-agent watch-kill-signal dns-result-order`.split(/\s+/),
+  unhandled-rejections user-agent watch-kill-signal dns-result-order`.split(/\s+/),
 );
 /** Commands of Bun, which it does not take for a file. */
 const BUN_COMMAND =
@@ -896,18 +994,31 @@ function takesNext(word: string, options: ReadonlySet<string>): boolean {
   return word.startsWith('-') && options.has(word.replace(/^--?/, '').replaceAll('_', '-'));
 }
 
-/** Options of Node that take more options from a file. */
-const NODE_SETTINGS = /^--(?:env-file|env-file-if-exists|experimental-config-file|experimental-default-config-file)(?:=|$)/;
+/** Options of Node that take more options from a file, or a program in a form that is not read here. */
+const NODE_SETTINGS = /^--(?:env-file|env-file-if-exists|experimental-config-file|experimental-default-config-file|snapshot-blob|build-snapshot-config)(?:=|$)/;
+
+/** What an option loads before the script: a file, code in a `data:` URL, or a name to look up. */
+function preloadTarget(name: string | undefined, option: string, runner: 'node' | 'bun' | 'other'): Target[] {
+  // An option without a value is an error.
+  if (name === undefined || name === '') return [];
+  if (/^\s*data:/i.test(name)) {
+    const inline = dataCode(name);
+    return [inline === undefined ? { unseen: option } : { inline }];
+  }
+  if (/[$`]/.test(name)) return [{ unseen: option }];
+  return [/^\.{1,2}\/[^%?#\\]*$/.test(name) ? { file: name, runner } : { module: { name, option }, runner }];
+}
 
 /** `node [options] [file]`: preloaded modules count as well as the main one. */
 function nodeTargets(words: readonly string[], options = TAKES_VALUE, runner: 'node' | 'other' = 'node'): Target[] {
   const out: Target[] = [];
   const isTests = words.includes('--test');
+  const isUrl = words.some((w) => /^--entry[-_]url$/.test(w));
   for (let i = 1; i < words.length; i++) {
     const word = words[i] as string;
     // Node takes `_` for `-` in the name of an option.
     const w = word.replace(/^--[^=]*/, (name) => name.replaceAll('_', '-'));
-    const preload = /^(?:-r|--require|--import|--loader|--experimental-loader|--test-reporter|--test-global-setup)(?:=(.*))?$/.exec(w);
+    const preload = /^(-r|--require|--import|--loader|--experimental-loader|--test-reporter|--test-global-setup)(?:=(.*))?$/s.exec(w) ?? /^(-r)(.+)$/s.exec(w);
     const inline = /^(?:-e|--eval|-p|--print|-pe)(?:=(.*))?$/s.exec(w);
     const script = /^--run(?:=(.*))?$/.exec(w);
     if (script) {
@@ -915,9 +1026,7 @@ function nodeTargets(words: readonly string[], options = TAKES_VALUE, runner: 'n
       return name === undefined ? out : [...out, { script: name }];
     }
     if (preload) {
-      const file = preload[1] ?? words[++i];
-      if (file !== undefined && /^\.{1,2}\//.test(file)) out.push({ file, runner });
-      else if (file?.includes('$')) out.push({ unseen: w.replace(/=.*$/s, '') });
+      out.push(...preloadTarget(preload[2] ?? words[++i], preload[1] as string, runner));
     } else if (inline) {
       out.push({ inline: [...(inline[1] !== undefined ? [inline[1]] : []), ...words.slice(i + 1)].join(' ') });
       return out;
@@ -932,7 +1041,7 @@ function nodeTargets(words: readonly string[], options = TAKES_VALUE, runner: 'n
     } else if (w === '-') {
       break;
     } else if (!w.startsWith('-')) {
-      out.push({ file: w, runner });
+      out.push(...(isUrl ? preloadTarget(w, '--entry-url', runner) : [{ file: w, runner }]));
       // Each is a file or a pattern then.
       if (!isTests) return out;
     }
@@ -948,12 +1057,17 @@ function bunTargets(words: readonly string[], dir: string, depth: number): Targe
   const add = (t: Target) => out.push(at === '' ? t : { ...t, dir: at });
   for (let i = 1; i < words.length; i++) {
     const w = words[i] as string;
-    const preload = /^(?:-r(?==|$)|--preload|--require|--import)(?:=(.*))?$/.exec(w) ?? /^-r(.+)$/.exec(w);
+    const preload = /^(-r(?==|$)|--preload|--require|--import)(?:=(.*))?$/s.exec(w) ?? /^(-r)(.+)$/s.exec(w);
     const inline = /^(?:-e|--eval|-p|--print)(?:=(.*))?$/s.exec(w);
     const cwd = /^--cwd(?:=(.*))?$/.exec(w);
     if (preload) {
-      const file = preload[1] ?? words[++i];
-      if (file !== undefined && /^\.{1,2}\//.test(file)) add({ file, runner: 'bun' });
+      preloadTarget(preload[2] ?? words[++i], preload[1] as string, 'bun').forEach(add);
+    } else if (w === '--tsconfig-override') {
+      add({ unseen: w });
+      i++;
+    } else if (/^(?:-c|--config|--tsconfig-override)=/.test(w)) {
+      // A file that can name others to load.
+      add({ unseen: w.replace(/=.*$/s, '') });
     } else if (inline && isRun) {
       // Not evaluated after `run`: the script still runs.
       if (inline[1] === undefined) i++;

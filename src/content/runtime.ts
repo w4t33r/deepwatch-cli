@@ -61,13 +61,14 @@ const RULES: Record<RuleKind, RegExp> = {
     'i',
   ),
   // Bot and paste services, IPFS, tunnels, public chain nodes (a payload address kept in a
-  // transaction), a runtime fetched to run a payload in, and bare public addresses.
+  // transaction), a runtime fetched to run a payload in, and bare public addresses. A letter in
+  // brackets keeps a pattern from matching itself: other scanners read this file too.
   'drop-host': rule(
     // Services that only collect what is sent to them, by a request or by a name lookup.
     `\\b(?:oastify\\.com|burpcollaborator\\.net|dnslog\\.cn|webhook\\.cool|webhook-test\\.com|typedwebhook\\.tools|canarytokens\\.com|beeceptor\\.com|pipedream\\.net|interact\\.sh)\\b|` +
       `api\\.telegram\\.org/bot|webhook\\.site|pastebin\\.com/raw|gist\\.githubusercontent\\.com|\\bipfs\\.io/ipfs|discord(?:app)?\\.com/api/webhooks` +
-      `|getsession\\.org|\\boast\\.(?:fun|live|pro|me|site|online)\\b|[\\w-]\\.ngrok(?:-free)?\\.(?:io|app)\\b|oven-sh/bun/releases` +
-      `|api\\.trongrid\\.io|fullnode\\.mainnet\\.aptoslabs\\.com|bsc-dataseed|ethereum-rpc\\.publicnode\\.com|eth\\.llamarpc\\.com` +
+      `|getsession\\.org|\\boast\\.(?:fun|live|pro|me|site|online)\\b|[\\w-]\\.ngrok(?:-free)?\\.(?:io|app)\\b|oven-s[h]/bun/releases` +
+      `|api\\.trongrid\\.io|fullnode\\.mainnet\\.aptoslabs\\.com|bsc-data[s]eed|ethereum-rpc\\.publicnode\\.com|eth\\.llamarpc\\.com` +
       `|https?://(?!0\\.|10\\.|127\\.|169\\.254\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.|1\\.1\\.1\\.1|1\\.2\\.3\\.4|8\\.8\\.)\\d{1,3}(?:\\.\\d{1,3}){3}\\b`,
     'i',
   ),

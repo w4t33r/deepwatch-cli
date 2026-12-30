@@ -7,6 +7,7 @@
     "target": "es2022",
     "rewriteRelativeImportExtensions": true,
     "declaration": false,
+    "removeComments": true,
     "sourceMap": false
   },
   "include": ["src"]

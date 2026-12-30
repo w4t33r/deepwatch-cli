@@ -122,6 +122,10 @@ describe('parsePnpmLockfile', () => {
       '  local@file:vendor/local:',
       '    resolution: {directory: vendor/local, type: directory}',
       '    version: 0.1.0',
+      'snapshots:',
+      '  lib@1.0.0: {}',
+      '  odd@1.0.0: {}',
+      '  local@file:vendor/local: {}',
     ].join('\n');
     const got = parsePnpmLockfile(text);
     assert.deepEqual(
@@ -180,6 +184,54 @@ describe('parsePnpmLockfile', () => {
     );
   });
 
+  describe('refuses a lockfile with a package that would go unread', () => {
+    const entry = (key: string) => `  ${key}:\n    resolution: {integrity: sha512-AAAA}\n`;
+    const v9 = (project: string, packages: string[], snapshots: string) =>
+      `lockfileVersion: '9.0'\nimporters:\n  .:\n${project}packages:${packages.length > 0 ? `\n${packages.map(entry).join('')}` : ' {}\n'}snapshots:${snapshots === '' ? ' {}' : `\n${snapshots}`}`;
+    const dep = (field: string, version: string, name = 'a') => `    ${field}:\n      ${name}:\n        specifier: ^1.0.0\n        version: ${version}\n`;
+    const twoDocuments = (env: string) => `---\n${env}---\n${v9('    dependencies: {}\n', [], '')}`;
+
+    it('one that is in packages only', () => {
+      const text = v9(dep('dependencies', '1.0.0'), ['a@1.0.0', 'b@1.0.0'], '  a@1.0.0: {}\n');
+      for (const t of [text, twoDocuments(text)]) assert.throws(() => parsePnpmLockfile(t), /package "b@1\.0\.0" has no snapshots entry/);
+      const none = v9('    dependencies: {}\n', ['a@1.0.0'], '').replace('snapshots: {}', '');
+      assert.throws(() => parsePnpmLockfile(none), /package "a@1\.0\.0" has no snapshots entry/);
+      assert.throws(() => parsePnpmLockfile(`${none}snapshots: [a]\n`), /"snapshots" is not a mapping/);
+    });
+
+    it('one that a project names, whatever the kind of dependency', () => {
+      for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'configDependencies', 'packageManagerDependencies']) {
+        const text = v9(dep(field, '1.0.0'), ['b@1.0.0'], '  b@1.0.0: {}\n');
+        for (const t of [text, twoDocuments(text)]) assert.throws(() => parsePnpmLockfile(t), /project "\." depends on "a" 1\.0\.0, which has no entry/, field);
+        const both = v9(dep(field, '1.0.0'), ['a@1.0.0', 'b@1.0.0'], '  b@1.0.0: {}\n');
+        for (const t of [both, twoDocuments(both)]) assert.throws(() => parsePnpmLockfile(t), InputError, field);
+      }
+      const other = v9(dep('dependencies', '1.0.0(b@1.0.0)'), ['a@1.0.0'], '  a@1.0.0: {}\n');
+      assert.throws(() => parsePnpmLockfile(other), /which has no entry/, 'other peers');
+      assert.throws(() => parsePnpmLockfile(v9('    dependencies:\n      a: {specifier: ^1.0.0}\n', [], '')), /has no version/);
+      assert.equal(parsePnpmLockfile(v9(dep('dependencies', 'link:../a'), ['b@1.0.0'], '  b@1.0.0: {}\n')).length, 1);
+    });
+
+    it('one that another package names, unless a workspace package provides it', () => {
+      const snapshots = "  b@1.0.0(a@1.0.0):\n    dependencies:\n      a: 1.0.0\n";
+      const lock = (project: string) => v9(project, ['b@1.0.0'], snapshots);
+      assert.throws(() => parsePnpmLockfile(lock(dep('dependencies', '1.0.0(a@1.0.0)', 'b'))), /"b@1\.0\.0\(a@1\.0\.0\)" depends on "a" 1\.0\.0, which has no entry/);
+      const linked = "    dependencies:\n      a:\n        specifier: workspace:*\n        version: link:packages/a\n      b:\n        specifier: ^1.0.0\n        version: 1.0.0(a@1.0.0)\n";
+      assert.deepEqual(parsePnpmLockfile(lock(linked)).map((p) => p.name), ['b']);
+    });
+
+    it('in lockfileVersion 6 too, where a repository has its address for a key', () => {
+      const v6 = (deps: string, packages: string) => `lockfileVersion: '6.0'\ndependencies:\n${deps}packages:\n${packages}`;
+      const a = '  a:\n    specifier: ^1.0.0\n    version: 1.0.0\n';
+      assert.throws(() => parsePnpmLockfile(v6(a, entry('/b@1.0.0'))), /the project depends on "a" 1\.0\.0, which has no entry/);
+      assert.throws(() => parsePnpmLockfile(v6(a, `${entry('/a@1.0.0')}    dependencies:\n      b: 1.0.0\n`)), /"\/a@1\.0\.0" depends on "b" 1\.0\.0/);
+      assert.equal(parsePnpmLockfile(v6(a, entry('/a@1.0.0'))).length, 1);
+      const git = 'github.com/o/r/0123456789012345678901234567890123456789';
+      const repository = `  ${git}:\n    resolution: {tarball: https://codeload.github.com/o/r/tar.gz/0123456789012345678901234567890123456789}\n    name: a\n    version: 1.0.0\n`;
+      assert.equal(parsePnpmLockfile(v6(a.replace('version: 1.0.0', `version: ${git}`), repository))[0]?.source, 'git');
+    });
+  });
+
   it('refuses a package from a registry that only pnpm-workspace.yaml names, and says why', () => {
     const resolutions = ['{integrity: sha512-AAAA}', "{integrity: sha512-AAAA, tarball: 'https://npm.corp.example/a.tgz'}"];
     for (const resolution of resolutions) {
@@ -187,6 +239,34 @@ describe('parsePnpmLockfile', () => {
       const next = `lockfileVersion: 13\npackages:\n  a@work:1.0.0:\n    resolution: ${resolution}\n    version: 1.0.0`;
       for (const text of [old, next]) assert.throws(() => parsePnpmLockfile(text), /"a@work:1\.0\.0" comes from the registry with the prefix "work" in pnpm-workspace\.yaml, which is not supported/);
     }
+  });
+});
+
+describe('keys of a package-lock.json', () => {
+  const lock = (packages: object, more: object = {}) => JSON.stringify({ lockfileVersion: 2, packages, ...more });
+  const a = { version: '1.0.0', resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: 'sha512-AAAA' };
+
+  it('have no backslash, which Windows reads as a slash', () => {
+    for (const key of ['node_modules\\a', 'node_modules\\@s\\a', 'node_modules/b\\node_modules\\a', 'packages\\a', '\\']) {
+      for (const entry of [a, { version: '1.0.0' }, { link: true, resolved: 'x' }]) {
+        assert.throws(() => parseNpmLockfile(lock({ '': {}, 'node_modules/a': a, [key]: entry })), /backslash in the key/, key);
+      }
+      assert.throws(() => parseNpmLockfile(lock({ 'node_modules/a': a }, { dependencies: { a, [key]: a } })), /backslash in the key/, key);
+      assert.throws(() => parseNpmLockfile(lock({}, { dependencies: { b: { dependencies: { c: {}, [key]: a } }, d: {} } })), /backslash in the key/, key);
+    }
+    assert.equal(parseNpmLockfile(lock({ 'node_modules/a': a }, { dependencies: { a: { ...a, dependencies: { b: a } } } })).length, 1);
+  });
+
+  it('of a folder come without a download', () => {
+    const { resolved, integrity } = a;
+    for (const key of ['', 'packages/a', 'Node_Modules/a', 'node_modules/', 'node_modules']) {
+      for (const entry of [{ resolved }, { integrity }, a, { resolved: 'packages/a', link: true }]) {
+        assert.throws(() => parseNpmLockfile(lock({ [key]: entry, 'node_modules/b': a })), /is a folder of the project/, `${key} ${JSON.stringify(entry)}`);
+      }
+    }
+    // As npm left it in a real project for a package that became a workspace.
+    const linked = { 'node_modules/a': { resolved: 'packages/a', link: true }, 'packages/a': { version: '1.0.0', integrity } };
+    assert.deepEqual(parseNpmLockfile(lock(linked)), []);
   });
 });
 
@@ -455,6 +535,15 @@ describe('entries that package managers read differently than they look', () => 
     ]);
   });
 
+  it('Bun: refuses line breaks that only Bun takes for one', () => {
+    const text = (end: string) => `{\n  // one${end}  "lockfileVersion": 1,${end}  "workspaces": {"": {}},${end}  "packages": {}${end}}`;
+    for (const end of ['\n', '\r\n']) assert.deepEqual(parseBunLockfile(text(end)), []);
+    for (const end of ['\r', '\u2028', '\u2029']) {
+      assert.throws(() => parseBunLockfile(text('\n').replace('// one', `// one${end} "x": 1,`)), /line break that is not LF or CRLF/, JSON.stringify(end));
+      assert.throws(() => parseBunLockfile(text(end)), /line break/, JSON.stringify(end));
+    }
+  });
+
   it('Bun: keeps every URL and refuses duplicate keys', () => {
     const lock = (packages: string, extra = '') => `{"lockfileVersion": 1, ${extra} "workspaces": {}, "packages": {${packages}}}`;
     const [p] = parseBunLockfile(lock('"a": ["a@1.0.0", "https://x.example/a?b=1", {}, "sha512-a"]'));
@@ -534,7 +623,7 @@ describe('entries that package managers read differently than they look', () => 
     const parsers: Array<[string, (name: string) => unknown]> = [
       ['npm path', (n) => parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: { [`node_modules/${n}`]: { version: '1.0.0' } } }))],
       ['npm name', (name) => parseNpmLockfile(JSON.stringify({ lockfileVersion: 3, packages: { 'node_modules/a': { name, version: '1.0.0' } } }))],
-      ['pnpm', (n) => parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  ${JSON.stringify(`${n}@1.0.0`)}:\n    resolution: {integrity: sha512-AA==}\n`)],
+      ['pnpm', (n) => parsePnpmLockfile(`lockfileVersion: '9.0'\npackages:\n  ${JSON.stringify(`${n}@1.0.0`)}:\n    resolution: {integrity: sha512-AA==}\nsnapshots:\n  ${JSON.stringify(`${n}@1.0.0`)}: {}\n`)],
       ['yarn 1', (n) => parseYarnLockfile(`# yarn lockfile v1\n\n${JSON.stringify(`${n}@^1.0.0`)}:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/a/-/a-1.0.0.tgz"\n`)],
       ['yarn 4', (n) => parseYarnLockfile(berry(`${n}@npm:1.0.0`))],
       ['bun', (n) => parseBunLockfile(JSON.stringify({ lockfileVersion: 1, workspaces: { '': {} }, packages: { a: [`${n}@1.0.0`, '', {}, 'sha512-AA=='] } }))],

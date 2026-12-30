@@ -417,8 +417,8 @@ describe('manifestDeps', () => {
       'git+https://git.example/h.git', 'npm:c@1', 'e/f', 'https://cdn.example/g.tgz',
     ]);
     await writeFile(join(dir, 'package.json'), '{ broken');
-    assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), []);
-    assert.equal(warnings.length, 1);
+    await assert.rejects(manifestSpecs(join(dir, 'yarn.lock'), warnings), InputError);
+    assert.deepEqual(warnings, []);
   });
 
   it('does not follow a workspace pattern that takes Node minutes, and says so', async () => {
@@ -445,7 +445,7 @@ describe('projectDeps', () => {
   const texts = async (dir: string, file: string, text: string) => {
     const lock = parseLockfile(file, text);
     const warnings: string[] = [];
-    const { specs, direct, own } = projectDeps(lock, await manifestDeps(join(dir, file), warnings, lock.folders));
+    const { specs, direct, own } = projectDeps(lock, await manifestDeps(join(dir, file), warnings, lock.folders, lock.installer));
     assert.deepEqual(warnings, []);
     return [...lockfileSignals(lock.entries, specs, DEFAULT_REGISTRIES, direct, [], own).values()].flat().map((s) => s.code);
   };
@@ -488,11 +488,69 @@ describe('projectDeps', () => {
     assert.doesNotMatch(warnings.join(), /s3cret/);
     for (const text of ['{"a": s3cret}', 's3cret', '{"a": "https://s3cret@x.example/" "b"}']) {
       await writeFile(join(dir, 'package.json'), text);
-      const said: string[] = [];
-      await manifestDeps(join(dir, 'yarn.lock'), said);
-      assert.match(said.join(), /package\.json: not valid JSON/);
-      assert.doesNotMatch(said.join(), /s3cret/);
+      await assert.rejects(manifestDeps(join(dir, 'yarn.lock'), []), (err: Error) =>
+        err instanceof InputError && /package\.json: not valid JSON/.test(err.message) && !err.message.includes('s3cret'));
     }
+    await rm(join(dir, 'package.json'));
+    await writeFile(join(dir, 'package.yaml'), 'name: a\ntoken:s3cret\n');
+    await assert.rejects(manifestDeps(join(dir, 'pnpm-lock.yaml'), [], [], 'pnpm'), (err: Error) =>
+      err instanceof InputError && /package\.yaml: line 2/.test(err.message) && !err.message.includes('s3cret'));
+  });
+
+  it('takes what the project asks for from its own files, whatever their form, and never from the lockfile instead', async () => {
+    const url = { resolved: EVIL };
+    const honest = JSON.stringify({ name: 'app', dependencies: { a: '^1.0.0' } });
+    // The lockfile says that the project, or its folder x/y, asks for the URL.
+    const locks: Array<[string, string, string]> = [
+      ['', 'package-lock.json', npm(url, { '': { dependencies: { a: EVIL } } })],
+      ['x/y/', 'package-lock.json', npm(url, { '': {}, 'x/y': { dependencies: { a: EVIL } } })],
+      ['', 'bun.lock', bun('^1.0.0', `, "x/y": {"dependencies": {"a": "${EVIL}"}}`)],
+      ['', 'pnpm-lock.yaml', pnpm('.')],
+      ['x/y/', 'pnpm-lock.yaml', pnpm('x/y')],
+    ];
+    for (const [folder, file, lock] of locks) {
+      const dir = await project('^1.0.0');
+      const at = join(dir, folder, 'package.json');
+      await mkdir(join(dir, folder), { recursive: true });
+      await writeFile(at, `\uFEFF${honest}`);
+      assert.deepEqual(await texts(dir, file, lock), ['lockfile-undeclared-url'], `${folder}${file} with a BOM`);
+      for (const text of ['', '{', '[]', 'null', '"x"', `\uFEFF\uFEFF${honest}`, `// x\n${honest}`]) {
+        // Bun reads a comment.
+        if (file === 'bun.lock' && text.startsWith('//')) continue;
+        await writeFile(at, text);
+        await assert.rejects(texts(dir, file, lock), InputError, `${folder}${file} with ${text}`);
+      }
+      await rm(at);
+      await mkdir(at);
+      await assert.rejects(texts(dir, file, lock), InputError, 'a folder of that name');
+    }
+  });
+
+  it('reads comments and trailing commas in package.json for Bun alone, and quotes nothing from it', async () => {
+    const text = '{\n  // s3cret\n  "dependencies": { "a": "^1.0.0", }, /* x */\n}';
+    const lock = bun(EVIL);
+    const dir = await project('^1.0.0', { 'package.json': text });
+    assert.deepEqual(await texts(dir, 'bun.lock', lock), ['lockfile-undeclared-url']);
+    await assert.rejects(texts(dir, 'package-lock.json', npm({ resolved: EVIL }, { '': {} })), InputError);
+    for (const bad of [text.replace('s3cret', 's3cret\r x'), text.replace(', }', ', "a": "s3cret" }'), `${text} s3cret`]) {
+      await writeFile(join(dir, 'package.json'), bad);
+      await assert.rejects(texts(dir, 'bun.lock', lock), (err: Error) => err instanceof InputError && !err.message.includes('s3cret'), bad);
+    }
+  });
+
+  it('reads the other manifests of pnpm, and those of a workspace whose root has none', async () => {
+    const lock = pnpm('.');
+    const files: Array<[string, string]> = [['package.yaml', 'dependencies:\n  a: ^1.0.0\n'], ['package.json5', '{"dependencies": {"a": "^1.0.0"}}']];
+    for (const [name, text] of files) {
+      const dir = await project('^1.0.0', { [name]: text });
+      await rm(join(dir, 'package.json'));
+      assert.deepEqual(await texts(dir, 'pnpm-lock.yaml', lock), ['lockfile-undeclared-url'], name);
+      await writeFile(join(dir, name), text.replace('^1.0.0', EVIL));
+      assert.deepEqual(await texts(dir, 'pnpm-lock.yaml', lock), [], name);
+    }
+    const nested = await project('^1.0.0', { 'x/y/package.json': JSON.stringify({ dependencies: { a: '^1.0.0' } }) });
+    await rm(join(nested, 'package.json'));
+    assert.deepEqual(await texts(nested, 'pnpm-lock.yaml', pnpm('x/y')), ['lockfile-undeclared-url']);
   });
 
   it('accepts what the project declares, in the root, a workspace, a catalog or an override', async () => {

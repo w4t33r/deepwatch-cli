@@ -26,16 +26,7 @@ const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', '
 
 /** The packages, every copy of each, and the project's dependency specs (its workspaces), from a bun.lock. */
 export function readBunLockfile(text: string): LockfileData {
-  let doc: unknown;
-  const json = jsoncToJson(text);
-  try {
-    doc = JSON.parse(json);
-  } catch (err) {
-    throw new InputError(`bun.lock is not valid JSONC: ${jsonProblem(err)}`);
-  }
-  // JSON.parse keeps the last of two equal keys, Bun the first.
-  const twice = duplicateKey(json);
-  if (twice !== undefined) throw new InputError(`bun.lock: duplicate key "${twice}"`);
+  const doc = parseJsonc(text, 'bun.lock');
   if (!isObj(doc)) throw new InputError('bun.lock: top level is not an object');
   const version = doc['lockfileVersion'];
   if (typeof version !== 'number' || !SUPPORTED_VERSIONS.has(version)) {
@@ -167,11 +158,35 @@ function splitPath(key: string): string[] {
   return names;
 }
 
+/** JSON with comments and trailing commas, as Bun reads it, or an InputError. */
+export function parseJsonc(text: string, what: string): unknown {
+  // To Bun each of these ends a line, and with it a comment; editors and git show one line.
+  if (/\r(?!\n)|[\u2028\u2029]/.test(text)) throw new InputError(`${what} has a line break that is not LF or CRLF`);
+  const json = jsoncToJson(text);
+  let doc: unknown;
+  try {
+    doc = JSON.parse(json);
+  } catch (err) {
+    throw new InputError(`${what} is not valid JSONC: ${jsonProblem(err)}`);
+  }
+  // JSON.parse keeps the last of two equal keys, Bun the first.
+  const twice = duplicateKey(json);
+  if (twice !== undefined) throw new InputError(`${what}: duplicate key "${twice}"`);
+  return doc;
+}
+
 /** Drop comments and trailing commas outside strings, so JSON.parse can read JSONC. */
 export function jsoncToJson(text: string): string {
   let out = '';
+  // Whether a comma was read and not written yet: it goes when a bracket closes next.
+  let comma = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i] as string;
+    const isComment = c === '/' && (text[i + 1] === '/' || text[i + 1] === '*');
+    if (comma && !isComment && !/\s/.test(c)) {
+      if (c !== '}' && c !== ']') out += ',';
+      comma = false;
+    }
     if (c === '"') {
       const start = i;
       for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
@@ -183,14 +198,12 @@ export function jsoncToJson(text: string): string {
       const end = text.indexOf('*/', i + 2);
       i = end === -1 ? text.length : end + 1;
     } else if (c === ',') {
-      let j = i + 1;
-      while (j < text.length && /\s/.test(text[j] as string)) j++;
-      if (text[j] !== '}' && text[j] !== ']') out += c;
+      comma = true;
     } else {
       out += c;
     }
   }
-  return out;
+  return comma ? `${out},` : out;
 }
 
 /** The first key that an object of this valid JSON text has twice, or undefined. */

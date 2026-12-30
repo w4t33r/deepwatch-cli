@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
+import { InputError } from '../../src/errors.ts';
 import type { Installer } from '../../src/lockfile/index.ts';
 import { allowedRegistries } from '../../src/lockfile/registries.ts';
+import { pnpmRegistries } from '../../src/lockfile/registry-files.ts';
 
 const dirs: string[] = [];
 after(async () => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
@@ -70,20 +72,18 @@ describe('a setting that makes an install ignore the lockfile', () => {
     }
   });
 
-  it('reads no YAML for it that it would refuse, as long as nothing is turned off', async () => {
-    assert.deepEqual(await warned({ 'pnpm-workspace.yaml': 'lockfile:\n  format: v13\nx: &a 1\n' }, 'pnpm'), []);
-  });
-
-  it('only warns about a file that may turn it off in YAML it cannot read', async () => {
+  it("only warns about a file of the user's that may turn it off in YAML it cannot read", () => {
+    const user = (text: string) => pnpmRegistries(`${text}\n`, 'config.yaml', false, false);
+    assert.deepEqual(user('lockfile:\n  format: v13\nx: &a 1').warnings, [], 'nothing is turned off');
     for (const text of [
       '{lockfile: false}', 'lockfile : false', 'lockfile: *a', 'a:\n  lockfile: false\nb: &a 1',
       'catalog:\n  react: &r ^18.0.0\n  react-dom: *r\nsharedWorkspaceLockfile: false', 'packages: [\n  app,\n  lib\n]\nsharedWorkspaceLockfile: false',
     ]) {
-      const [first, ...more] = await warned({ 'pnpm-workspace.yaml': `${text}\n` }, 'pnpm');
-      assert.match(first ?? '', /^pnpm-workspace\.yaml may make an install leave this lockfile out, /, text);
+      const [first, ...more] = user(text).warnings;
+      assert.match(first ?? '', /^config\.yaml may make an install leave this lockfile out, /, text);
       assert.deepEqual(more, []);
     }
-    await assert.rejects(warned({ 'pnpm-workspace.yaml': '{lockfile: false, registry: "https://r.example/"}\n' }, 'pnpm'), /^InputError: pnpm-workspace\.yaml: /);
+    assert.throws(() => user('{lockfile: false, registry: "https://r.example/"}'), /^InputError: config\.yaml: /);
   });
 
   it('goes by the last value in .npmrc, and by no other `true` than that of the setting', async () => {
@@ -185,7 +185,8 @@ describe('a lockfile in a folder that a root above lists as a workspace', () => 
     for (const text of ['{', '[]', '{"workspaces":"app"}', '{"workspaces":[1]}', ...slow]) {
       assert.match((await inFolder({ 'package.json': text }, 'npm')).join(), /^\.\.\/package\.json may list this folder as a workspace/, text);
     }
-    assert.match((await inFolder({ 'pnpm-workspace.yaml': 'packages: &a\n  - app\n' }, 'pnpm')).join(), /may list this folder/);
+    assert.match((await inFolder({ 'pnpm-workspace.yaml': 'packages: app\n' }, 'pnpm')).join(), /may list this folder/);
+    await assert.rejects(inFolder({ 'pnpm-workspace.yaml': 'packages: &a\n  - app\n' }, 'pnpm'), InputError);
     assert.deepEqual(await inFolder({ 'package.json': '{"name":"x"}' }, 'npm'), []);
   });
 

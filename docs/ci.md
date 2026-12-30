@@ -7,8 +7,8 @@ the KEV/EPSS cache between runs:
 set -e                                           # stop at the first command that fails
 project="$PWD"
 cd "$(mktemp -d)"
-npx --yes deepwatch-cli@0.6.3 update             # once a day, or when the cache is empty
-npx --yes deepwatch-cli@0.6.3 scan "$project" --offline --json "$project/report.json"
+npx --yes deepwatch-cli@0.6.4 update             # once a day, or when the cache is empty
+npx --yes deepwatch-cli@0.6.4 scan "$project" --offline --json "$project/report.json"
 cd "$project"
 npm ci                                           # only runs if the scan passed
 ```
@@ -38,7 +38,7 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
+- run: npx --yes deepwatch-cli@0.6.4 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
   working-directory: ${{ runner.temp }}   # outside the project, see above
 - run: npm ci
 ```
@@ -84,7 +84,7 @@ deepwatch:
       tracked="$(git ls-files -- .deepwatch-cache)"
       if [ -n "$tracked" ]; then echo "the repository must not bring a .deepwatch-cache"; exit 2; fi
     - cd "$(mktemp -d)"   # outside the project, see above
-    - npx --yes deepwatch-cli@0.6.3 scan "$CI_PROJECT_DIR" --cache-dir "$CI_PROJECT_DIR/.deepwatch-cache" --json "$CI_PROJECT_DIR/report.json"
+    - npx --yes deepwatch-cli@0.6.4 scan "$CI_PROJECT_DIR" --cache-dir "$CI_PROJECT_DIR/.deepwatch-cache" --json "$CI_PROJECT_DIR/report.json"
   cache:
     key: deepwatch
     paths:
@@ -135,7 +135,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE"
+      - run: npx --yes deepwatch-cli@0.6.4 scan "$GITHUB_WORKSPACE"
         working-directory: ${{ runner.temp }}
 ```
 
@@ -157,7 +157,7 @@ steps:
   - uses: actions/setup-node@v7
     with:
       node-version: '24'
-  - run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
+  - run: npx --yes deepwatch-cli@0.6.4 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
     working-directory: ${{ runner.temp }}
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''

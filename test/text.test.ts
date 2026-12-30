@@ -76,6 +76,14 @@ describe('withoutCommands', () => {
     assert.deepEqual(JSON.parse(json), value);
   });
 
+  it('writes the characters of JSON that a terminal acts on as escapes, with the same value', () => {
+    const value = { 'k\u009b': ['a\u001b[31m', '\u009b31m', '\u007f', '\u202eevil\u202c', '\u200bx\u2066', '\\\u009b', 'é ü 漢 😀', 'two\nlines'] };
+    const json = jsonWithoutCommands(JSON.stringify(value, null, 2));
+    assert.doesNotMatch(json, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069]/);
+    assert.ok(json.includes('é ü 漢 😀'));
+    assert.deepEqual(JSON.parse(json), value);
+  });
+
   it('stays quick on long input', () => {
     const before = process.cpuUsage().user;
     for (const text of ['##'.repeat(5e5), `##${'a'.repeat(1e6)}`, ' '.repeat(1e6), '\n '.repeat(5e5), ':'.repeat(1e6)]) withoutCommands(text);

@@ -8,6 +8,8 @@ interface Line {
   no: number;
   indent: number;
   text: string;
+  /** Lines before it that start with `#` were left out: comments, but not inside quotes. */
+  isAfterComment: boolean;
 }
 
 /**
@@ -38,6 +40,7 @@ export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
   if (lone) {
     throw new InputError(`${what}: line ${source.slice(0, lone.index).split('\n').length}: carriage return without a line feed`);
   }
+  let isAfterComment = false;
   source.split(/\r?\n/).forEach((raw, i) => {
     if (DOCUMENT_MARKER.test(raw)) {
       if (docs.at(-1)!.length > 0) docs.push([]);
@@ -47,9 +50,11 @@ export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
       throw new InputError(`${what}: line ${i + 1}: content after a document marker is not supported`);
     }
     const body = raw.replace(/^ */, '');
+    if (body.startsWith('#')) isAfterComment = true;
     if (body === '' || body.startsWith('#')) return;
     if (body.startsWith('\t')) throw new InputError(`${what}: line ${i + 1}: tab in indentation`);
-    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: withoutEnd(body, ' \t') });
+    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: withoutEnd(body, ' \t'), isAfterComment });
+    isAfterComment = false;
   });
   return docs.filter((lines) => lines.length > 0).map((lines) => new YamlParser(lines, what).parse());
 }
@@ -138,7 +143,9 @@ class YamlParser {
     if (first === '{' || first === '[' || first === '"' || first === "'") {
       const open = new Balance(full);
       while (!open.closed && this.#peek() && this.#peek()!.indent > indent) {
-        const more = ' ' + this.#lines[this.#at++]!.text;
+        const next = this.#lines[this.#at++]!;
+        if (open.inQuotes && next.isAfterComment) this.#fail(next.no, 'a line that starts with # inside quotes is not supported');
+        const more = ' ' + next.text;
         open.add(more);
         full += more;
       }
@@ -253,6 +260,8 @@ class FlowParser {
     if (c === '&' || c === '*' || c === '!') this.#fail('anchors, aliases and tags are not supported');
     const start = this.#i;
     if (inFlow && c === '?') this.#fail('explicit keys are not supported');
+    // Between two values, others take it for a comment also without a space before it.
+    if (inFlow && c === '#') this.#fail('a tab or a comment inside a flow collection is not supported');
     while (this.#i < this.#s.length) {
       const ch = this.#s[this.#i]!;
       if (inFlow && (ch === ',' || ch === '}' || ch === ']')) break;
@@ -357,6 +366,10 @@ class Balance {
 
   get closed(): boolean {
     return this.#quote === '' && this.#depth <= 0;
+  }
+
+  get inQuotes(): boolean {
+    return this.#quote !== '';
   }
 
   add(text: string): void {

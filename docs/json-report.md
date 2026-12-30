@@ -55,7 +55,7 @@ A shortened example: the report also had two findings with malware, and lodash t
 ```json
 {
   "tool": "deepwatch",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "generatedAt": "2026-12-20T13:00:00.000Z",
   "lockfile": "package-lock.json",
   "failOn": "suspect",
@@ -309,7 +309,7 @@ out):
 ```json
 {
   "tool": "deepwatch",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "generatedAt": "2026-12-20T12:00:00.000Z",
   "package": {
     "name": "lib",

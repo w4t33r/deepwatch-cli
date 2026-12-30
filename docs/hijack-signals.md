@@ -155,9 +155,12 @@ way down. HTTP client packages, DNS lookups, raw connections and programs such a
 and `git clone` count as using the network. A package with a `binding.gyp` needs no install
 script: npm builds it with node-gyp (npm 12 only when allowed), and reading that file already runs
 the commands in it. deepwatch follows those too, unless `package.json` has `"gypfile": false`.
+What Node or Bun loads before the script (`--import`, `--require`, `NODE_OPTIONS`) counts as well,
+also as code in a `data:` URL.
 Scripts in other languages (Python, Ruby, TypeScript) are searched as text. When a hook names a
 file that is not in the package or is a compiled program, when it gives an interpreter code that
-comes from somewhere else, or when its code loads more than 2,000 files, a warning says so. The
+comes from somewhere else, when a `binding.gyp` computes its text, or when its code loads more than
+2,000 files, a warning says so. The
 checks compare it with the previous version, so a package that has always downloaded its binary at
 install time (esbuild, sharp) is not flagged, while one that starts reading `~/.npmrc` is. A first
 release is judged on its own: what counts there is reading credentials, evaluating decoded code,

@@ -1,6 +1,7 @@
 // Fails unless `npm pack` would ship the built CLI and nothing but the intended files.
 // .npmrc sets ignore-scripts, so no prepack hook builds dist/: run `npm run build` first.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 // Run as `npm run check-pack`: npm passes its own entry point in npm_execpath.
 const npmCli = process.env.npm_execpath;
@@ -16,6 +17,14 @@ const problems = [
   ...(files.includes('dist/cli.js') ? [] : ['dist/cli.js is missing: run `npm run build` first']),
   ...files.filter((f) => !allowed.test(f)).map((f) => `unexpected file in the package: ${f}`),
 ];
+if (problems.length === 0) {
+  // Judged as a first release: patterns written so that they match themselves make other scanners suspect the package too.
+  const { analyzeContents } = await import('../dist/content/analyze.js');
+  const contents = { version: result.version, files: new Map(files.map((f) => [f, readFileSync(f)])) };
+  problems.push(...analyzeContents(contents, undefined, undefined).map((s) => `our own contents check says: ${s.text}`));
+  const scores = 'dist/advisories/cvss4-scores.js';
+  if (!readFileSync(scores, 'utf8').includes('Copyright (c) 2023 FIRST.ORG')) problems.push(`${scores} has lost its license notice`);
+}
 if (problems.length > 0) {
   for (const p of problems) console.error(`check-pack: ${p}`);
   process.exit(1);

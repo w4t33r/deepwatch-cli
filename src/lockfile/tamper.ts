@@ -6,6 +6,8 @@ import { clean, withoutCredentials, withoutEnd } from '../text.ts';
 import { signal } from '../tiers.ts';
 import type { Signal, SignalCode } from '../types.ts';
 import { PackageCollector, type DirectEntry, type Entry, type LockfileData, type RegistryRule } from './collect.ts';
+import type { Installer } from './index.ts';
+import { readManifest } from './manifest.ts';
 import { hasDotSegments, isExactVersion, isFolderSpec, isLocalAddress, isRegistrySpec, realName, repoKey, tarballPath, webUrl } from './spec.ts';
 import { isSimple } from './storage.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
@@ -527,7 +529,7 @@ const MAX_WORKSPACES = 1000;
 const MAX_PATTERNS = 200;
 
 export interface ManifestDeps {
-  /** Whether there is a readable package.json next to the lockfile. */
+  /** Whether the project has a package.json, next to the lockfile or, with pnpm, in one of its folders. */
   found: boolean;
   specs: string[];
   /** Real names behind npm aliases. */
@@ -542,26 +544,30 @@ export interface ManifestDeps {
 /**
  * Dependency specs and names of the package.json next to the lockfile, of its `workspaces`
  * and of the `folders` the lockfile lists, plus the specs of overrides, resolutions and
- * catalogs. No package.json gives none; one that cannot be read gives none and a warning.
+ * catalogs. No package.json gives none; one that cannot be read is an error (`readManifest`).
  */
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
   folders: readonly string[] = [],
+  installer?: Installer,
 ): Promise<ManifestDeps> {
   const root = dirname(lockfile);
   const out: ManifestDeps = { found: false, specs: [], names: [], pairs: [], workspaces: [], forced: [] };
-  const manifest = await readManifest(join(root, 'package.json'), warnings);
-  if (!manifest) return out;
-  out.found = true;
-  const manifests: Array<[string, Record<string, unknown>]> = [['', manifest]];
+  const own = await readManifest(root, installer);
+  // The root of a pnpm workspace may have none.
+  if (own === undefined && installer !== 'pnpm') return out;
+  const manifest = own?.data ?? {};
+  const manifests: Array<[string, Record<string, unknown>]> = own === undefined ? [] : [['', manifest]];
   const { declared, all } = await workspaceFolders(root, manifest['workspaces'], folders, warnings);
   out.workspaces = declared;
   await prefetch(all.map((folder) => join(root, folder, 'package.json')));
   for (const folder of all) {
-    const workspace = await readManifest(join(root, folder, 'package.json'), warnings);
-    if (workspace) manifests.push([folder, workspace]);
+    const workspace = await readManifest(join(root, folder), installer);
+    if (workspace) manifests.push([folder, workspace.data]);
   }
+  if (manifests.length === 0) return out;
+  out.found = true;
   for (const [folder, m] of manifests) {
     for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
       const deps = m[field];
@@ -645,19 +651,6 @@ export function folderWarning(
   if (found.size === 0) return undefined;
   const list = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, folder]) => `${name} (${withoutCredentials(folder)})`);
   return `${found.size} folder(s) installed as packages were not checked, review their files: ${list.join(', ')}`;
-}
-
-async function readManifest(file: string, warnings: string[]): Promise<Record<string, unknown> | undefined> {
-  try {
-    const doc: unknown = JSON.parse(await readFile(file, 'utf8'));
-    return isObject(doc) ? doc : undefined;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      // The message of JSON.parse quotes the file, which may hold a URL with a token.
-      warnings.push(`cannot read ${file}: ${err instanceof SyntaxError ? 'not valid JSON' : (err as Error).message}`);
-    }
-    return undefined;
-  }
 }
 
 /** Whether Node compares a pattern quickly. Real ones may have a single group, such as `!(docs)`. */

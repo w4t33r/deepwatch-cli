@@ -61,13 +61,15 @@ export interface ContentResult {
 
 const CACHE_FILE = 'content.json';
 /**
+ * 9: files are read to their end; strings of binding.gyp are read as Python reads them, and what Node and Bun
+ * preload counts in every form (install-code.ts).
  * 8: install commands are read without their quotes, line by line, and into packages in folders and
  * copies (install-code.ts); more programs, addresses and credential files count, and more ways to load a file.
  * 6: signals have a strength (tiers.ts); archives are read as npm reads them (tar.ts); what a
  * package loads is read whatever its name (loaded.ts); hidden names and evaluated answers of a
  * server count, agent settings that only list permissions (runtime.ts) or a renamed executable do not.
  */
-const CACHE_VERSION = 8;
+const CACHE_VERSION = 9;
 const DEFAULT_LIMIT = 100;
 const DEFAULT_PLAIN_LIMIT = 500;
 const TIMEOUT_MS = 120_000;

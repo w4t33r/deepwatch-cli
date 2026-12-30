@@ -401,7 +401,7 @@ async function lockfileView(
   warnings.push(...read.warnings);
   const config = await allowedRegistries(path, read, registries, env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(path, warnings, read.folders);
+  const manifest = await manifestDeps(path, warnings, read.folders, read.installer);
   warnings.push(...(await committedModules(path, read, manifest.workspaces)));
   const { specs, direct, own } = projectDeps(read, manifest);
   const parsed = onRegistries(read, specs, config.registries, config.rules);

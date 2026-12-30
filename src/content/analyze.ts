@@ -398,8 +398,15 @@ function shellClient(text: string, matches: readonly RegExpExecArray[]): number 
 /** Each way `text` hides what it does, with where: obfuscator names, or code out of sight. */
 function obfuscation(file: string, text: string): Map<string, Evidence> {
   const out = new Map<string, Evidence>();
-  const names = [...text.matchAll(OBFUSCATOR_NAME)];
-  if (names.length >= OBFUSCATOR_MIN) out.set('names', evidence(file, text, names[0]?.index ?? 0));
+  let first: number | undefined;
+  let names = 0;
+  // Counted one by one: a long file can have millions.
+  for (const m of text.matchAll(OBFUSCATOR_NAME)) {
+    first ??= m.index;
+    if (++names < OBFUSCATOR_MIN) continue;
+    out.set('names', evidence(file, text, first));
+    break;
+  }
   const gap = wideGap(text);
   if (gap) out.set('gap', { ...evidence(file, text, gap.end), note: `after ${gap.end - gap.start} spaces` });
   const invisible = INVISIBLE_RUN.exec(text);
@@ -447,7 +454,8 @@ function obfuscatedFiles(current: Contents, previous: Contents | undefined): Evi
 }
 
 function evidence(file: string, text: string, index: number): Evidence {
-  const line = text.slice(0, index).split('\n').length;
+  let line = 1;
+  for (let at = text.indexOf('\n'); at !== -1 && at < index; at = text.indexOf('\n', at + 1)) line++;
   const lineStart = text.lastIndexOf('\n', index - 1) + 1;
   const from = Math.max(lineStart, index - 30);
   return { file, line, snippet: clean(text.slice(from, index + 50).replace(INVISIBLE, ''), 80) };

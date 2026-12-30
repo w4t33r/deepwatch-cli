@@ -104,6 +104,52 @@ const PNPM_HARMLESS: ReadonlySet<string> = new Set([
 ]);
 /** A setting about the lockfile that is turned off. `lockfile` alone is no reason to read a file: it also has the format. */
 const LOCKFILE_OFF = /(?:^[^\S\r\n\u2028\u2029]*|[{,]\s*)["']?(?:package-?lock|(?:shared-?workspace-?)?lockfile)["']?\s*:\s*["']?(?:false|no|off|[!&*])/im;
+/** In lower case: pnpm 10 forms one name for scripts from `strictSsl` and `strictSSL`. */
+const PNPM_NAMES: ReadonlyMap<string, string> = new Map(
+  ['userconfig', 'globalconfig', ...PNPM_OTHERS, 'workspaceDir', 'useLockfile', 'update', 'lockfile', 'packageLock', 'sharedWorkspaceLockfile'].map((name) => [name.toLowerCase(), name]),
+);
+/**
+ * How pnpm writes its own settings. It hands every other key at the top of pnpm-workspace.yaml to
+ * scripts as well, under a name that it forms from the key. So a key in any other form is refused,
+ * and not searched for the settings that it may turn into.
+ */
+const PNPM_KEY = /^[a-z][A-Za-z0-9]*$/;
+
+/** The settings of a project's pnpm-workspace.yaml, which an install in a script may follow. An InputError if they cannot be told. */
+export function pnpmSettings(text: string, file: string): Record<string, YamlValue> {
+  const doc = parseYaml(text, file) ?? {};
+  if (!isMapping(doc)) throw new InputError(`${file}: the top level is not a mapping; deepwatch cannot tell where the packages come from`);
+  const odd = Object.keys(doc).find((key) => !PNPM_KEY.test(key));
+  if (odd !== undefined) {
+    const shown = /^[\w.@ -]+$/.test(odd) ? `the setting "${clean(odd, 40)}"` : 'a setting';
+    throw new InputError(`${file}: ${shown} is not written as pnpm writes its settings (letters and digits, like storeDir); deepwatch cannot tell where the packages come from`);
+  }
+  return doc;
+}
+
+/**
+ * What pnpm 10 hands from pnpm-workspace.yaml to every script as `npm_config_*`: the npm, pnpm
+ * or Bun that a script starts follows it.
+ */
+export function pnpmHandedOn(doc: Record<string, YamlValue>, file: string): Pick<RegistrySettings, 'registries' | 'network'> {
+  const fail = (problem: string): never => {
+    throw new InputError(`${file} ${problem}; deepwatch cannot tell where the packages come from`);
+  };
+  const settings = namedSettings(doc);
+  for (const [name, value] of settings) {
+    if ((name === 'userconfig' || name === 'globalconfig') && value !== null) fail(`sets ${name}, another file with settings`);
+  }
+  const url = Object.hasOwn(doc, 'registry') ? (doc['registry'] ?? null) : null;
+  const network = networkSettings(file, settings);
+  // pnpm leaves out a registry with a variable.
+  if (url === null || (typeof url === 'string' && url.includes('${'))) return { registries: [], network };
+  if (typeof url !== 'string' || !isHttpUrl(url)) return fail('has a registry that is not an http(s) URL');
+  return { registries: [{ file, setting: 'registry', url }], network };
+}
+
+const namedSettings = (doc: Record<string, YamlValue>) =>
+  Object.entries(doc).map(([key, value]): [string, YamlValue] => [PNPM_OTHERS.has(key) ? key : (PNPM_NAMES.get(key.toLowerCase()) ?? key), value]);
+
 /** What an entry of `registries` keyed by URL may say. */
 const DECLARATION_FIELDS: ReadonlySet<string> = new Set([
   'serverType', 'supportsTimeField', 'missingTime', 'networkConcurrency', 'scopes', 'prefix', 'ecosystem', 'packages',
@@ -119,14 +165,16 @@ export function pnpmRegistries(
   text: string,
   file = 'pnpm-workspace.yaml',
   included = false,
+  /** False for the user's own config.yaml: pnpm 10, which hands settings on, does not read that one. */
+  isHanded = true,
 ): RegistrySettings & { includes: string[] } {
   const registries: NamedRegistry[] = [];
   const warnings: string[] = [];
   const includes: string[] = [];
-  // Without these words, or an escape that could spell them, there is nothing to read: other
-  // settings may use YAML that is refused here. A NUL is text in another encoding.
+  // Without these words, or an escape that could spell them, there is nothing to read in a file of
+  // the user: other settings may use YAML that is refused here. A NUL is text in another encoding.
   const nothing = { ...NOTHING(), includes };
-  if (!/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|workspaceDir|useLockfile|gitBranchLockfile|(?<![\w-])update(?![\w-])|\$\{|^[^\S\r\n\u2028\u2029]*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) {
+  if (!isHanded && !/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|workspaceDir|useLockfile|gitBranchLockfile|(?<![\w-])update(?![\w-])|\$\{|^[^\S\r\n\u2028\u2029]*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) {
     if (!LOCKFILE_OFF.test(text)) return nothing;
     try {
       if (!isMapping(parseYaml(text, file))) throw new InputError(`${file}: the top level is not a mapping`);
@@ -140,7 +188,7 @@ export function pnpmRegistries(
   const fail = (problem: string): never => {
     throw new InputError(`${file}: ${problem}; deepwatch cannot tell where the packages come from`);
   };
-  const doc = parseYaml(text, file);
+  const doc = isHanded ? pnpmSettings(text, file) : parseYaml(text, file);
   if (doc === null) return nothing;
   if (!isMapping(doc)) return fail('the top level is not a mapping');
 
@@ -159,10 +207,11 @@ export function pnpmRegistries(
     }
   }
 
-  for (const setting of ['registry', 'pnprServer']) {
-    const value = get(setting);
-    if (value !== undefined && value !== null) add(setting, value);
-  }
+  const registry = get('registry');
+  if (registry !== undefined && registry !== null) add('registry', registry);
+  const network = isHanded ? pnpmHandedOn(doc, file).network : networkSettings(file, Object.entries(doc));
+  const server = get('pnprServer');
+  if (server !== undefined && server !== null) add('pnprServer', server);
   const named = get('namedRegistries') ?? {};
   if (!isMapping(named)) return fail('"namedRegistries" is not a mapping');
   for (const [prefix, url] of Object.entries(named)) add('namedRegistries', url, { prefix });
@@ -214,19 +263,19 @@ export function pnpmRegistries(
     if (/[*?[\]{}\\]/.test(source)) return fail('"include" has a pattern for a file name');
     includes.push(source);
   }
-  const update = get('update');
+  const settings = isHanded ? namedSettings(doc) : Object.entries(doc);
+  const all = (name: string) => settings.flatMap(([key, value]) => (key === name ? [value] : []));
   // A mapping has settings of pnpm 11, and does nothing in 10.
-  if (update && !isMapping(update)) {
+  if (all('update').some((update) => update && !isMapping(update))) {
     throw new InputError(`${file} sets update: pnpm 10 would install newer versions than the lockfile has, which deepwatch does not check. Take the setting out`);
   }
-  const hooks = ['pnpmfile', 'globalPnpmfile'].flatMap((name) => [get(name) ?? []].flat()).map(String);
-  const useLockfile = get('useLockfile');
-  const folders = Object.entries(doc).flatMap(([name, value]): Array<[string, string]> =>
+  const hooks = ['pnpmfile', 'globalPnpmfile'].flatMap((name) => all(name).flatMap((value) => value ?? [])).map(String);
+  const folders = settings.flatMap(([name, value]): Array<[string, string]> =>
     (namesFolder('pnpm', name) || namesLockfile(name) || switchesLockfile(name)) && value !== null && name !== 'useLockfile' ? [[name, String(value)]] : [],
   );
   // pnpm 10 takes whatever counts as false in JavaScript.
-  if (useLockfile !== undefined && useLockfile !== true) folders.push(['useLockfile', 'false']);
-  return { registries, network: networkSettings(file, Object.entries(doc)), hooks, folders, warnings, includes };
+  if (all('useLockfile').some((value) => value !== true)) folders.push(['useLockfile', 'false']);
+  return { registries, network, hooks, folders, warnings, includes };
 }
 
 /** The registries of a bunfig.toml: `registry` in `[install]`, and `[install.scopes]`. */

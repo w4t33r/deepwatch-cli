@@ -9,7 +9,7 @@ steps:
   - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: w4t33r/deepwatch-cli@<commit SHA>   # v0.6.3
+  - uses: w4t33r/deepwatch-cli@<commit SHA>   # v0.6.4
   - run: npm ci
 ```
 
@@ -25,7 +25,7 @@ dependencies. Dependabot can update it. There is no moving `v0` tag: whoever cou
 change your scanner.
 
 ```sh
-git ls-remote https://github.com/w4t33r/deepwatch-cli refs/tags/v0.6.3
+git ls-remote https://github.com/w4t33r/deepwatch-cli refs/tags/v0.6.4
 ```
 
 The action is new: before 1.0 its address (`owner/repository`) may still change, and the changelog
