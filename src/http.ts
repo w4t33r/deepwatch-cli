@@ -107,8 +107,8 @@ export class TooLargeError extends Error {
  * Fetch a file as raw bytes (e.g. a .csv.gz). With `maxBytes`, a body that announces or
  * turns out to be larger is cut off with a TooLargeError instead of read into memory.
  */
-export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: number): Promise<Uint8Array> {
-  return fetchBody(url, {}, opts, async (res) => {
+export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: number, init: RequestInit = {}): Promise<Uint8Array> {
+  return fetchBody(url, init, opts, async (res) => {
     if (maxBytes !== undefined) {
       const announced = Number(res.headers.get('content-length'));
       if (announced > maxBytes) {

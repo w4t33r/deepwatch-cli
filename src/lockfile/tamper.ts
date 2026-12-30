@@ -1,12 +1,13 @@
-import { glob, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 
 import { InputError } from '../errors.ts';
+import { glob, prefetch, readFile } from '../files.ts';
 import { clean, withoutCredentials, withoutEnd } from '../text.ts';
 import { signal } from '../tiers.ts';
 import type { Signal, SignalCode } from '../types.ts';
 import { PackageCollector, type DirectEntry, type Entry, type LockfileData, type RegistryRule } from './collect.ts';
 import { hasDotSegments, isExactVersion, isFolderSpec, isLocalAddress, isRegistrySpec, realName, repoKey, tarballPath, webUrl } from './spec.ts';
+import { isSimple } from './storage.ts';
 import { parseYaml, whereUnreadable } from './yaml.ts';
 
 /**
@@ -63,7 +64,7 @@ function registryBases(registries: readonly string[], rules: readonly RegistryRu
   };
   const bases = [
     ...registries.flatMap((url) => toRegistry(url)),
-    ...rules.flatMap((r) => (r.trust === 'scope' && r.base !== undefined ? toRegistry(r.base, r.scope) : [])),
+    ...rules.flatMap((r) => (r.trust !== 'none' && r.scope !== undefined && r.base !== undefined ? toRegistry(r.base, r.scope) : [])),
   ];
   return bases.sort((a, b) => b.key.length - a.key.length);
 }
@@ -89,8 +90,9 @@ export function onRegistries<T extends LockfileData>(
   lock: T,
   specs: ReadonlySet<string>,
   registries: readonly string[],
+  rules: readonly RegistryRule[] = [],
 ): T {
-  const bases = registryBases(registries);
+  const bases = registryBases(registries, rules.filter((r) => r.trust === 'confirmed'));
   const urls = new Set([...specs].flatMap((spec) => urlKey(spec) ?? []));
   const names = new Set(lock.directNames);
   let changed = false;
@@ -311,6 +313,28 @@ export function copiesWarning(entries: readonly Entry[]): string | undefined {
   return `${unknown.size} package(s) come from several registries without hashes to compare, and only the first copy was checked: ${[...unknown].sort().join(', ')}`;
 }
 
+/**
+ * A warning for versions of which only the registry's copy was checked, while another copy comes
+ * from elsewhere. With the hash of the registry's copy it is the same tarball.
+ */
+export function otherCopiesWarning(entries: readonly Entry[]): string | undefined {
+  const id = (e: Entry) => `${e.name}@${e.version}`;
+  const known = new Map<string, Map<string, string>>();
+  for (const e of entries) {
+    if (e.source === 'registry') known.set(id(e), new Map([...(known.get(id(e)) ?? []), ...hashesOf(e.integrity)]));
+  }
+  const found = new Set<string>();
+  for (const e of entries) {
+    const checked = e.source === 'registry' ? undefined : known.get(id(e));
+    if (checked === undefined) continue;
+    const shared = [...hashesOf(e.integrity)].filter(([algorithm]) => checked.has(algorithm));
+    const isSame = shared.length > 0 && shared.every(([algorithm, hashes]) => checked.get(algorithm) === hashes);
+    if (!isSame) found.add(`${withoutCredentials(id(e))} (${e.source})`);
+  }
+  if (found.size === 0) return undefined;
+  return `${found.size} package(s) also have a copy that is not from the registry, which was not checked: ${[...found].sort().join(', ')}`;
+}
+
 /** An integrity by algorithm, without options and order. */
 function hashesOf(integrity: string | undefined): Map<string, string> {
   const all = new Map<string, Set<string>>();
@@ -499,6 +523,8 @@ export function normalizeBase(url: string): string | undefined {
 
 /** Workspace folders read at most: the patterns come from the repository being checked. */
 const MAX_WORKSPACES = 1000;
+/** Patterns compared at most, each by a walk through the folders. The most in 265 real projects was 49. */
+const MAX_PATTERNS = 200;
 
 export interface ManifestDeps {
   /** Whether there is a readable package.json next to the lockfile. */
@@ -531,6 +557,7 @@ export async function manifestDeps(
   const manifests: Array<[string, Record<string, unknown>]> = [['', manifest]];
   const { declared, all } = await workspaceFolders(root, manifest['workspaces'], folders, warnings);
   out.workspaces = declared;
+  await prefetch(all.map((folder) => join(root, folder, 'package.json')));
   for (const folder of all) {
     const workspace = await readManifest(join(root, folder, 'package.json'), warnings);
     if (workspace) manifests.push([folder, workspace]);
@@ -633,6 +660,11 @@ async function readManifest(file: string, warnings: string[]): Promise<Record<st
   }
 }
 
+/** Whether Node compares a pattern quickly. Real ones may have a single group, such as `!(docs)`. */
+function isQuick(pattern: string): boolean {
+  return isSimple(pattern.slice(0, 201).replace(/[!@?]\([\w|.-]*\)|\[[\w-]*\]/, 'x')) && pattern.length <= 200;
+}
+
 /**
  * The folders of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1) and those the
  * lockfile lists (pnpm keeps the patterns elsewhere), below `root` only.
@@ -645,12 +677,20 @@ async function workspaceFolders(
 ): Promise<{ declared: string[]; all: string[] }> {
   const list = isObject(workspaces) ? workspaces['packages'] : workspaces;
   const below = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..');
-  const patterns = (Array.isArray(list) ? list : []).filter(
+  const patterns = [...new Set((Array.isArray(list) ? list : []).filter(
     (p): p is string => typeof p === 'string' && !p.startsWith('!') && below(p),
-  );
+  ))];
+  const [quick, slow] = [patterns.filter(isQuick), patterns.filter((p) => !isQuick(p))];
+  if (slow.length > 0) {
+    const shown = slow.slice(0, 5).map((p) => clean(p, 60)).join(', ');
+    warnings.push(`${slow.length} workspace pattern(s) in package.json are too complex to follow, and dependencies of the folders they stand for are not known: ${shown}`);
+  }
   const found = new Set<string>();
   const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
-  for (const pattern of patterns) {
+  if (quick.length > MAX_PATTERNS) {
+    warnings.push(`package.json has ${quick.length} workspace patterns: only the first ${MAX_PATTERNS} were followed, and dependencies of the other folders are not known`);
+  }
+  for (const pattern of quick.slice(0, MAX_PATTERNS)) {
     for await (const file of glob(`${withoutEnd(pattern, '/')}/package.json`, { cwd: root, exclude: skip })) {
       if (found.size >= MAX_WORKSPACES) return { declared: [...found], all: tooMany(found, warnings) };
       found.add(dirname(file).replaceAll('\\', '/'));

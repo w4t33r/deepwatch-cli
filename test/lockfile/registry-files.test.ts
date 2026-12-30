@@ -59,6 +59,17 @@ describe('pnpmRegistries', () => {
     }
   });
 
+  it('refuses a variable in the name of a setting, which pnpm fills in', () => {
+    const names = ['${NO-registries}', 'reg${NO-istries}', 'reg${NO:-istry}', 'reg${SET}', 'config${NO-Dependencies}', 'pnpm${NO-file}', 'lock${NO-fileDir}', 'over${NO-rides}'];
+    for (const name of names) {
+      for (const key of [name, `"${name}"`, `'${name}'`, `"${name.replace('$', '\\x24')}"`]) {
+        assert.throws(() => pnpmRegistries(`packages:\n  - w/*\n${key}: x\n`), /InputError: pnpm-workspace\.yaml: a setting has a variable in its name/, key);
+      }
+      assert.throws(() => pnpmRegistries(`include:\n  './a.yaml': ['${name}']\n`), /"include" has a variable in the name of a setting/, name);
+    }
+    assert.deepEqual(pnpmRegistries('stateDir: ${HOME}/state\n').warnings, [], 'a variable in a value');
+  });
+
   it('never prints a value, which may hold a password', () => {
     assert.throws(() => pnpmRegistries('registry: ftp://me:secret@a.test/'), (err: Error) => !err.message.includes('secret'));
     assert.throws(() => bunRegistries('[install]\nregistry = "ftp://me:secret@a.test/"', {}), (err: Error) => !err.message.includes('secret'));

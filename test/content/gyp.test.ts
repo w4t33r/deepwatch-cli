@@ -92,7 +92,7 @@ describe('a package with a binding.gyp', () => {
     const files = { 'package.json': PKG, 'binding.gyp': ADDON, 'common.gypi': `{'x': '<!(node tools/env.js)'}`, 'tools/gen.js': '1', 'tools/env.js': '2' };
     assert.deepEqual(codes(contents('1.0.1', files), before), []);
     const code = installCode(contents('1.0.1', files));
-    assert.deepEqual(code.sources.map((s) => s.name).sort(), ['binding.gyp (inline)', 'tools/env.js', 'tools/gen.js']);
+    assert.deepEqual(code.sources.map((s) => s.name).filter((name) => !name.endsWith('(command)')).sort(), ['binding.gyp (inline)', 'tools/env.js', 'tools/gen.js']);
     assert.deepEqual(code.unread, []);
   });
 

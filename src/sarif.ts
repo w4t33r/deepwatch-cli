@@ -7,7 +7,7 @@ import { md, repoPath } from './github.ts';
 import { advisoryUrl, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
 import { isFailing, remaining, type FailOn, type Finding, type RatedAdvisory } from './score.ts';
-import { clean } from './text.ts';
+import { clean, nameOnGithub } from './text.ts';
 import { isSuspect } from './tiers.ts';
 import type { Signal, SignalCode } from './types.ts';
 
@@ -59,7 +59,7 @@ const RULES: Record<SignalCode, { title: string; severity: number }> = {
   'lockfile-foreign-host': { title: 'Lockfile URL on an unknown registry', severity: 9 },
   'lockfile-undeclared-url': { title: 'Lockfile source the project did not ask for', severity: 9 },
   'lockfile-name-mismatch': { title: 'Another package in place of a dependency', severity: 9 },
-  'lockfile-hash-conflict': { title: 'Copies of one version with different hashes', severity: 9 },
+  'lockfile-hash-conflict': { title: 'Hashes of one version that differ', severity: 9 },
   'lockfile-http': { title: 'Lockfile URL uses plain http', severity: 6 },
   'lockfile-no-integrity': { title: 'No integrity hash in the lockfile', severity: 5 },
 };
@@ -98,7 +98,8 @@ export interface Sarif {
 /** The report as SARIF, and how many results did not fit. `workspace` and `cwd` as in `annotations`. */
 export function toSarif(report: Report, workspace: string, cwd: string): { sarif: Sarif; leftOut: number } {
   const path = repoPath(report.lockfile, workspace, cwd);
-  const uri = path === undefined ? pathToFileURL(resolve(cwd, report.lockfile)).href : encodeURI(path).replace(/[?#]/g, encodeURIComponent);
+  const elsewhere = nameOnGithub(report.lockfile) ? report.lockfile : pathToFileURL(resolve(cwd, report.lockfile)).href;
+  const uri = path === undefined ? elsewhere : encodeURI(path).replace(/[?#]/g, encodeURIComponent);
   const problems = report.findings.flatMap((f) => problemsOf(remaining(f), report.failOn));
   const kept = problems.slice(0, RESULT_LIMIT);
 

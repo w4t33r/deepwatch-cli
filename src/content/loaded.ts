@@ -10,6 +10,11 @@ export interface LoadedCode {
   files: ReadonlySet<string>;
   /** Files in a folder of tests or examples that other code of the package, or its package.json, loads. */
   usedTests: ReadonlySet<string>;
+  /**
+   * When some code loads a file by a name that cannot be read (`require(x)`): the files that
+   * could be it. Nothing says that they run, so they count only for what is hardly ever honest.
+   */
+  maybe: ReadonlySet<string>;
   /** What could not be followed, safe to print. */
   unread: string[];
   /** A limit was hit, so more files than these may run. */
@@ -26,6 +31,11 @@ const DOCS = /(?:^|\/)(?:readme|licen[cs]e|changelog)[^/]*$|\.md$/i;
 const NOT_RUN = /[^/]\.(?:json|node|d\.[cm]?ts)$/;
 /** Tests and examples: hidden and new addresses are ordinary there, as long as nothing loads them. */
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures|examples?)\/|\.(?:test|spec)\.\w+$/;
+/** A load whose name is no plain string: put together, in a variable, or by another function than `require`. */
+const UNREADABLE_LOAD =
+  /\b(?:require|import)\s{0,20}\(\s{0,20}(?:[^\s'"`)]|`[^`\n]{0,300}\$\{|(['"`])[^'"`\n]{0,300}\1\s{0,20}[^\s),'"`])|\bcreateRequire\b|\b_load\b|=\s{0,20}require\s{0,20}[;,\n)]|\brequire\s{0,20}(?:\)\s{0,20}\(|\?\.\s{0,20}\()|\[\s{0,20}(['"`])require\2\s{0,20}\]/;
+/** How no JavaScript begins: a heading, markup, the first key of a JSON object, or a block of Terraform (`output "x" {`). */
+const NOT_JS = /^\uFEFF?\s{0,1000}(?:#(?!!)|<(?!!--)|\{\s{0,1000}"[^"\\\n]{0,1000}"\s{0,20}:|[a-z_]{1,40}(?:[ \t]{1,20}"[^"\\\n]{0,200}"){1,2}[ \t]{0,20}\{)/;
 /** Files of other names followed per version. */
 const MAX_FILES = 2000;
 
@@ -55,7 +65,7 @@ export function isOnlyTest(contents: Contents, path: string): boolean {
 
 function everyFile(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
   const found = [...files].filter(([path, data]) => !CODE.test(path) && !NOT_RUN.test(path) && !isProgram(data));
-  return { files: new Set(found.map(([path]) => path)), usedTests: new Set(files.keys()), unread: [], isCutShort: false };
+  return { files: new Set(found.map(([path]) => path)), usedTests: new Set(files.keys()), maybe: new Set(), unread: [], isCutShort: false };
 }
 
 function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
@@ -65,6 +75,7 @@ function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
   const patterns = new Set<string>();
   const usedTests = new Set<string>();
   const testLoads = new Map<string, ReadonlySet<string>>();
+  let isUnreadable = false;
   const add = (path: string) => {
     // Asked for as `x.JSON`, `x.json` runs too, where that finds it.
     if (CODE.test(path) || (NOT_RUN.test(path) && !names.misnamed.has(path))) return;
@@ -75,7 +86,9 @@ function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
   };
 
   const read = (path: string, data: Uint8Array) => {
-    const loads = names.loadedBy(readText(data), folderOf(path));
+    const text = readText(data);
+    isUnreadable ||= UNREADABLE_LOAD.test(text);
+    const loads = names.loadedBy(text, folderOf(path));
     if (TEST_FILE.test(path)) testLoads.set(path, loads);
     for (const f of loads) {
       add(f);
@@ -97,10 +110,15 @@ function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
       const dir = folderOf(path);
       const bins = typeof doc['bin'] === 'string' ? [doc['bin']] : Object.values(doc['bin'] ?? {});
       // One that is not in the package cannot run: Node takes index.js then, which is read anyway.
-      for (const name of [doc['main'], ...bins]) if (typeof name === 'string') names.resolve(dir, name).forEach(entry);
+      for (const name of [doc['main'], ...bins]) {
+        if (typeof name !== 'string') continue;
+        names.resolve(dir, name).forEach(entry);
+        names.noteName(dir, name);
+      }
       for (const target of [...packageTargets(doc['exports']), ...packageTargets(doc['imports'])]) {
         const full = names.join(dir, target);
         if (full === undefined) break;
+        names.noteName('', full);
         if (!full.includes('*')) names.filesNamed(full).forEach(entry);
         else if (patterns.size < MAX_PATTERNS) patterns.add(full);
         else unread.add(`its package.json has more than ${MAX_PATTERNS} targets with *`);
@@ -112,7 +130,18 @@ function follow(files: ReadonlyMap<string, Uint8Array>): LoadedCode {
   for (const path of found) read(path, files.get(path) as Uint8Array);
   for (const path of usedTests) for (const f of testLoads.get(path) ?? []) if (TEST_FILE.test(f)) usedTests.add(f);
   if (names.spent) unread.add(TOO_MANY_NAMES);
-  return { files: found, usedTests, unread: [...unread], isCutShort: unread.size > 0 };
+  const isCutShort = unread.size > 0;
+  // On Windows Node also runs a .json file that is asked for under such a name.
+  const { hasWindowsName } = names;
+  if (hasWindowsName) unread.add('it loads a file by a name that only Windows can find');
+  const maybe = new Set<string>();
+  if (isUnreadable || hasWindowsName) {
+    for (const [path, data] of files) {
+      if (CODE.test(path) || (NOT_RUN.test(path) && !hasWindowsName) || found.has(path) || isProgram(data)) continue;
+      if (!NOT_JS.test(readText(data.subarray(0, 4000)))) maybe.add(path);
+    }
+  }
+  return { files: found, usedTests, maybe, unread: [...unread], isCutShort };
 }
 
 /** Files that a `*` target of `exports` can lead to: with the extension it has, or with none. */

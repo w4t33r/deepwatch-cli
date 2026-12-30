@@ -1,26 +1,31 @@
-import { readFile } from 'node:fs/promises';
-
 import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
-import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
+import { addNpmMalware, askableAtNpmjs, isFromNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, isPlain, wantsContentCheck } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
+import { readFile } from './files.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec, webUrl } from './lockfile/spec.ts';
+import { withConfigDependencies } from './lockfile/config-deps.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import type { Entry } from './lockfile/collect.ts';
-import { allowedRegistries } from './lockfile/registries.ts';
-import { calledWarning, copiesWarning, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, NPMJS_HOST, onRegistries, projectDeps } from './lockfile/tamper.ts';
+import { committedModules } from './lockfile/committed.ts';
+import { allowedRegistries, registryOfUser } from './lockfile/registries.ts';
+import {
+  calledWarning, copiesWarning, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase, NPMJS_HOST, onRegistries, otherCopiesWarning, projectDeps, scopeOf,
+} from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkScopeOwners } from './registry/owner.ts';
+import { checkPublishedHashes } from './registry/published.ts';
 import {
   asScanned,
   isNamedByNpmjs,
+  latestVersion,
   lookup,
   nearbyVersions,
   packageExists,
@@ -41,18 +46,21 @@ import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 /**
- * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
+ * `deepwatch inspect <name[@version]>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
  * (unlike a scan), but the hijack signals and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
-  /** `name@version`, e.g. `lodash@4.17.21` or `@scope/name@1.0.0`. */
+  /** `name@version`, e.g. `lodash@4.17.21` or `@scope/name@1.0.0`; `name` and `name@latest` for the latest version. */
   spec: string;
   failOn: FailOn;
   cacheDir: string;
   cooldownHours?: number;
-  /** The registry to ask. Default: npmjs. */
+  /**
+   * The registry to ask. Default: the one that the user's npm settings give for the package's
+   * scope or, without a version, for every package; else npmjs.
+   */
   registry?: string;
   /** Registries that count as yours besides `registry`, as `--registry` of a scan. */
   registries?: readonly string[];
@@ -138,13 +146,32 @@ const NPMJS = 'https://registry.npmjs.org';
 
 export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const now = opts.now ?? (() => new Date());
-  const { name, version } = parseSpec(opts.spec);
-  const registry = normalizeBase(opts.registry ?? NPMJS);
+  const { name, version: exact } = parseSpec(opts.spec);
+  const env = opts.env ?? process.env;
+  const users = opts.registry === undefined ? await registryOfUser(name, env, opts.lockfile) : undefined;
+  // Without a version the question is what an install would take, so it goes where an install would ask.
+  if (exact === undefined && users?.problem !== undefined) {
+    throw new InputError(`${users.problem}; deepwatch cannot tell where ${name} comes from: pass --registry <url>`);
+  }
+  // With one, it is npmjs's package that is judged, also where the user has a mirror of it; not for a scope of the user's.
+  const isAsked = exact === undefined || users?.isForScope === true;
+  const registry = normalizeBase(opts.registry ?? (isAsked && users ? users.base : NPMJS));
   if (registry === undefined) throw new InputError(`--registry must be an http(s) URL`);
   const base = registry.replace(/\/$/, '');
+  // Nobody named this registry on the command line, so a warning could be taken for a pass.
+  const isOfSettings = opts.registry === undefined && base !== NPMJS;
+  const version = exact ?? (await latestVersion(name, base, opts.http).catch((err: unknown) => {
+    throw isOfSettings && err instanceof ServiceError && (err.status === 401 || err.status === 403) ? refused(name, base) : err;
+  }));
   const id = `${name}@${version}`;
   const cooldownHours = opts.cooldownHours ?? 72;
   const warnings: string[] = [];
+  const asked = base === NPMJS ? 'npmjs' : clean(new URL(base).host, 90);
+  if (users?.problem !== undefined) {
+    warnings.push(`${users.problem}: an install may take ${name} from elsewhere, and this looked at ${asked}. To look at another registry, pass --registry <url>`);
+  } else if (users && !isAsked && normalizeBase(users.base) !== normalizeBase(NPMJS)) {
+    warnings.push(`your npm settings take ${name} from ${clean(new URL(users.base).host, 90)}, and this looked at npmjs: --registry <url> asks yours`);
+  }
   const pkg: LockedPackage = {
     name,
     version,
@@ -159,7 +186,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   // The lockfile is only read, never fetched from: a tampered URL there is not requested.
   const own = opts.registries ?? (opts.registry === undefined ? [] : [opts.registry]);
   const lock = opts.lockfile
-    ? await lockfileView(opts.lockfile, id, own, opts.env ?? process.env, warnings, opts.http)
+    ? await lockfileView(opts.lockfile, id, own, env, warnings, opts.http)
     : undefined;
   if (lock?.pkg) {
     Object.assign(pkg, { paths: lock.pkg.paths, dev: lock.pkg.dev, optional: lock.pkg.optional });
@@ -169,16 +196,21 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const http = opts.http && { http: opts.http };
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...(opts.content === false && { content: false }), ...http };
   // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
-  const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
+  // Without a URL there, a registry from the user's settings is not one that the lockfile names.
+  const isLocked = lock?.pkg?.resolved === undefined ? isOfSettings : !lock.signals.some(isUrlSignal);
+  const locked = lock?.pkg && isLocked ? lock.pkg : pkg;
+  // With a lockfile, those that a scan of it knows.
+  const privateScopes = lock?.privateScopes ?? (users?.isForScope ? [scopeOf(name) as string] : []);
   const [fromOsv, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
-    checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
+    checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes, ...http }),
   ]);
+  if (found.facts === 'no-access' && isOfSettings) throw refused(name, base);
   const raw = typeof found.facts === 'object' ? found.facts : undefined;
   // Asked when a scan of this lockfile would ask, and warned about when it would warn.
   const rules = {
-    privateScopes: lock?.privateScopes ?? [],
+    privateScopes,
     privateDefault: (lock?.privateDefault ?? false) || base !== NPMJS,
     known: () => raw !== undefined && raw.neverPublished !== 'package',
   };
@@ -186,6 +218,14 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const npmjs = askableAtNpmjs(isAskable ? [lock?.pkg ?? pkg] : [], rules);
   const npm = await queryNpmMalware(npmjs.ask, opts.http);
   const listed = addNpmMalware(fromOsv, npm);
+  if (lock?.hasMirror && isAskable) {
+    const published = await checkPublishedHashes(lock.entries, {
+      cacheDir: opts.cacheDir, isPublic: (e) => isNamedByNpmjs(e) || isFromNpmjs(e, rules), ...http,
+    });
+    warnings.push(...published.warnings);
+    const { signals } = lock;
+    signals.push(...(published.signals.get(id) ?? []).filter((s) => !signals.some((b) => b.code === s.code)));
+  }
   // As a scan does, after both malware sources.
   const { osv, warnings: placeholders } =
     opts.content === false || opts.offline || lock?.signals.some(isUrlSignal)
@@ -304,6 +344,13 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   };
 }
 
+function refused(name: string, base: string): ServiceError {
+  return new ServiceError(
+    `${clean(new URL(base).host, 90)}, the registry in your npm settings, refused access to ${name}: deepwatch sends no credentials. ` +
+      `If the package is from npmjs, pass --registry ${NPMJS}`,
+  );
+}
+
 /** The host of an http(s) URL; npmjs has several names. */
 function hostOf(url: string): string | undefined {
   const parsed = webUrl(url);
@@ -311,15 +358,15 @@ function hostOf(url: string): string | undefined {
   return NPMJS_HOST.test(parsed.host) ? new URL(NPMJS).host : parsed.host;
 }
 
-/** `name@version` with an exact version; anything else is an InputError. */
-export function parseSpec(spec: string): { name: string; version: string } {
-  const parts = splitNameSpec(spec.trim());
-  const usage = `inspect takes one package as name@version, e.g. lodash@4.17.21, got "${clean(spec, 80)}"`;
-  if (!parts) throw new InputError(usage);
-  const { name, spec: version } = parts;
-  const validName = /^(@[a-z0-9][\w.~-]*\/)?[a-z0-9_.~-][\w.~-]*$/i.test(name);
+/** `name@version` with an exact version, or `name` and `name@latest`, which have none; anything else is an InputError. */
+export function parseSpec(spec: string): { name: string; version?: string } {
+  const text = spec.trim();
+  const usage = `inspect takes one package as name@version, e.g. lodash@4.17.21, or its name for the latest version, got "${clean(spec, 80)}"`;
+  const { name, spec: version } = splitNameSpec(text) ?? { name: text, spec: 'latest' };
+  const validName = /^(@[a-z0-9][\w.~-]*\/)?[a-z0-9_~-][\w.~-]*$/i.test(name);
   const exactVersion = /^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$/.test(version);
-  if (!validName || !exactVersion) throw new InputError(usage);
+  if (!validName || (!exactVersion && version !== 'latest')) throw new InputError(usage);
+  if (!exactVersion) return { name };
   return { name, version };
 }
 
@@ -350,19 +397,22 @@ async function lockfileView(
   } catch (err) {
     throw new InputError(`cannot read ${path}: ${(err as Error).message}`);
   }
-  const read = parseLockfile(path, text);
+  const read = await withConfigDependencies(path, parseLockfile(path, text));
   warnings.push(...read.warnings);
   const config = await allowedRegistries(path, read, registries, env);
   warnings.push(...config.warnings);
   const manifest = await manifestDeps(path, warnings, read.folders);
+  warnings.push(...(await committedModules(path, read, manifest.workspaces)));
   const { specs, direct, own } = projectDeps(read, manifest);
-  const parsed = onRegistries(read, specs, config.registries);
+  const parsed = onRegistries(read, specs, config.registries, config.rules);
   // Also by what the lockfile calls it: its URL then installs something else, or another version.
   const isCalled = (e: Entry) => e.called !== undefined && `${e.called.name}@${e.called.version}` === id;
   const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id || isCalled(e));
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   const several = copiesWarning(entries);
   if (several !== undefined) warnings.push(several);
+  const others = otherCopiesWarning(entries);
+  if (others !== undefined) warnings.push(others);
   const called = calledWarning(entries);
   if (called !== undefined) warnings.push(called);
   const signals = lockfileSignals(parsed.entries, specs, config.registries, direct, config.rules, own);
@@ -381,6 +431,7 @@ async function lockfileView(
     direct: new Set([...parsed.directNames, ...manifest.names]),
     privateScopes: config.privateScopes,
     privateDefault: config.privateDefault,
+    hasMirror: config.hasMirror,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
     signals: [
       ...[...ids].flatMap((one) => signals.get(one) ?? []),

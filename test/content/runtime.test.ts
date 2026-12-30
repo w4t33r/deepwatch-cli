@@ -19,6 +19,22 @@ const codes = (current: Contents, previous?: Contents) =>
   analyzeContents(current, previous, { hasInstallScript: false }).map((s) => `${s.code} +${s.points}`);
 
 describe('runtimeHits', () => {
+  it('searches the previous version once, not for each file that may run', () => {
+    // Each new file does what the last old one did, so every search would go through all of them.
+    const does = `eval(atob('YQ=='))\nconst u = ['exam', 'ple.dev'].join('')`;
+    const version = (v: string, code: (i: number) => string) => {
+      const files: Record<string, string> = { 'package.json': PKG, 'index.js': 'require(process.argv[2])' };
+      for (let i = 0; i < 5000; i++) files[`data/f${i}`] = code(i);
+      return contents(v, files);
+    };
+    const old = version('1.0.0', (i) => (i === 4999 ? does : `a(${i})`));
+    const now = version('1.0.1', (i) => `${does}\nb(${i})`);
+    const start = cpuTime();
+    assert.deepEqual(runtimeHits(now, old), []);
+    assert.ok(cpuTime() - start < 5000, `${cpuTime() - start} ms`);
+    assert.deepEqual(runtimeHits(now, version('1.0.0', (i) => `a(${i})`)).map((h) => h.kind).sort(), ['decoded-code', 'hidden-name']);
+  });
+
   it('looks up thousands of addresses without a search for each', () => {
     const version = (v: string, code: (i: number) => string) =>
       contents(v, { 'package.json': PKG, ...Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`f${i}.js`, code(i)])) });

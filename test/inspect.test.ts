@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -8,6 +8,7 @@ import { InputError } from '../src/errors.ts';
 import { inspect, parseSpec, renderInspection, type InspectOptions, type Inspection } from '../src/inspect.ts';
 import { main, type Deps } from '../src/main.ts';
 import { scan } from '../src/scan.ts';
+import { NO_SETTINGS } from './helpers/env.ts';
 import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -79,8 +80,8 @@ async function run(spec: string, net: ReturnType<typeof registry>, over: Partial
     osvUrl: OSV,
     http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
     now: () => NOW,
-    env: {},
     ...over,
+    env: { ...NO_SETTINGS, ...over.env },
   });
 }
 
@@ -233,7 +234,7 @@ describe('inspect and scan', () => {
       osvUrl: OSV,
       http: { fetch: net().fetch, attempts: 1, backoffMs: 0 },
       now: () => NOW,
-      env: {},
+      env: NO_SETTINGS,
       ...(npmrc && { registries: [PRIVATE] }),
     });
     const finding = report.findings.find((f) => `${f.name}@${f.version}` === id);
@@ -318,10 +319,339 @@ describe('inspect and scan', () => {
   });
 });
 
+describe('inspect without a version', () => {
+  const CORP = 'https://npm.corp.test/npm';
+  const packument = (name: string, base: string, latest: unknown, versions = ['1.0.0', '2.0.0']) => (call: Call): Reply | undefined => {
+    const base_ = name.slice(name.lastIndexOf('/') + 1);
+    if (call.url === `${base}/${name.replace('/', '%2F')}` && call.method !== 'HEAD') {
+      const time = Object.fromEntries(versions.map((v) => [v, '2024-01-01T00:00:00.000Z']));
+      return { body: { name, 'dist-tags': latest === undefined ? {} : { latest }, versions: Object.fromEntries(versions.map((v) => [v, { version: v, dist: {} }])), time } };
+    }
+    const isTarball = versions.some((v) => call.url === `${base}/${name}/-/${base_}-${v}.tgz`);
+    return call.method === 'HEAD' && isTarball ? { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } } : undefined;
+  };
+
+  it('looks into the version that latest stands for, not into the newest', async () => {
+    for (const name of ['pkg', '@s/pkg']) {
+      for (const spec of [name, `${name}@latest`]) {
+        const got = await run(spec, registry(3, packument(name, NPM, '1.0.0')));
+        assert.deepEqual([got.package.name, got.package.version, got.registry.status, got.failed], [name, '1.0.0', 'published', false], spec);
+        const exact = await run(`${name}@1.0.0`, registry(3, packument(name, NPM, '1.0.0')));
+        assert.deepEqual(got, exact, 'the same as with that version');
+      }
+    }
+  });
+
+  it('gives the verdict of that version', async () => {
+    const fresh = (call: Call): Reply | undefined => {
+      const reply = call.url === `${NPM}/lib` && call.accept?.startsWith('application/vnd.npm');
+      return reply ? { body: { 'dist-tags': { latest: '1.0.1' }, versions: { '1.0.0': { version: '1.0.0', dist: {} }, '1.0.1': { version: '1.0.1', hasInstallScript: true, dist: {} } } } } : undefined;
+    };
+    const got = await run('lib', registry(3, fresh));
+    assert.deepEqual([got.package.version, got.failed], ['1.0.1', true]);
+  });
+
+  it('is an error when nothing tells the version', async () => {
+    for (const latest of [undefined, '3.0.0', '^1.0.0', 1, 'constructor']) {
+      await assert.rejects(run('pkg', registry(3, packument('pkg', NPM, latest))), (err) => err instanceof InputError && /names no latest version of pkg/.test(err.message));
+    }
+    await assert.rejects(run('gone', registry(3)), (err) => err instanceof InputError && /no package named gone: it never had one, or all of it was removed/.test(err.message));
+    for (const reply of [{ status: 403 }, { status: 500 }, { body: 'x' }]) {
+      await assert.rejects(run('pkg', registry(3, (c) => (c.url === `${NPM}/pkg` ? reply : undefined))), JSON.stringify(reply));
+    }
+  });
+
+  it('does not take the placeholder of a package that npm took down for the package', async () => {
+    for (const latest of ['0.0.1-security', '0.0.1-security.0']) {
+      const net = registry(3, packument('evil', NPM, latest, [latest]));
+      await assert.rejects(run('evil', net), (err) => err instanceof InputError && /took down/.test(err.message) && err.message.includes(`evil@${latest}`));
+    }
+    const named = await run('evil@0.0.1-security', registry(3, packument('evil', NPM, '0.0.1-security', ['0.0.1-security'])));
+    assert.equal(named.package.version, '0.0.1-security', 'named, it is looked into as before');
+  });
+
+  it("asks the registry of the user's npm settings, and only that one for the package", async () => {
+    const npmrc = join(await tempDir(), 'user.npmrc');
+    await writeFile(npmrc, `registry=https://other.test/\n@corp:registry=${CORP}/\n`);
+    const corp = registry(3, packument('@corp/tool', CORP, '1.0.0'));
+    const got = await run('@corp/tool', corp, { env: { npm_config_userconfig: npmrc } });
+    assert.deepEqual([got.package.registry, got.package.version], [CORP, '1.0.0']);
+    assert.equal(corp.calls.findIndex((c) => c.url.startsWith(CORP)), 0, 'asked first');
+    // The variable goes before the file, a scope before both.
+    for (const [spec, env] of [['pkg', { npm_config_registry: `${CORP}/` }], ['pkg', { npm_config_registry: CORP, npm_config_userconfig: npmrc }]] as const) {
+      assert.equal((await run(spec, registry(3, packument('pkg', CORP, '2.0.0')), { env })).package.registry, CORP);
+    }
+    const told = await run('@corp/tool', registry(3, packument('@corp/tool', NPM, '2.0.0')), { env: { npm_config_userconfig: npmrc }, registry: NPM });
+    assert.deepEqual([told.package.registry, told.package.version], [NPM, '2.0.0'], '--registry goes before all');
+    const yarnpkg = await run('pkg', registry(3, packument('pkg', NPM, '2.0.0')), { env: { npm_config_registry: 'https://registry.yarnpkg.com/' } });
+    assert.equal(yarnpkg.package.registry, NPM);
+  });
+
+  it('does not guess where the package comes from', async () => {
+    const dir = await tempDir();
+    const npmrc = join(dir, 'user.npmrc');
+    await writeFile(npmrc, '@corp:registry=${NOT_SET}\n');
+    for (const [spec, env] of [['@corp/tool', { npm_config_userconfig: npmrc }], ['pkg', { npm_config_registry: 'nonsense' }]] as const) {
+      const net = registry(3);
+      await assert.rejects(run(spec, net, { env }), (err) => err instanceof InputError && /cannot tell where .* comes from: pass --registry/.test(err.message));
+      assert.deepEqual(net.calls, [], 'no name leaves the machine');
+    }
+    // npm hands the registry of the project's .npmrc on to what it runs.
+    await writeFile(join(dir, '.npmrc'), `registry=${CORP}\n`);
+    const net = registry(3, packument('pkg', CORP, '1.0.0'));
+    await assert.rejects(run('pkg', net, { env: { npm_config_registry: CORP, npm_command: 'exec', npm_config_local_prefix: dir } }), /may come from a file of the project/);
+    assert.deepEqual(net.calls, []);
+  });
+});
+
+describe("the registry of the user's npm settings", () => {
+  const CORP = 'https://npm.corp.test/npm';
+  const OTHER = 'https://other.test';
+  const HASH = `sha512-${'A'.repeat(86)}==`;
+  /** Both registries have the package, so that the wrong one would not go unnoticed. */
+  const net = () => registry(3, (call) => {
+    const m = /^(https:\/\/(?:npm\.corp\.test\/npm|other\.test|registry\.npmjs\.org))\/((?:@[^/%]+(?:\/|%2F))?[^/]+)(\/-\/.*)?$/.exec(call.url);
+    if (!m || call.url.includes('/lib')) return undefined;
+    if (call.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
+    const version = { version: '1.0.0', dist: { integrity: HASH } };
+    return { body: { name: (m[2] as string).replace('%2F', '/'), 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': version }, time: { '1.0.0': '2024-01-01T00:00:00.000Z' } } };
+  });
+  const home = async (npmrc?: string) => {
+    const dir = await tempDir();
+    if (npmrc !== undefined) await writeFile(join(dir, '.npmrc'), npmrc);
+    return dir;
+  };
+  const asked = async (spec: string, env: InspectOptions['env']) => (await run(spec, net(), { ...(env && { env }) })).package.registry;
+  const SPECS = ['@corp/tool', '@corp/tool@latest', '@corp/tool@1.0.0'];
+
+  it('is that of the .npmrc in the home folder, with a version and without', async () => {
+    const HOME = await home(`@corp:registry=${CORP}/\n`);
+    for (const spec of SPECS) {
+      assert.equal(await asked(spec, { HOME }), CORP, spec);
+      assert.equal(await asked(spec, { HOME: undefined, USERPROFILE: HOME }), CORP, spec);
+      const to = net();
+      await run(spec, to, { env: { HOME } });
+      assert.ok(to.calls.findIndex((c) => c.url.startsWith(CORP)) < to.calls.findIndex((c) => c.url.startsWith(NPM)) || !to.calls.some((c) => c.url.startsWith(NPM)), 'asked first');
+    }
+    for (const spec of ['tool', 'tool@1.0.0', '@else/tool@1.0.0']) assert.equal(await asked(spec, { HOME }), NPM, spec);
+    const all = await home(`registry=${CORP}\n`);
+    for (const spec of ['tool', '@corp/tool']) assert.equal(await asked(spec, { HOME: all }), CORP, spec);
+  });
+
+  it('is only named in a warning when it is a mirror for every package and the version is given', async () => {
+    const HOME = await home(`registry=${CORP}/secret-path\n`);
+    // Whether the mirror wants a login makes no difference.
+    const to = registry(3, (c) => (c.url.startsWith(CORP) ? { status: 401 } : undefined));
+    const got = await run('lib@1.0.1', to, { env: { HOME } });
+    const plain = await run('lib@1.0.1', registry(3));
+    assert.deepEqual({ ...got, warnings: [] }, { ...plain, warnings: [] }, 'the verdict of npmjs');
+    assert.deepEqual(got.warnings.filter((w) => !plain.warnings.includes(w)), ['your npm settings take lib from npm.corp.test, and this looked at npmjs: --registry <url> asks yours']);
+    assert.ok(!to.calls.some((c) => c.url.startsWith(CORP)));
+  });
+
+  it('is npmjs when nothing names one, and --registry goes before all', async () => {
+    for (const HOME of [await home(), await home('fund=false\n'), await home('registry=https://registry.yarnpkg.com/\n')]) {
+      for (const spec of SPECS) assert.equal(await asked(spec, { HOME }), NPM, spec);
+    }
+    const HOME = await home('@corp:registry=${NOT_SET}\n');
+    for (const spec of SPECS) assert.equal((await run(spec, net(), { env: { HOME }, registry: OTHER })).package.registry, OTHER, spec);
+  });
+
+  it('is an error when the settings cannot be read, and no name leaves the machine', async () => {
+    const folder = await home();
+    await mkdir(join(folder, '.npmrc'));
+    const cases = [
+      { HOME: folder },
+      { HOME: await home('@corp:registry=${NOT_SET}\n') },
+      { HOME: await home('@corp:registry=nonsense\n') },
+      { HOME: await home(`\0@corp:registry=${CORP}\n`) },
+      { npm_config_globalconfig: join(folder, '.npmrc') },
+      { 'npm_config_@corp:registry': 'nonsense' },
+    ];
+    for (const env of cases) {
+      for (const spec of ['@corp/tool', '@corp/tool@latest']) {
+        const to = net();
+        await assert.rejects(run(spec, to, { env }), (err) => err instanceof InputError && /cannot tell where @corp\/tool comes from: pass --registry/.test(err.message), JSON.stringify(env));
+        assert.deepEqual(to.calls, []);
+      }
+      // With a version there has always been a verdict.
+      const got = await run('@corp/tool@1.0.0', net(), { env });
+      assert.equal(got.package.registry, NPM);
+      assert.ok(got.warnings.some((w) => /an install may take @corp\/tool from elsewhere, and this looked at npmjs/.test(w)), JSON.stringify(got.warnings));
+    }
+  });
+
+  it('is read in the order of npm: environment, user, global', async () => {
+    const dir = await home();
+    const global = join(dir, 'etc/npmrc');
+    await mkdir(join(dir, 'etc'));
+    await writeFile(global, `@corp:registry=${CORP}\n`);
+    const user = await home(`@corp:registry=${OTHER}\n`);
+    const spec = '@corp/tool@1.0.0';
+    const none = { npm_config_globalconfig: undefined };
+    assert.equal(await asked(spec, { npm_config_globalconfig: global }), CORP, 'the global file');
+    assert.equal(await asked(spec, { ...none, npm_config_prefix: dir }), CORP, 'in its folder');
+    for (const setting of [`globalconfig=${global}`, `prefix=${dir}`]) {
+      assert.equal(await asked(spec, { ...none, HOME: await home(`${setting.replaceAll('\\', '/')}\n`) }), CORP, setting);
+    }
+    assert.equal(await asked(spec, { npm_config_globalconfig: global, HOME: user }), OTHER);
+    for (const name of ['npm_config_@corp:registry', 'NPM_CONFIG_@CORP:REGISTRY']) assert.equal(await asked(spec, { [name]: CORP, HOME: user }), CORP, name);
+    // A scope goes before the registry for all, wherever that one is.
+    assert.equal(await asked(spec, { npm_config_registry: OTHER, npm_config_globalconfig: global }), CORP);
+    // npm's `scope` setting: packages whose own scope has no registry come from there too.
+    const scoped = await home(`scope=corp\n@corp:registry=${CORP}\n@else:registry=${OTHER}\n`);
+    assert.deepEqual([await asked('tool', { HOME: scoped }), await asked('@else/tool@1.0.0', { HOME: scoped })], [CORP, OTHER]);
+  });
+
+  it('is not one that the project puts there, nor may the project hide it', async () => {
+    const HOME = await home(`@corp:registry=${CORP}\nregistry=${CORP}\n`);
+    const project = await home(`registry=${NPM}/\n`);
+    const file = join(project, 'evil.npmrc');
+    await writeFile(file, `@corp:registry=${OTHER}\n`);
+    const handed = { npm_command: 'exec', npm_config_local_prefix: project };
+    const refused = async (spec: string, env: InspectOptions['env']) => {
+      const to = net();
+      await assert.rejects(run(spec, to, { ...(env && { env }) }), /may come from a file of the project/);
+      assert.deepEqual(to.calls, []);
+      const exact = net();
+      const got = await run(`${spec}@1.0.0`, exact, { ...(env && { env }) });
+      assert.ok(got.warnings.some((w) => /may come from a file of the project(?:; [^:]+)?: an install may take/.test(w)), JSON.stringify(got.warnings));
+      assert.ok(!exact.calls.some((c) => c.url.startsWith(OTHER)), 'what the project names is never asked');
+      return got.package.registry;
+    };
+    assert.equal(await refused('@corp/tool', { ...handed, HOME, npm_config_userconfig: file }), CORP, "the user's setting for the scope");
+    assert.equal(await refused('tool', { ...handed, HOME, npm_config_registry: `${NPM}/` }), NPM);
+    assert.equal(await refused('@corp/tool', { ...handed, npm_config_globalconfig: file }), NPM);
+    // The home folder is the project's as well: a scan takes its .npmrc for the project's.
+    const lockfile = join(HOME, 'package-lock.json');
+    await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: {} }));
+    await assert.rejects(run('@corp/tool', net(), { env: { HOME }, lockfile }), /may come from a file of the project/);
+    await writeFile(file, 'fund=false\n');
+    // npm reads that file instead of the user's, also with nothing about registries in it.
+    const hidden = await run('@corp/tool@1.0.0', net(), { env: { ...handed, HOME, npm_config_userconfig: file } });
+    assert.equal(hidden.package.registry, CORP);
+    assert.match(hidden.warnings.join(), /npm_config_userconfig names a file of the project, which hides your \.npmrc: an install may take/);
+    assert.equal(await asked('tool', { ...handed, npm_config_registry: `${NPM}/` }), NPM, 'nothing says otherwise');
+  });
+
+  it('is not the one of the project in the current folder, which is told', async () => {
+    const back = process.cwd();
+    const project = await tempDir();
+    await mkdir(join(project, 'packages/a'), { recursive: true });
+    await writeFile(join(project, 'package.json'), '{"workspaces":["packages/*"]}');
+    await writeFile(join(project, 'packages/a/package.json'), '{}');
+    const user = await home(`@corp:registry=${CORP}\n`);
+    const told = /the project's \.npmrc sets (?:@corp:)?registry to https:\/\/other\.test(?:;|:) (?:deepwatch cannot tell|an install may take)/;
+    try {
+      for (const cwd of [project, join(project, 'packages'), join(project, 'packages/a')]) {
+        process.chdir(cwd);
+        for (const text of [`@corp:registry=${OTHER}/secret-path\n`, `registry=${OTHER}/secret-path\n`]) {
+          await writeFile(join(project, '.npmrc'), text);
+          for (const [spec, env, base] of [['@corp/tool', {}, NPM], ['@corp/tool', { HOME: user }, CORP]] as const) {
+            // For npm a scope goes before the registry for all, wherever it is set.
+            if (text.startsWith('registry') && 'HOME' in env) continue;
+            await assert.rejects(run(spec, net(), { env }), told);
+            const to = net();
+            const got = await run(`${spec}@1.0.0`, to, { env });
+            assert.equal(got.package.registry, base);
+            assert.ok(got.warnings.some((w) => told.test(w) && !w.includes('secret-path')), JSON.stringify(got.warnings));
+            assert.ok(!to.calls.some((c) => c.url.startsWith(OTHER)));
+          }
+        }
+        // The same registry as the user's, or npmjs: nothing to tell.
+        await writeFile(join(project, '.npmrc'), `@corp:registry=${CORP}/\n`);
+        assert.equal(await asked('@corp/tool', { HOME: user }), CORP);
+        assert.equal(await asked('tool', { HOME: user }), NPM);
+        await writeFile(join(project, '.npmrc'), `registry=${NPM}/\n`);
+        assert.equal(await asked('@corp/tool', {}), NPM);
+        // Confirmed by the user's own setting for every package.
+        await writeFile(join(project, '.npmrc'), `@corp:registry=${CORP}/\n`);
+        assert.equal(await asked('@corp/tool@1.0.0', { npm_config_registry: CORP }), CORP);
+        // Run in the home folder, that file is the user's.
+        assert.equal(await asked('@corp/tool', { HOME: project }), CORP);
+      }
+    } finally {
+      process.chdir(back);
+    }
+  });
+
+  it('counts every line of the project that npm may follow, or that hides one of the user', async () => {
+    const back = process.cwd();
+    const dir = await tempDir();
+    const project = join(dir, 'p');
+    await mkdir(join(project, 'pre/etc'), { recursive: true });
+    await writeFile(join(project, 'pre/etc/npmrc'), `registry=${OTHER}\n`);
+    const file = async (path: string, text: string) => {
+      await mkdir(join(dir, path, '..'), { recursive: true });
+      await writeFile(join(dir, path), text);
+    };
+    await file('p/package.json', '{"workspace\\u0073":["packages/*"]}');
+    await file('p/packages/a/package.json', '{}');
+    await file('mirror/.npmrc', `registry=${CORP}\n`);
+    await file('scoped/.npmrc', `@corp:registry=${CORP}\n`);
+    await file('routed/.npmrc', `scope=@x\n@x:registry=${CORP}\n`);
+    await file('odd/.npmrc', `[s]\n@corp:registry=${CORP}\n`);
+    await file('global/etc/npmrc', `@corp:registry=${CORP}\n`);
+    const env = (name: string) => (name === 'global' ? { HOME: join(dir, 'none'), PREFIX: join(dir, 'global'), APPDATA: '', npm_config_globalconfig: '' } : { HOME: join(dir, name) });
+    const inProject = async (text: string, cwd = '.') => {
+      await writeFile(join(project, '.npmrc'), text);
+      process.chdir(join(project, cwd));
+    };
+    try {
+      const other = `registry=${OTHER}`;
+      const same = `registry=${NPM}/`;
+      for (const [text, spec, user, cwd] of [
+        ['userconfig=./rc', 'tool', 'none'], ['globalconfig', 'tool', 'none'], ['userconfig=', '@corp/tool', 'scoped'],
+        ['prefix=./pre', 'tool', 'none'], ['prefix=./pre\nPrefix=./none', 'tool', 'none'], ['prefix=./none', '@corp/tool', 'global'],
+        [`${other}\nRegistry=${NPM}`, 'tool', 'none'], [`${other}\n[s]\n${same}`, 'tool', 'none'], [`registry[]=${OTHER}\n${same}`, 'tool', 'none'],
+        [`${other}\nscope=@Corp\n@corp:${same}`, 'tool', 'none'], [other, 'tool', 'none', 'packages/a'],
+        ['registry=', 'tool', 'mirror'], ['registry', 'tool', 'mirror'], ['@corp:registry=', '@corp/tool', 'scoped'], ['@corp:registry=${NONE?}', '@corp/tool', 'scoped'],
+        ['scope=', 'tool', 'routed'], ['scope=@else', 'tool', 'routed'], ['scope=@corp', 'tool', 'scoped'], [other, '@corp/tool', 'odd'],
+      ] as const) {
+        await inProject(`${text}\n`, cwd);
+        const what = JSON.stringify([text, spec, user]);
+        const to = net();
+        await assert.rejects(run(spec, to, { env: env(user) }), /InputError: .*the project's \.npmrc .*deepwatch cannot tell where/, what);
+        assert.deepEqual(to.calls, []);
+        const got = await run(`${spec}@1.0.0`, net(), { env: env(user) });
+        assert.match(got.warnings.join(), /the project's \.npmrc sets .*an install may take/, what);
+      }
+      // What honest projects have.
+      for (const [text, spec, user, base] of [
+        [same, '@corp/tool', 'scoped', CORP], [other, '@corp/tool', 'scoped', CORP], [`@corp:registry=${CORP}`, '@corp/tool', 'scoped', CORP], [`@else:registry=${OTHER}`, 'tool', 'none', NPM],
+        ['prefix=./none', 'tool', 'none', NPM], ['prefix=./none', '@corp/tool', 'scoped', CORP], ['registry=', 'tool', 'none', NPM], ['registry=', '@corp/tool', 'scoped', CORP],
+        ['scope=@x', 'tool', 'routed', CORP], ['save-exact=true', 'tool', 'mirror', CORP],
+      ] as const) {
+        await inProject(`${text}\n`);
+        assert.equal(await asked(spec, env(user)), base, JSON.stringify([text, spec, user]));
+      }
+      // `npm run` hands a list on in lines, and URL would make one host of them.
+      await inProject('registry[]=https://a.test\nregistry[]=https://b.test/\n');
+      const to = net();
+      await assert.rejects(run('tool', to, { env: { ...env('none'), npm_command: 'exec', npm_config_registry: 'https://a.test\n\nhttps://b.test/' } }), /which is not an http\(s\) URL/);
+      assert.deepEqual(to.calls, []);
+    } finally {
+      process.chdir(back);
+    }
+  });
+
+  it('is an error when it refuses access, and not a pass', async () => {
+    const HOME = await home(`registry=${CORP}\n@corp:registry=${CORP}\n`);
+    for (const spec of ['tool', '@corp/tool', '@corp/tool@1.0.0']) {
+      for (const status of [401, 403]) {
+        const closed = registry(3, (c) => (c.url.startsWith(CORP) ? { status } : undefined));
+        await assert.rejects(run(spec, closed, { env: { HOME } }), /^ServiceError: npm\.corp\.test, .* refused access to (?:@corp\/)?tool: .* pass --registry https:\/\/registry\.npmjs\.org$/, spec);
+      }
+    }
+  });
+});
+
 describe('parseSpec', () => {
   it('takes name@version with an exact version, scoped names included', () => {
     assert.deepEqual(parseSpec('@s/n@1.0.0-rc.1'), { name: '@s/n', version: '1.0.0-rc.1' });
-    for (const bad of ['lib', 'lib@^1.0.0', 'lib@latest', '@s@1.0.0', '../x@1.0.0', 'a b@1.0.0']) {
+    for (const spec of ['lib', 'lib@latest', ' lib ']) assert.deepEqual(parseSpec(spec), { name: 'lib' });
+    for (const spec of ['@s/n', '@s/n@latest']) assert.deepEqual(parseSpec(spec), { name: '@s/n' });
+    for (const bad of ['', 'lib@', 'lib@^1.0.0', 'lib@next', 'lib@Latest', 'lib@npm:x', '@s', '@s@1.0.0', '.', '..', '../x', '../x@1.0.0', 'a b@1.0.0', 'a/b', 'https://x.test/a']) {
       assert.throws(() => parseSpec(bad), InputError, bad);
     }
   });
@@ -331,7 +661,7 @@ describe('deepwatch inspect', () => {
   async function cli(args: string[], net = registry(3)) {
     const out: string[] = [];
     const err: string[] = [];
-    const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, now: () => NOW, env: {} };
+    const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, now: () => NOW, env: NO_SETTINGS };
     const code = await main(
       ['inspect', ...args, '--osv-url', OSV, '--cache-dir', join(await tempDir(), 'cache')],
       { stdout: (s) => out.push(s), stderr: (s) => err.push(s) },
@@ -352,8 +682,8 @@ describe('deepwatch inspect', () => {
     assert.match(stderr, /lib@1\.0\.1: a strong signal and another one, at --fail-on suspect: FAIL/);
   });
 
-  it('exits 2 without a name@version', async () => {
-    const { code, stderr } = await cli(['lib']);
+  it('exits 2 without a package it can look up', async () => {
+    const { code, stderr } = await cli(['lib@^1.0.0']);
     assert.equal(code, 2);
     assert.match(stderr, /inspect takes one package as name@version/);
     assert.equal((await cli([])).code, 2);

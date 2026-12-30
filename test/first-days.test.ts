@@ -6,6 +6,7 @@ import { after, describe, it } from 'node:test';
 
 import { inspect, renderInspection } from '../src/inspect.ts';
 import { scan } from '../src/scan.ts';
+import { NO_SETTINGS } from './helpers/env.ts';
 import { fakeFetch } from './helpers/fake-fetch.ts';
 import { tgz } from './helpers/tarball.ts';
 
@@ -52,7 +53,7 @@ async function judge(version: string, versions: Record<string, Version>) {
   await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { lib: version } }));
   const entry = { version, resolved: `${NPM}/lib/-/lib-${version}.tgz`, ...(versions[version]?.hook && { hasInstallScript: true }) };
   await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lib: version } }, 'node_modules/lib': entry } }));
-  const common = { lockfile, failOn: 'suspect' as const, env: {}, now: () => NOW, http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
+  const common = { lockfile, failOn: 'suspect' as const, env: NO_SETTINGS, now: () => NOW, http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
   const scanned = await scan({ ...common, cacheDir: join(dir, 'a') });
   const again = await scan({ ...common, cacheDir: join(dir, 'a') });
   const single = await inspect({ ...common, cacheDir: join(dir, 'b'), spec: `lib@${version}` });

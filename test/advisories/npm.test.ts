@@ -9,6 +9,7 @@ import type { Advisory } from '../../src/advisories/types.ts';
 import { inspect } from '../../src/inspect.ts';
 import { scan } from '../../src/scan.ts';
 import type { LockedPackage } from '../../src/types.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
 
 const NPM = 'https://registry.npmjs.org';
@@ -191,7 +192,7 @@ describe('scan and inspect with npm malware', () => {
   const common = (net: ReturnType<typeof fakeFetch>) => ({
     failOn: 'suspect' as const,
     osvUrl: OSV,
-    env: {},
+    env: NO_SETTINGS,
     now: () => new Date('2026-12-29T12:00:00Z'),
     http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
   });

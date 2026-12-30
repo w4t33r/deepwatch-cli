@@ -66,6 +66,7 @@ function parseClassic(text: string): LockfileData {
     // mirror it asks the registry for that path, so any other name may be another package.
     const isFile = resolved !== undefined && /^[^/:]+$/.test(resolved);
     const isMirrored = isFile && resolved.replace(/#[0-9a-f]*$/, '') === `${name.replace('/', '-')}-${version}.tgz`;
+    const fileHash = /#([0-9a-f]{40})$/.exec(resolved ?? '')?.[1];
     // Without a URL, the spec says where it comes from.
     const outside = specs.find((s) => !isRegistrySpec(s) && !isFolderSpec(s));
     const isPlain = isFile && /^[\w@.+~-]+(?:#[0-9a-f]*)?$/.test(resolved);
@@ -80,6 +81,7 @@ function parseClassic(text: string): LockfileData {
       optional: false,
       ...(location !== undefined && !(isMirrored && isAsked) && { resolved: location }),
       ...(integrity && { integrity }),
+      ...(isMirrored && isAsked && fileHash !== undefined && { fileHash }),
     });
   }
   return out.data();

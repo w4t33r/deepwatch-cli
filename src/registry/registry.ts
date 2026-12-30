@@ -6,7 +6,7 @@ import { TarError } from '../content/tar.ts';
 import { InputError, NotJsonError, ServiceError } from '../errors.ts';
 import { fetchBytes, fetchHead, fetchJson, shown, TooLargeError, type HttpOptions } from '../http.ts';
 import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
-import { isRemoteSpec, webUrl } from '../lockfile/spec.ts';
+import { isExactVersion, isRemoteSpec, webUrl } from '../lockfile/spec.ts';
 import { namesPackage, NPMJS_HOST } from '../lockfile/tamper.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions, isPrerelease } from '../semver.ts';
@@ -151,8 +151,11 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 9: a release is compared with a settled version after the cooldown too, when the one before hides a change. */
-const CACHE_VERSION = 9;
+/**
+ * 10: risky install commands are found behind quotes and backslashes as well (scripts.ts).
+ * 9: a release is compared with a settled version after the cooldown too, when the one before hides a change.
+ */
+const CACHE_VERSION = 10;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -983,9 +986,36 @@ export function namesRegistry(pkg: Pick<LockedPackage, 'resolved'>): boolean {
 }
 
 /** Whether the name is the one in an npmjs URL: public, even where that URL should not be there. */
-export function isNamedByNpmjs(p: LockedPackage): boolean {
+export function isNamedByNpmjs(p: Pick<LockedPackage, 'name' | 'version' | 'resolved'>): boolean {
   const url = webUrl(p.resolved ?? '');
   return url !== undefined && NPMJS_HOST.test(url.host) && namesPackage(url.pathname.slice(1), p.name, p.version, true);
+}
+
+/** The version that `latest` stands for, as an install without a version takes it. No answer is an error. */
+export async function latestVersion(name: string, base: string, http: HttpOptions = {}): Promise<string> {
+  let doc: unknown;
+  try {
+    doc = await fetchJson(`${base}/${encodeName(name)}`, { headers: { accept: CORGI } }, { timeoutMs: PACKUMENT_TIMEOUT_MS, ...http });
+  } catch (err) {
+    const status = err instanceof ServiceError ? err.status : undefined;
+    if (status === 404 || status === 410) throw new InputError(`${base} has no package named ${name}: it never had one, or all of it was removed`);
+    if (status === 401 || status === 403) throw new ServiceError(`${base} refused access to ${name}`, status);
+    throw err;
+  }
+  const tags = isObject(doc) && isObject(doc['dist-tags']) ? doc['dist-tags'] : {};
+  const versions = isObject(doc) && isObject(doc['versions']) ? doc['versions'] : {};
+  const latest = Object.hasOwn(tags, 'latest') ? tags['latest'] : undefined;
+  if (typeof latest !== 'string' || !isExactVersion(latest) || !Object.hasOwn(versions, latest)) {
+    throw new InputError(`${base} names no latest version of ${name}: name the one to look at, as ${name}@<version>`);
+  }
+  // Anyone can use that number, but either way it is not the package that was asked for.
+  if (base === NPMJS && /^0\.0\.1-security(?:\.|$)/.test(latest)) {
+    throw new InputError(
+      `the latest version of ${name} is ${latest}: npm gives this number to the empty package that it puts in the place of one it took down, ` +
+        `or under a name it keeps for itself. Do not add ${name}; to look at one version all the same, name it, as ${name}@${latest}`,
+    );
+  }
+  return latest;
 }
 
 /** Whether a registry (npmjs unless `base` says otherwise) knows the package name: 404 on the packument means no. */

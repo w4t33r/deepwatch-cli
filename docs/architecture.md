@@ -17,6 +17,7 @@ flowchart LR
   deepwatch -->|"names and versions of its own packages"| private["Private registry"]
   deepwatch -->|"downloads KEV"| kev["CISA KEV"]
   deepwatch -->|"downloads EPSS"| epss["EPSS"]
+  deepwatch -->|"only when given an address: owner, repository, file names"| github["GitHub"]
   deepwatch <-->|"verdicts, KEV and EPSS"| cache[("Cache folder of the user")]
 ```
 
@@ -47,7 +48,9 @@ flowchart TD
     intel
     lockfile
     reader
+    repository
   end
+  main --> repository
   main --> scan
   main --> inspect
   main --> output
@@ -86,17 +89,18 @@ flowchart TD
 | Component | Files in `src/` | What it does |
 | --- | --- | --- |
 | main | `cli.ts`, `main.ts` | arguments, exit codes, files written |
+| repository | `repository.ts` | a public repository on GitHub in place of a folder: the file list of one commit, and the files a check opens. `files.ts` puts it there |
 | scan | `scan.ts` | the steps of a scan, and its report |
 | inspect | `inspect.ts` | the same checks for one version |
 | output | `actions.ts`, `color.ts`, `github.ts`, `report.ts`, `sarif.ts`, `terminal.ts` | the advice, and every format it is written in |
 | judge | `allowlist.ts`, `score.ts` | rates advisories, decides what fails, applies accepted risk |
-| lockfile | `lockfile/` | one parser per format, the dependency graph, the tampering checks (`tamper.ts`), and what the project's settings change: trusted registries (`registries.ts`, `registry-files.ts`), proxy and TLS (`network.ts`), caches, stores and corepack (`storage.ts`) |
+| lockfile | `lockfile/` | one parser per format, the dependency graph, the tampering checks (`tamper.ts`), and what the project's settings change: trusted registries (`registries.ts`, `registry-files.ts`), proxy and TLS (`network.ts`), caches, stores and corepack (`storage.ts`), and a `node_modules` in git (`committed.ts`, `git-index.ts`) |
 | advisories | `advisories/` | OSV, npm's malware list, CVSS |
 | intel | `intel/` | CISA KEV and EPSS, with their cache |
-| registry | `registry/` | hijack signals from npm metadata, typosquats, dependency confusion (`confusion.ts`), who owns a GitHub Packages scope (`owner.ts`) |
+| registry | `registry/` | hijack signals from npm metadata, typosquats, dependency confusion (`confusion.ts`), who owns a GitHub Packages scope (`owner.ts`), the published hashes for an offline mirror (`published.ts`) |
 | content | `content/` | judges what the tarballs of recent versions contain, against an earlier version |
-| reader | `content/comments.ts`, `content/gyp.ts`, `content/install-code.ts`, `content/loaded.ts`, `content/modules.ts`, `content/name-only.ts`, `content/runtime.ts`, `content/tar.ts` | reads a tarball in memory, and follows the code that install hooks and imports run. No network, no verdict |
-| base | `cache-dir.ts`, `errors.ts`, `http.ts`, `pool.ts`, `semver.ts`, `text.ts`, `tiers.ts`, `types.ts`, `version.ts` | small helpers, and the strength of each signal (`tiers.ts`). They import nothing but each other. Everything may use them, so their arrows are left out |
+| reader | `content/comments.ts`, `content/gyp.ts`, `content/install-code.ts`, `content/loaded.ts`, `content/modules.ts`, `content/name-only.ts`, `content/runtime.ts`, `content/tar.ts`, `content/words.ts` | reads a tarball in memory, and follows the code that install hooks and imports run. No network, no verdict |
+| base | `cache-dir.ts`, `errors.ts`, `files.ts`, `http.ts`, `pool.ts`, `semver.ts`, `text.ts`, `tiers.ts`, `types.ts`, `version.ts` | small helpers, and the strength of each signal (`tiers.ts`). They import nothing but each other. Everything may use them, so their arrows are left out |
 
 ## The steps of a scan
 

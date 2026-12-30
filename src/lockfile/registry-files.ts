@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { InputError } from '../errors.ts';
+import { readFile } from '../files.ts';
 import { clean, withoutEnd } from '../text.ts';
 import type { Env } from '../types.ts';
 import type { Installer } from './index.ts';
@@ -126,7 +126,7 @@ export function pnpmRegistries(
   // Without these words, or an escape that could spell them, there is nothing to read: other
   // settings may use YAML that is refused here. A NUL is text in another encoding.
   const nothing = { ...NOTHING(), includes };
-  if (!/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|gitBranchLockfile|^[^\S\r\n\u2028\u2029]*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) {
+  if (!/regist|scope|url|include|pnprServer|proxy|ssl|pnpmfile|storeDir|cacheDir|lockfileDir|workspaceDir|useLockfile|gitBranchLockfile|(?<![\w-])update(?![\w-])|\$\{|^[^\S\r\n\u2028\u2029]*["']?ca(?:file)?["']?\s*:|\\|\0/im.test(text)) {
     if (!LOCKFILE_OFF.test(text)) return nothing;
     try {
       if (!isMapping(parseYaml(text, file))) throw new InputError(`${file}: the top level is not a mapping`);
@@ -150,7 +150,10 @@ export function pnpmRegistries(
     registries.push({ file, setting, url, ...more });
   };
   const get = (name: string) => (Object.hasOwn(doc, name) ? doc[name] : undefined);
+  // pnpm 10 and 11 fill in variables in names too, and `${X-registries}` is one of any name.
+  const hasVariable = (name: string) => name.includes('${');
   for (const key of Object.keys(doc)) {
+    if (hasVariable(key)) return fail('a setting has a variable in its name');
     if (SOUNDS_LIKE_REGISTRY.test(key) && !PNPM_SETTINGS.has(key) && !PNPM_HARMLESS.has(key)) {
       warnings.push(unknownSetting(file, 'the settings', key));
     }
@@ -199,6 +202,7 @@ export function pnpmRegistries(
     if (settings !== '*' && !(Array.isArray(settings) && settings.every((s) => typeof s === 'string'))) {
       return fail('"include" has a source without a list of settings');
     }
+    if (settings !== '*' && settings.some((s) => hasVariable(s as string))) return fail('"include" has a variable in the name of a setting');
     if (settings !== '*' && !settings.some((s) => [PNPM_SETTINGS, PNPM_OTHERS].some((names) => names.has((s as string).split('.')[0] as string)))) {
       if (!settings.some((s) => switchesLockfile(s as string))) continue;
       // Only good for a warning, so what cannot be read is one too.
@@ -210,10 +214,18 @@ export function pnpmRegistries(
     if (/[*?[\]{}\\]/.test(source)) return fail('"include" has a pattern for a file name');
     includes.push(source);
   }
+  const update = get('update');
+  // A mapping has settings of pnpm 11, and does nothing in 10.
+  if (update && !isMapping(update)) {
+    throw new InputError(`${file} sets update: pnpm 10 would install newer versions than the lockfile has, which deepwatch does not check. Take the setting out`);
+  }
   const hooks = ['pnpmfile', 'globalPnpmfile'].flatMap((name) => [get(name) ?? []].flat()).map(String);
+  const useLockfile = get('useLockfile');
   const folders = Object.entries(doc).flatMap(([name, value]): Array<[string, string]> =>
-    (namesFolder('pnpm', name) || namesLockfile(name) || switchesLockfile(name)) && value !== null ? [[name, String(value)]] : [],
+    (namesFolder('pnpm', name) || namesLockfile(name) || switchesLockfile(name)) && value !== null && name !== 'useLockfile' ? [[name, String(value)]] : [],
   );
+  // pnpm 10 takes whatever counts as false in JavaScript.
+  if (useLockfile !== undefined && useLockfile !== true) folders.push(['useLockfile', 'false']);
   return { registries, network: networkSettings(file, Object.entries(doc)), hooks, folders, warnings, includes };
 }
 

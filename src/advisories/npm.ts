@@ -44,7 +44,7 @@ export interface NpmjsRules {
  * The caller leaves out packages whose URL is not what it should be, but not those that
  * `isNamedByNpmjs`.
  */
-export function isFromNpmjs(p: LockedPackage, rules: NpmjsRules): boolean {
+export function isFromNpmjs(p: Pick<LockedPackage, 'name' | 'version' | 'source' | 'resolved'>, rules: NpmjsRules): boolean {
   if (p.source !== 'registry') return false;
   const scope = p.name.startsWith('@') ? p.name.slice(0, p.name.indexOf('/')).toLowerCase() : undefined;
   if (scope !== undefined && rules.privateScopes.some((s) => s.toLowerCase() === scope)) return false;

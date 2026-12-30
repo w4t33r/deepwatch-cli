@@ -4,7 +4,7 @@ import { ACTION_LABELS, actionFor, planActions, type Action } from './actions.ts
 import { allowedText, badge, percent, ratingText, signalText, summaryLine } from './report.ts';
 import type { Report } from './scan.ts';
 import type { Finding } from './score.ts';
-import { clean } from './text.ts';
+import { clean, nameOnGithub } from './text.ts';
 
 /**
  * GitHub Actions output: annotations (workflow commands) that put findings on the
@@ -47,6 +47,7 @@ export function annotations(report: Report, workspace: string, cwd: string): Ann
 
 /** The lockfile's path from the repository root, with `/`; undefined when it is outside. */
 export function repoPath(lockfile: string, workspace: string, cwd: string): string | undefined {
+  if (nameOnGithub(lockfile)) return undefined;
   const rel = relative(workspace, resolve(cwd, lockfile));
   return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? undefined : rel.split(sep).join('/');
 }

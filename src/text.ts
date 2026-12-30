@@ -63,9 +63,48 @@ export function shellQuote(arg: string): string {
   return /^[A-Za-z0-9._~:/@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
 }
 
+/**
+ * The name in the repository of a lockfile that was read from GitHub, for which a report has the
+ * page of that commit: `https://github.com/o/r/blob/<commit>/yarn.lock`. Undefined for a path.
+ */
+export function nameOnGithub(lockfile: string): { file: string; commit: string } | undefined {
+  const m = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/([0-9a-f]+)\/(.+)$/.exec(lockfile);
+  return m === null ? undefined : { commit: m[1] as string, file: decodeURIComponent(m[2] as string) };
+}
+
 /** Without these characters at the end. A pattern with `+$` tries again at each of them, everywhere in the text. */
 export function withoutEnd(text: string, chars: string): string {
   let end = text.length;
   while (end > 0 && chars.includes(text[end - 1] as string)) end--;
   return text.slice(0, end);
+}
+
+/**
+ * A name as file systems compare it that ignore case: those of Windows and macOS, where
+ * `require('./x')` finds `X.JS`. Composed and decomposed accents are one name on macOS.
+ */
+export function foldName(path: string): string {
+  if (/^[\x20-\x7e]*$/.test(path)) return path.toLowerCase();
+  // Upper case as well: some letters share only that, like the long s.
+  return path.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
+}
+
+/** What a shell drops from inside a word: quotes, backslashes with the line break they join, and the `^` of cmd. */
+const QUOTING = /\\\r?\n|[\\'"^]/g;
+/** The same where the line ends all the same: after a backslash that another one escapes, and in a comment. */
+const QUOTING_IN_LINES = /[\\'"^]/g;
+
+/** A command as it reads without its quotes: `cu"r"l` is `curl`. For rules that look for names, not for running. */
+export function withoutQuotes(command: string, joinsLines = true): string {
+  return command.replace(joinsLines ? QUOTING : QUOTING_IN_LINES, '');
+}
+
+/** Where the character at `index` of `withoutQuotes(command, joinsLines)` stands in `command`. */
+export function placeWithQuotes(command: string, index: number, joinsLines = true): number {
+  let place = index;
+  for (const m of command.matchAll(joinsLines ? QUOTING : QUOTING_IN_LINES)) {
+    if (m.index > place) break;
+    place += m[0].length;
+  }
+  return place;
 }

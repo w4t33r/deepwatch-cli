@@ -7,6 +7,9 @@
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
+| Dependency confusion | npmjs metadata | only for packages from another registry; versions that npmjs has too are remembered in `confusion.json` |
+| Published hashes | npmjs metadata | only with an [offline mirror](lockfile-checks.md#files-that-the-repository-brings) of Yarn 1 in the project; cached in `published.json` |
+| A repository on GitHub | `api.github.com`, `raw.githubusercontent.com` | only for `scan https://github.com/...`; not cached |
 | Package contents | the tarballs of versions uploaded within 30 days, and of an earlier version where there is something to compare | verdicts cached in `content.json` |
 
 The cache is `$XDG_CACHE_HOME/deepwatch` or `~/.cache/deepwatch` on Linux,

@@ -1,14 +1,18 @@
 # Options
 
+These are the options of `scan`. [`inspect`](inspect.md#inspect-a-package) has all of them but
+`--no-github`, `--verbose`, `--csv` and `--sarif`, and `--lockfile` of its own; `update` has only
+`--cache-dir`.
+
 | Option | Meaning |
 | --- | --- |
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or [signals that are enough together](hijack-signals.md#what-fails)), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
-| `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
+| `--cooldown <hours>` | a release younger than this counts as fresh, default `72`; whole hours from 1 to 720 |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry of yours that packages may come from, besides npmjs and those in your own npm settings; repeatable. One that only a file of the project names needs it ([which registries are trusted](lockfile-checks.md#which-registries-are-trusted)) |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](accepted-risk.md#accepted-risk)) |
 | `--verbose` | list every finding, with its advisories and signals |
-| `--json <file>` | full report; `-` prints it to stdout |
+| `--json <file>` | full [report](json-report.md#json-report); `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](ci.md#code-scanning)) |
 | `--offline` | KEV and EPSS from the cache only; OSV, npm's advisories and the registry are still queried |
@@ -49,9 +53,9 @@ or to override the package in. The JSON report has them as `introducedBy` (at mo
 roots of its own: there they come from the `package.json` next to the lockfile.
 
 In a terminal, a line shows what the scan is doing, and the output is colored and fits the
-window (at most 100 columns). For a script, use `--json`: this text may change. `NO_COLOR`
-turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
-logs (`FORCE_COLOR=0` turns them off).
+window (at most 100 columns). For a script, use [`--json`](json-report.md#json-report): this text
+may change. `NO_COLOR` turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal,
+as in CI logs (`FORCE_COLOR=0` turns them off).
 
 ## Lockfiles
 
@@ -70,12 +74,37 @@ npm 12 from the second. The binary `bun.lockb`
 is not read: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`
 writes `bun.lock` next to it. pnpm 7 and older (lockfileVersion 5) are not supported.
 
-The YAML of `pnpm-lock.yaml` and Yarn 2+ is read by a strict parser of the subset
-those tools write: anchors, tags, duplicate keys or odd indentation stop the scan
-with exit code `2` rather than risk a package going unread. The same goes for the JSON that
-pnpm writes in lockfileVersion 13. When the file holds two documents (pnpm itself and
-`configDependencies` first, then the project), both are scanned.
+The YAML of `pnpm-lock.yaml` and Yarn 2+ is read by a strict parser of the subset those tools
+write: anchors, tags, duplicate keys or odd indentation stop the scan with exit code `2` rather
+than risk a package going unread. The same goes for the JSON that pnpm writes in
+lockfileVersion 13. When the file holds two documents (pnpm itself and `configDependencies` first, then the
+project), both are scanned. `configDependencies` that only `pnpm-workspace.yaml` or the
+package.json names are checked as well, because pnpm 10 does not write them into the lockfile; a
+range or a tag there that the lockfile does not have is exit code `2`.
 
 A runtime that pnpm installs (Node.js, Bun or Deno, from `devEngines.runtime`) is not an npm
 package: it is listed as not checked, and flagged when the lockfile downloads it from
 anywhere but the official release of that version.
+
+### A repository on GitHub
+
+Instead of a path, `scan` takes `https://github.com/<owner>/<repo>`: the lockfile at the top of
+the default branch, as of its last commit. The result is that of a scan of a clone, or exit code
+`2`, and the settings of the repository are trusted as little. Only the packages are checked, not
+the project's own code. In the JSON report, `lockfile` is then the page of the file at that
+commit.
+
+Another branch, a folder in the repository, a private repository and other hosts need a clone. So
+does a repository that cannot be judged from here; the scan then ends with exit code `2`, never
+with a pass:
+
+- GitHub cannot list all its files;
+- a file that a check opens is a link, in a submodule or in Git LFS, or its name differs from
+  another one in case only;
+- its settings or its lockfile name a folder or a file outside of it (a usual cache in your home
+  folder, such as `~/.npm`, is fine);
+- git would write other text into a clone than GitHub has (`working-tree-encoding`, or `ident` for
+  a file that a check opens).
+
+GitHub answers about 60 questions an hour without a login, and a scan has two. deepwatch sends no
+token, so it cannot raise that.

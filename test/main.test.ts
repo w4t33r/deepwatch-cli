@@ -12,6 +12,7 @@ import { PackageCollector } from '../src/lockfile/collect.ts';
 import { DEFAULT_REGISTRIES, lockfileSignals } from '../src/lockfile/tamper.ts';
 import { main, type Deps } from '../src/main.ts';
 import type { Report } from '../src/scan.ts';
+import { NO_SETTINGS } from './helpers/env.ts';
 import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
 
 const fixture = (path: string) => fileURLToPath(new URL(`./fixtures/${path}`, import.meta.url));
@@ -78,9 +79,9 @@ async function run(args: string[], net = network(), env: Record<string, string> 
     kevUrls: [KEV],
     epssBaseUrl: EPSS,
     now: () => new Date('2026-12-20T13:00:00Z'),
-    // No npm_config_userconfig: the developer's ~/.npmrc must not change the result.
+    // The developer's ~/.npmrc must not change the result.
     // No GITHUB_ACTIONS either, even when the tests run in GitHub Actions.
-    env,
+    env: { ...NO_SETTINGS, ...env },
   };
   const withDefaults = args[0] === 'scan' || args[0] === 'update'
     ? [...args, '--cache-dir', join(await tempDir(), 'cache'), ...(args[0] === 'scan' ? ['--osv-url', OSV] : [])]
@@ -111,7 +112,7 @@ describe('deepwatch scan', () => {
       const events: string[] = [];
       const net = network((c) => (c.url.startsWith('https://down.test') ? { status: 503 } : undefined));
       const io = { stdout: () => events.push('OUT'), stderr: () => events.push('OUT'), progress: (t: string | undefined) => events.push(t ?? 'CLEAR') };
-      const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, kevUrls: [KEV], epssBaseUrl: EPSS, now: () => new Date('2026-12-20T13:00:00Z'), env: {} };
+      const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, kevUrls: [KEV], epssBaseUrl: EPSS, now: () => new Date('2026-12-20T13:00:00Z'), env: NO_SETTINGS };
       const osv = (args as readonly string[]).includes('--osv-url') ? [] : ['--osv-url', OSV];
       assert.equal(await main([...args, ...osv, '--cache-dir', join(await tempDir(), 'cache')], io, deps), code);
       const cleared = events.lastIndexOf('CLEAR');
@@ -602,6 +603,32 @@ describe('deepwatch scan', () => {
     const { code, stderr } = await run(['scan', LOCK, '--offline']);
     assert.equal(code, 2);
     assert.match(stderr, /deepwatch update/);
+  });
+
+  it('passes a Bun project with a tarball of its own, not one that nothing asks for', async () => {
+    const scan = async (asked: string, path: string) => {
+      const dir = await tempDir();
+      const hash = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
+      const dependencies = { 'left-pad': '1.3.0', loc: asked };
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'app', dependencies }));
+      await writeFile(join(dir, 'bun.lock'), JSON.stringify({
+        lockfileVersion: 1,
+        workspaces: { '': { name: 'app', dependencies } },
+        packages: { 'left-pad': ['left-pad@1.3.0', '', {}, hash], loc: [`loc@${path}`, {}, hash] },
+      }));
+      const net = network();
+      const { code, stdout, stderr } = await run(['scan', dir, '--json', '-'], net);
+      assert.ok(!net.calls.some((c) => c.url.includes('loc')), path);
+      const report = JSON.parse(stdout) as Report;
+      return { code, codes: report.findings.flatMap((f) => f.signals.map((s) => s.code)), stderr };
+    };
+    for (const [asked, path] of [['file:vendor/loc-1.0.0.tgz', 'vendor/loc-1.0.0.tgz'], ['./vendor/loc.tgz', './vendor/loc.tgz'], ['file:1.0.0/loc.tgz', '1.0.0/loc.tgz']] as const) {
+      const got = await scan(asked, path);
+      assert.deepEqual([got.code, got.codes], [0, []], `${path}: ${got.stderr}`);
+      assert.match(got.stderr, /1 package\(s\) not from the registry were not checked/, path);
+      const swapped = await scan('^1.0.0', path);
+      assert.deepEqual([swapped.code, swapped.codes], [1, ['lockfile-undeclared-url']], path);
+    }
   });
 
   it('exits 2 on a binary bun.lockb and says how to get bun.lock', async () => {

@@ -67,9 +67,9 @@ hand:
 | first versions of new packages | 1,703 | 4.2% | 1.5% |
 | with an install script | 175 | 7.4% | 4.6% |
 
-The JSON report has the level of each finding as `hijack` (`conclusive`, `suspect` or `review`,
-and `because`: the signals that decided), and each signal has its `strength`. `hijackScore` and
-`points` are still there, decide nothing and go in 0.7.0.
+The [JSON report](json-report.md#finding) has the level of each finding as `hijack` (`conclusive`,
+`suspect` or `review`, and `because`: the signals that decided), and each signal has its `strength`.
+`hijackScore` and `points` are still there, decide nothing and go in 0.7.0.
 
 **Lost provenance** fails in a release within the cooldown. CI built and published the version
 before with provenance, and this one has none: a maintainer may have published it by hand, or
@@ -148,29 +148,34 @@ the next scan downloads only what is new.
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | sufficient |
 | A new executable (ELF, Mach-O, Windows PE) not named `.js`, unless it takes the place of one that differs only in the version number in its name | weak: binary |
 
-Code run at install time is what the install hooks name (`node install.js`, `sh setup.sh`, inline
-`node -e`, another script through `npm run`), and every file of the package that this code loads
-or starts, all the way down. A package with a `binding.gyp` needs no install script: npm builds it
-with node-gyp (npm 12 only when allowed), and reading that file already runs the commands in it.
-deepwatch follows those too, unless `package.json` has `"gypfile": false`. Scripts in other
-languages (Python, Ruby, TypeScript) are searched as text. When a hook names a file that is not in
-the package or is a compiled program, or its code loads more than 2,000 files, a warning says so.
-The checks compare it with the previous version, so a package that has always downloaded its
-binary at install time (esbuild, sharp) is not flagged, while one that starts reading `~/.npmrc`
-is. A first release is judged on its own: what counts there is reading credentials, evaluating
-decoded code, editor settings and self-deletion. Each finding names the file and line. Obfuscated
-code fails `--fail-on suspect` even without an install script: it runs as soon as something loads
-the package. A sufficient signal is a strong suspicion, not proof of malware: look at the file and
+Code run at install time is the install command itself, what it names (`node install.js`,
+`sh setup.sh`, inline `node -e`, another script through `npm run`, a package in a folder of the
+package that it installs), and every file of the package that this code loads or starts, all the
+way down. HTTP client packages, DNS lookups, raw connections and programs such as `curl`, `ssh`
+and `git clone` count as using the network. A package with a `binding.gyp` needs no install
+script: npm builds it with node-gyp (npm 12 only when allowed), and reading that file already runs
+the commands in it. deepwatch follows those too, unless `package.json` has `"gypfile": false`.
+Scripts in other languages (Python, Ruby, TypeScript) are searched as text. When a hook names a
+file that is not in the package or is a compiled program, when it gives an interpreter code that
+comes from somewhere else, or when its code loads more than 2,000 files, a warning says so. The
+checks compare it with the previous version, so a package that has always downloaded its binary at
+install time (esbuild, sharp) is not flagged, while one that starts reading `~/.npmrc` is. A first
+release is judged on its own: what counts there is reading credentials, evaluating decoded code,
+editor settings and self-deletion. Each finding names the file and line. Obfuscated code fails
+`--fail-on suspect` even without an install script: it runs as soon as something loads the
+package. A sufficient signal is a strong suspicion, not proof of malware: look at the file and
 line it names, and if it is harmless, [accept it](accepted-risk.md#accepted-risk) for that
 version.
 
-npm 12 no longer runs install scripts by default, so attackers put the payload into code
-that runs on `import`. Any package may use the network, so for that code deepwatch looks
-only for what an honest release rarely starts doing, in new and changed files, and only
-counts what no code of the previous version did. Code is every `.js`, `.cjs` and `.mjs` file,
-and every file with another name that Node would run: one that `main`, `bin`, `exports` or
-`imports` names, or a `require` or `import` with a fixed name. A name put together at run time
-cannot be followed; above 2,000 files with other names, a warning says so. The list:
+npm 12 no longer runs install scripts by default, so attackers put the payload into code that runs
+on `import`. Any package may use the network, so for that code deepwatch looks only for what an
+honest release rarely starts doing, in new and changed files, and only counts what no code of the
+previous version did. Code is every `.js`, `.cjs` and `.mjs` file, and every file with another
+name that Node would run: one that `main`, `bin`, `exports` or `imports` names, or a `require` or
+`import` with a fixed name. A name put together at run time cannot always be read. deepwatch then
+looks at the files of the package that it may mean, but only for the things of the list that count
+alone (see below) and that no file of the previous version did. Above 2,000 files with other
+names, a warning says so. The list:
 
 - runs decoded or downloaded code (`eval(atob(...))`, `new Function('require', ...)`,
   `.then(eval)`, `eval(res.data)`, `Function.constructor(...)`,

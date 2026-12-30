@@ -1,23 +1,25 @@
-import { readFile } from 'node:fs/promises';
-
-import { addNpmMalware, askableAtNpmjs, queryNpmMalware } from './advisories/npm.ts';
+import { addNpmMalware, askableAtNpmjs, isFromNpmjs, queryNpmMalware } from './advisories/npm.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, isPlain, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { withoutPlaceholders } from './content/placeholder.ts';
 import { InputError } from './errors.ts';
+import { readFile } from './files.ts';
 import type { HttpOptions } from './http.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
+import { withConfigDependencies } from './lockfile/config-deps.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
+import { committedModules } from './lockfile/committed.ts';
 import { allowedRegistries } from './lockfile/registries.ts';
 import {
-  calledWarning, copiesWarning, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, onRegistries, projectDeps,
+  calledWarning, copiesWarning, otherCopiesWarning, folderWarning, isUrlSignal, lockfileSignals, manifestDeps, onRegistries, projectDeps,
 } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkScopeOwners } from './registry/owner.ts';
+import { checkPublishedHashes } from './registry/published.ts';
 import { checkRegistry, isNamedByNpmjs, settle, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
@@ -92,14 +94,15 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const now = opts.now ?? (() => new Date());
   rejectUnreadable(opts.lockfile);
   const text = await readLockfile(opts.lockfile);
-  const read = parseLockfile(opts.lockfile, text);
+  const read = await withConfigDependencies(opts.lockfile, parseLockfile(opts.lockfile, text));
   const warnings: string[] = [...read.warnings];
 
   const config = await allowedRegistries(opts.lockfile, read, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
   const manifest = await manifestDeps(opts.lockfile, warnings, read.folders);
+  warnings.push(...(await committedModules(opts.lockfile, read, manifest.workspaces)));
   const { specs, direct, own } = projectDeps(read, manifest);
-  const parsed = onRegistries(read, specs, config.registries);
+  const parsed = onRegistries(read, specs, config.registries, config.rules);
   const pkgs = parsed.packages;
   const signals = lockfileSignals(parsed.entries, specs, config.registries, direct, config.rules, own);
   const owners = await checkScopeOwners(parsed.entries, config.rules, { ...(opts.http && { http: opts.http }) });
@@ -142,6 +145,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   if (folders !== undefined) warnings.push(folders);
   const copies = copiesWarning(parsed.entries);
   if (copies !== undefined) warnings.push(copies);
+  const otherCopies = otherCopiesWarning(parsed.entries);
+  if (otherCopies !== undefined) warnings.push(otherCopies);
   const called = calledWarning(parsed.entries);
   if (called !== undefined) warnings.push(called);
 
@@ -171,6 +176,21 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const npmjs = askableAtNpmjs(registry.filter((p) => trusted(p) || isNamedByNpmjs(p)), { ...config, known });
   const npm = await queryNpmMalware(npmjs.ask, opts.http);
   const listed = addNpmMalware(fromOsv, npm);
+  if (config.hasMirror) {
+    const published = await checkPublishedHashes(parsed.entries.filter((e) => trusted(e) || isNamedByNpmjs(e)), {
+      cacheDir: opts.cacheDir,
+      // An npmjs URL is public whatever the project's settings say about the name, and the registry check asks for it too.
+      isPublic: (e) => isNamedByNpmjs(e) || isFromNpmjs(e, { ...config, known }),
+      onChecked: (done, total) => step(`Comparing hashes with npmjs: ${done} of ${total}`),
+      ...(opts.http && { http: opts.http }),
+    });
+    warnings.push(...published.warnings);
+    for (const [id, found] of published.signals) {
+      // Copies that differ have the signal already.
+      const before = signals.get(id) ?? [];
+      signals.set(id, [...before, ...found.filter((s) => !before.some((b) => b.code === s.code))]);
+    }
+  }
   // After both malware sources: either may list a placeholder.
   // Reads a tarball, like the content check: not with that turned off or --offline, not from an untrusted URL.
   const { osv, warnings: placeholders } =

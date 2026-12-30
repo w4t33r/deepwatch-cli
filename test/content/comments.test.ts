@@ -53,6 +53,10 @@ describe('comments', () => {
 
   it('stops at what may be an element of JSX, not at a comparison', () => {
     assert.deepEqual(found(`if (a < b && f() <c && 1<<2 <= d[0] <e) x() // a`), ['// a']);
+    assert.deepEqual(found('if (f() < b) x() // a\n"</p>"'), ['// a']);
+    for (const code of ['if (f() <b) x()', 'f() < b.c;', 'f() < b - 1 >c', 'f() < 5 / 2', 'f() < (b) >c']) assert.deepEqual(found(`${code} // a\n">"`), ['// a'], code);
+    for (const tag of ['<b>', '< b>', '<\tb x="1">', '<\nb/>', '</**/b>', '<//\nb>', '< >', '<\ufeffb>', '<a . b>', '<a:b {...c}>', '<b<c>>', '<\\u0061>', '<\u{20000}>'])
+      assert.deepEqual(found(`if (x) ${tag}// a\n< /b>`), [], tag);
     for (const code of ['x = <p>/*</p>', 'return <p>/*</p>', '() => <>/*</>', '{}\n<p>/*</p>', '`${<p>/*</p>}`']) assert.deepEqual(found(`${code}\ny // */`), [], code);
   });
 

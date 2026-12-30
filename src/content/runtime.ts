@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { outsideComments } from './comments.ts';
 import { executableKind, readText, unescapeText, type Contents } from './modules.ts';
-import { CODE, isCode, isOnlyTest } from './loaded.ts';
+import { CODE, isCode, isOnlyTest, loadedCode } from './loaded.ts';
 
 /**
  * Code that runs when something loads the package. npm 12 turns install scripts off, so
@@ -32,6 +32,10 @@ const rule = (source: string, flags = '') => new RegExp(source.replaceAll('~', S
 /** Kinds that one regular expression finds; the others need a look at what it matched. */
 type RuleKind = Exclude<RuntimeKind, 'new-host' | 'hidden-name'>;
 
+/** Files that hold access to git, package indexes, clouds, Docker and Kubernetes. */
+export const CREDENTIAL_FILES =
+  '\\.git-credentials\\b|\\.netrc\\b|\\.pypirc\\b|\\.azure/(?:credentials|accessTokens|msal_token)|gcloud/(?:credentials|access_tokens|application_default)|\\bapplication_default_credentials\\b|\\.docker/config\\.json|\\.kube/config\\b';
+
 const RULES: Record<RuleKind, RegExp> = {
   'decoded-code': rule(
     `\\beval~\\(~(?:atob|Buffer\\.from|String\\.fromCharCode)\\b` +
@@ -53,14 +57,16 @@ const RULES: Record<RuleKind, RegExp> = {
   ),
   secrets: rule(
     `\\.npmrc\\b|\\bNPM_TOKEN\\b|\\bNODE_AUTH_TOKEN\\b|\\bGITHUB_TOKEN\\b|\\bAWS_SECRET_ACCESS_KEY\\b|\\.aws/credentials` +
-      `|\\.ssh/|\\bid_rsa\\b|JSON\\.stringify\\(~process\\.env~\\)|\\btrufflehog\\b`,
+      `|\\.ssh/|\\bid_rsa\\b|JSON\\.stringify\\(~process\\.env~\\)|\\btrufflehog\\b|${CREDENTIAL_FILES}`,
     'i',
   ),
   // Bot and paste services, IPFS, tunnels, public chain nodes (a payload address kept in a
   // transaction), a runtime fetched to run a payload in, and bare public addresses.
   'drop-host': rule(
-    `api\\.telegram\\.org/bot|webhook\\.site|pastebin\\.com/raw|gist\\.githubusercontent\\.com|\\bipfs\\.io/ipfs|discord(?:app)?\\.com/api/webhooks` +
-      `|getsession\\.org|\\boast\\.(?:fun|live|pro|me|site)\\b|[\\w-]\\.ngrok(?:-free)?\\.(?:io|app)\\b|oven-sh/bun/releases` +
+    // Services that only collect what is sent to them, by a request or by a name lookup.
+    `\\b(?:oastify\\.com|burpcollaborator\\.net|dnslog\\.cn|webhook\\.cool|webhook-test\\.com|typedwebhook\\.tools|canarytokens\\.com|beeceptor\\.com|pipedream\\.net|interact\\.sh)\\b|` +
+      `api\\.telegram\\.org/bot|webhook\\.site|pastebin\\.com/raw|gist\\.githubusercontent\\.com|\\bipfs\\.io/ipfs|discord(?:app)?\\.com/api/webhooks` +
+      `|getsession\\.org|\\boast\\.(?:fun|live|pro|me|site|online)\\b|[\\w-]\\.ngrok(?:-free)?\\.(?:io|app)\\b|oven-sh/bun/releases` +
       `|api\\.trongrid\\.io|fullnode\\.mainnet\\.aptoslabs\\.com|bsc-dataseed|ethereum-rpc\\.publicnode\\.com|eth\\.llamarpc\\.com` +
       `|https?://(?!0\\.|10\\.|127\\.|169\\.254\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.|1\\.1\\.1\\.1|1\\.2\\.3\\.4|8\\.8\\.)\\d{1,3}(?:\\.\\d{1,3}){3}\\b`,
     'i',
@@ -107,7 +113,7 @@ const ANY_COMMAND = /^\s*(?:Bash|PowerShell|\*)\s*(?:\([^\w]*\))?\s*$/i;
 
 /** A host written right into a request: `fetch("https://x.example/...")` or `hostname: 'x.example'`. */
 const HOST = rule(
-  `(?:\\bfetch|\\bhttps?\\.(?:request|get)|\\baxios(?:\\.(?:get|post))?)~\\(~['"\`]https?://([a-z0-9.-]{1,253}\\.[a-z]{2,24})\\b` +
+  `(?:\\bfetch|\\bhttps?\\.(?:request|get)|\\b(?:axios|got|undici|superagent|needle|phin|bent|ky)(?:\\.(?:get|post|put|patch|request|stream))?)~\\(~['"\`]https?://([a-z0-9.-]{1,253}\\.[a-z]{2,24})\\b` +
     `|\\bhost(?:name)?~:~['"]([a-z0-9.-]{1,253}\\.[a-z]{2,24})['"]`,
   'gi',
 );
@@ -128,6 +134,8 @@ const NAMESPACE_HOST = /^(?:www\.)?w3\.org$/i;
 const HOST_NAME =
   /^(?:(?:https?|wss?):\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}(?:com|net|org|io|dev|app|xyz|top|site|online|info|biz|club|shop|store|live|fun|pro|icu|lat|homes|space|cloud|tech|link|click|ru|su|cn|cc|co|me|to|tk|ml|ga|cf|gg|pw|ws|la|in|fr|de|nl|eu|uk|us)(?=$|[/:?])/i;
 const IP_ADDRESS = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+/** `global['r'] = require`: what is loaded through the other name does not show. */
+const REQUIRE_ALIAS = rule(`\\b(?:global|globalThis)~\\[~(['"\`])(?!require\\1)[^'"\`\\n]{1,40}\\1~\\]~=~require\\b(?!~[.(\\[])`);
 /** What a script that starts programs has to name, and an honest one simply writes. */
 const HIDDEN_WORD = /^(?:(?:node:)?child_process|node:[a-z_]{2,20}|(?:exec|spawn|chmod)Sync|userInfo)$/;
 
@@ -155,17 +163,29 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
   const hits = new Map<RuntimeKind, RuntimeHit>();
   const code = previous ? [...previous.files].filter(([p]) => isCode(previous, p)) : [];
   const isKnown = domainsIn(code.map(([, d]) => d));
-  const known = new Map<RuleKind, boolean>();
-  // Asked only for what the new version does: most releases never get here.
-  const didBefore = (kind: RuleKind) => {
-    let found = known.get(kind);
-    if (found === undefined) known.set(kind, (found = code.some(([p, d]) => find(kind, p, readText(d)) !== undefined)));
-    return found;
+  // Asked only for what the new version does: most releases never get here. Each answer is
+  // found once, because both versions can have thousands of files.
+  const searchIn = (files: ReadonlyArray<[string, Uint8Array]>) => {
+    const known = new Map<RuleKind, boolean>();
+    return (kind: RuleKind) => {
+      let found = known.get(kind);
+      if (found === undefined) known.set(kind, (found = files.some(([p, d]) => find(kind, p, readText(d)) !== undefined)));
+      return found;
+    };
   };
+  const didBefore = searchIn(code);
   let names: Set<string> | undefined;
   const hidBefore = (name: string) => {
     names ??= new Set(code.filter(([p]) => !isOnlyTest(previous as Contents, p)).flatMap(([, d]) => [...hiddenNames(readText(d))].map((h) => h.name)));
     return names.has(name);
+  };
+  // For a file that may run: whatever file did it before, run or not.
+  const everyFile = previous ? [...previous.files] : [];
+  const wasAnywhere = searchIn(everyFile);
+  let everyName: Set<string> | undefined;
+  const hidAnywhere = (name: string) => {
+    everyName ??= new Set(everyFile.flatMap(([, d]) => [...hiddenNames(readText(d))].map((h) => h.name)));
+    return everyName.has(name);
   };
   // Settings that were there already count when only now they run something.
   const ranBefore = (file: string) => runsCommands(file, previous?.files.get(file));
@@ -174,7 +194,19 @@ export function runtimeHits(current: Contents, previous: Contents | undefined): 
 
   for (const [file, data] of changedFiles(current, previous)) {
     if (runsCommands(file, data) && !ranBefore(file) && !hits.has('editor-hook')) add('editor-hook', file, readText(data), 0);
-    if (!isCode(current, file)) continue;
+    if (!isCode(current, file)) {
+      if (!loadedCode(current).maybe.has(file)) continue;
+      const text = readText(data);
+      for (const kind of Object.keys(RULES) as RuleKind[]) {
+        if (hits.has(kind) || !ALONE.has(kind)) continue;
+        const index = find(kind, file, text);
+        if (index !== undefined && !wasAnywhere(kind)) add(kind, file, text, index);
+      }
+      if (hits.has('hidden-name') || isOnlyTest(current, file)) continue;
+      const hidden = [...hiddenNames(text)].find(({ name }) => !hidAnywhere(name));
+      if (hidden) add('hidden-name', file, text, hidden.index);
+      continue;
+    }
     const text = readText(data);
     for (const kind of Object.keys(RULES) as RuleKind[]) {
       if (hits.has(kind) || (!previous && !ALONE.has(kind))) continue;
@@ -303,6 +335,8 @@ function* hiddenNames(text: string): Generator<{ name: string; index: number }> 
     if (host !== undefined && !LOCAL_HOST.test(host) && !NAMESPACE_HOST.test(host)) yield { name: host.toLowerCase(), index: m.index };
   }
   yield* escapedNames(text);
+  const alias = REQUIRE_ALIAS.exec(text);
+  if (alias) yield { name: 'require', index: alias.index };
   for (const pattern of [JOINED, ADDED]) {
     for (const m of text.matchAll(pattern)) {
       const pieces = (m[0].match(PIECES) ?? []).map((p) => p.slice(1, -1));

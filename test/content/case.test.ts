@@ -24,7 +24,9 @@ const contents = (files: Record<string, string>): Contents => ({
   version: '1.0.1',
   files: new Map(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)])),
 });
-const installed = (files: Record<string, string>) => installCode(contents(files)).sources.map((s) => s.name).sort();
+/** The files that run at install; the command itself is a source as well. */
+const installed = (files: Record<string, string>) =>
+  installCode(contents(files)).sources.map((s) => s.name).filter((name) => !name.endsWith('(command)')).sort();
 const loaded = (files: Record<string, string>) => [...loadedCode(contents(files)).files].sort();
 const hook = (postinstall: string) => ({ scripts: { postinstall } });
 /** Reads a file with credentials, which the rules know. */
@@ -117,7 +119,7 @@ describe('a file asked for in another case', () => {
 
   it('is a build file', () => {
     const found = installCode(contents(pack({}, { 'Binding.gyp': `{'includes': ['More.gypi']}`, 'more.gypi': `{'x': '<!(node B.js)'}`, 'b.js': '' })));
-    assert.deepEqual(found.sources.map((s) => s.name), ['b.js']);
+    assert.deepEqual(found.sources.map((s) => s.name), ['more.gypi (command)', 'b.js']);
   });
 
   it('is code that the package loads', () => {
