@@ -14,6 +14,8 @@ import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
 const NOW = new Date('2026-12-20T12:00:00Z');
 const NPM = 'https://registry.npmjs.org';
 const OSV = 'https://osv.test';
+/** Whether a request went to the host of this registry. */
+const isAt = (url: string, base: string) => new URL(url).host === new URL(base).host;
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
 
 /**
@@ -323,7 +325,7 @@ describe('inspect without a version', () => {
   const CORP = 'https://npm.corp.test/npm';
   const packument = (name: string, base: string, latest: unknown, versions = ['1.0.0', '2.0.0']) => (call: Call): Reply | undefined => {
     const base_ = name.slice(name.lastIndexOf('/') + 1);
-    if (call.url === `${base}/${name.replace('/', '%2F')}` && call.method !== 'HEAD') {
+    if (call.url === `${base}/${name.replaceAll('/', '%2F')}` && call.method !== 'HEAD') {
       const time = Object.fromEntries(versions.map((v) => [v, '2024-01-01T00:00:00.000Z']));
       return { body: { name, 'dist-tags': latest === undefined ? {} : { latest }, versions: Object.fromEntries(versions.map((v) => [v, { version: v, dist: {} }])), time } };
     }
@@ -376,7 +378,7 @@ describe('inspect without a version', () => {
     const corp = registry(3, packument('@corp/tool', CORP, '1.0.0'));
     const got = await run('@corp/tool', corp, { env: { npm_config_userconfig: npmrc } });
     assert.deepEqual([got.package.registry, got.package.version], [CORP, '1.0.0']);
-    assert.equal(corp.calls.findIndex((c) => c.url.startsWith(CORP)), 0, 'asked first');
+    assert.equal(corp.calls.findIndex((c) => isAt(c.url, CORP)), 0, 'asked first');
     // The variable goes before the file, a scope before both.
     for (const [spec, env] of [['pkg', { npm_config_registry: `${CORP}/` }], ['pkg', { npm_config_registry: CORP, npm_config_userconfig: npmrc }]] as const) {
       assert.equal((await run(spec, registry(3, packument('pkg', CORP, '2.0.0')), { env })).package.registry, CORP);
@@ -414,7 +416,7 @@ describe("the registry of the user's npm settings", () => {
     if (!m || call.url.includes('/lib')) return undefined;
     if (call.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
     const version = { version: '1.0.0', dist: { integrity: HASH } };
-    return { body: { name: (m[2] as string).replace('%2F', '/'), 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': version }, time: { '1.0.0': '2024-01-01T00:00:00.000Z' } } };
+    return { body: { name: (m[2] as string).replaceAll('%2F', '/'), 'dist-tags': { latest: '1.0.0' }, versions: { '1.0.0': version }, time: { '1.0.0': '2024-01-01T00:00:00.000Z' } } };
   });
   const home = async (npmrc?: string) => {
     const dir = await tempDir();
@@ -431,7 +433,7 @@ describe("the registry of the user's npm settings", () => {
       assert.equal(await asked(spec, { HOME: undefined, USERPROFILE: HOME }), CORP, spec);
       const to = net();
       await run(spec, to, { env: { HOME } });
-      assert.ok(to.calls.findIndex((c) => c.url.startsWith(CORP)) < to.calls.findIndex((c) => c.url.startsWith(NPM)) || !to.calls.some((c) => c.url.startsWith(NPM)), 'asked first');
+      assert.ok(to.calls.findIndex((c) => isAt(c.url, CORP)) < to.calls.findIndex((c) => isAt(c.url, NPM)) || !to.calls.some((c) => isAt(c.url, NPM)), 'asked first');
     }
     for (const spec of ['tool', 'tool@1.0.0', '@else/tool@1.0.0']) assert.equal(await asked(spec, { HOME }), NPM, spec);
     const all = await home(`registry=${CORP}\n`);
@@ -441,12 +443,12 @@ describe("the registry of the user's npm settings", () => {
   it('is only named in a warning when it is a mirror for every package and the version is given', async () => {
     const HOME = await home(`registry=${CORP}/secret-path\n`);
     // Whether the mirror wants a login makes no difference.
-    const to = registry(3, (c) => (c.url.startsWith(CORP) ? { status: 401 } : undefined));
+    const to = registry(3, (c) => (isAt(c.url, CORP) ? { status: 401 } : undefined));
     const got = await run('lib@1.0.1', to, { env: { HOME } });
     const plain = await run('lib@1.0.1', registry(3));
     assert.deepEqual({ ...got, warnings: [] }, { ...plain, warnings: [] }, 'the verdict of npmjs');
     assert.deepEqual(got.warnings.filter((w) => !plain.warnings.includes(w)), ['your npm settings take lib from npm.corp.test, and this looked at npmjs: --registry <url> asks yours']);
-    assert.ok(!to.calls.some((c) => c.url.startsWith(CORP)));
+    assert.ok(!to.calls.some((c) => isAt(c.url, CORP)));
   });
 
   it('is npmjs when nothing names one, and --registry goes before all', async () => {
@@ -516,7 +518,7 @@ describe("the registry of the user's npm settings", () => {
       const exact = net();
       const got = await run(`${spec}@1.0.0`, exact, { ...(env && { env }) });
       assert.ok(got.warnings.some((w) => /may come from a file of the project(?:; [^:]+)?: an install may take/.test(w)), JSON.stringify(got.warnings));
-      assert.ok(!exact.calls.some((c) => c.url.startsWith(OTHER)), 'what the project names is never asked');
+      assert.ok(!exact.calls.some((c) => isAt(c.url, OTHER)), 'what the project names is never asked');
       return got.package.registry;
     };
     assert.equal(await refused('@corp/tool', { ...handed, HOME, npm_config_userconfig: file }), CORP, "the user's setting for the scope");
@@ -555,7 +557,7 @@ describe("the registry of the user's npm settings", () => {
             const got = await run(`${spec}@1.0.0`, to, { env });
             assert.equal(got.package.registry, base);
             assert.ok(got.warnings.some((w) => told.test(w) && !w.includes('secret-path')), JSON.stringify(got.warnings));
-            assert.ok(!to.calls.some((c) => c.url.startsWith(OTHER)));
+            assert.ok(!to.calls.some((c) => isAt(c.url, OTHER)));
           }
         }
         // The same registry as the user's, or npmjs: nothing to tell.
@@ -639,7 +641,7 @@ describe("the registry of the user's npm settings", () => {
     const HOME = await home(`registry=${CORP}\n@corp:registry=${CORP}\n`);
     for (const spec of ['tool', '@corp/tool', '@corp/tool@1.0.0']) {
       for (const status of [401, 403]) {
-        const closed = registry(3, (c) => (c.url.startsWith(CORP) ? { status } : undefined));
+        const closed = registry(3, (c) => (isAt(c.url, CORP) ? { status } : undefined));
         await assert.rejects(run(spec, closed, { env: { HOME } }), /^ServiceError: npm\.corp\.test, .* refused access to (?:@corp\/)?tool: .* pass --registry https:\/\/registry\.npmjs\.org$/, spec);
       }
     }

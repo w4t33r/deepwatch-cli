@@ -272,7 +272,7 @@ describe('allowedRegistries', () => {
     assert.deepEqual((await at('registry=${NONE-https://registry.npmjs.org/}')).warnings, [], 'npmjs unless a variable names another');
     const own = 'https://npm.corp.test/';
     const known = await at('registry=${npm_config_registry:-https://registry.npmjs.org/}', { npm_config_registry: own });
-    assert.ok(known.registries.includes(own));
+    assert.ok(known.registries.some((url) => url === own));
     await assert.rejects(config({ '.npmrc': 'registry=${NONE-https://registry.npmjs.org/}\n' }, 'npm'), /which is not set/, 'npm knows no defaults');
     // For pnpm the scope ends at the first colon.
     assert.deepEqual((await at(`@corp:x:registry=${E}`)).rules, [{ scope: '@corp', base: `${E}/`, file: '.npmrc', trust: 'none' }]);
