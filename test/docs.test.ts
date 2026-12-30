@@ -62,6 +62,53 @@ describe('links in the documentation', () => {
   });
 });
 
+/** Where a line names a version of ours to install that is not `version`, or a commit without its version. */
+function wrongPins(text: string, version: string): string[] {
+  return text.split(/\r?\n/).flatMap((line, i) => {
+    const pins = [...line.matchAll(/\bdeepwatch-cli@(\w[\w.-]*\w)/g)].map((m) => m[1] as string);
+    const commits = pins.filter((p) => /^[0-9a-f]{40}$/.test(p));
+    // `v1.2.3` counts only beside our address: other actions and packages have versions too.
+    const tags = line.includes('w4t33r/deepwatch-cli') ? [...line.matchAll(/\bv(\d+\.\d+\.\d+[\w.-]*)/g)].map((m) => m[1] as string) : [];
+    const named = [...pins.filter((p) => /^v?\d/.test(p) && !commits.includes(p)).map((p) => p.replace(/^v/, '')), ...tags];
+    const isWrong = named.some((v) => v !== version) || (commits.length > 0 && tags.length === 0);
+    return isWrong ? [`line ${i + 1}: ${line.trim()}`] : [];
+  });
+}
+
+describe('versions in the documentation', () => {
+  const { version } = JSON.parse(read('package.json')) as { version: string };
+
+  it('are the one of package.json where a reader copies them', () => {
+    const pages = PAGES.filter((p) => p === 'README.md' || p.startsWith('docs/'));
+    assert.deepEqual(pages.flatMap((p) => wrongPins(read(p), version).map((w) => `${p}, ${w}`)), []);
+    assert.ok(wrongPins(read('README.md'), '0.0.0').length > 1, 'the pins are found');
+  });
+
+  it('are found in a command, a tag and the comment beside a commit', () => {
+    const commit = 'a1'.repeat(20);
+    const right = ['npx deepwatch-cli@1.2.3 scan', '- uses: w4t33r/deepwatch-cli@v1.2.3', `- uses: w4t33r/deepwatch-cli@${commit} # v1.2.3`, 'not `deepwatch-cli@latest`', '- uses: actions/checkout@v7.0.1'];
+    assert.deepEqual(wrongPins(right.join('\n'), '1.2.3'), []);
+    const wrong = [
+      'npx deepwatch-cli@1.2.2 scan', 'npx deepwatch-cli@1.2 scan', 'npx deepwatch-cli@1.2.3-rc.1 scan', '- uses: w4t33r/deepwatch-cli@v1.2.2',
+      `- uses: w4t33r/deepwatch-cli@${commit} # v1.2.2`, `- uses: w4t33r/deepwatch-cli@${commit}`, 'git ls-remote https://github.com/w4t33r/deepwatch-cli refs/tags/v1.2.2',
+    ];
+    for (const line of wrong) assert.equal(wrongPins(line, '1.2.3').length, 1, line);
+  });
+
+  it('have a link each in the changelog, to the changes since the one before', () => {
+    const text = read('CHANGELOG.md');
+    const names = [...text.matchAll(/^## \[([^\]]+)\]/gm)].map((m) => m[1] as string);
+    const at = 'https://github.com/w4t33r/deepwatch-cli/';
+    const links = names.map((name, i) => {
+      const before = names[i + 1];
+      const to = name === 'Unreleased' ? 'HEAD' : `v${name}`;
+      return `[${name}]: ${at}${before === undefined ? `releases/tag/${to}` : `compare/v${before}...${to}`}`;
+    });
+    assert.ok(names.length > 1);
+    assert.deepEqual(text.split(/\r?\n/).filter((l) => /^\[[^\]]+\]: /.test(l)), links);
+  });
+});
+
 describe('docs/architecture.md', () => {
   const files = list('src', '.ts');
   const imports = new Map(files.map((f) => [f, [...read(`src/${f}`).matchAll(/^(?:import|export)\b[^'"=;]*'(\.[^']+)'/gm)]

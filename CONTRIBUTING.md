@@ -92,8 +92,9 @@ By contributing you agree that your work is under the [MIT license](LICENSE).
 ## Releases (maintainers)
 
 In a pull request, rename `[Unreleased]` in `CHANGELOG.md` to `[X.Y.Z] - <date>`, start a new
-empty `[Unreleased]`, set the version, and update the pinned version in `README.md`, `docs/ci.md`
-and `docs/github-action.md`:
+empty `[Unreleased]`, add the link of the section at the end of the file, set the version, and
+update the pinned version in `README.md`, `docs/ci.md` and `docs/github-action.md`
+(`test/docs.test.ts` finds a link or a version that was forgotten):
 
 ```sh
 npm version X.Y.Z --no-git-tag-version
