@@ -1,6 +1,6 @@
-import { readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve } from 'node:path';
 
+import { isOnDisk, readdir, realpath, stat } from '../files.ts';
 import { withoutEnd } from '../text.ts';
 import type { Env } from '../types.ts';
 import type { Installer } from './index.ts';
@@ -37,12 +37,14 @@ export function namesFolder(installer: Installer, setting: string): boolean {
 
 /** Whether a setting of pnpm makes it read another lockfile than the pnpm-lock.yaml of the project. */
 export function namesLockfile(setting: string): boolean {
+  // pnpm 10 takes this inner name of its own from pnpm-workspace.yaml.
+  if (setting === 'workspaceDir') return true;
   return /^(?:lockfiledir|gitbranchlockfile|mergegitbranchlockfiles)$/.test(setting.toLowerCase().replace(/[-_]/g, ''));
 }
 
 /** Settings of npm and pnpm that, turned off, leave the scanned lockfile or a part of the project out. */
 const LOCKFILE_SWITCHES: ReadonlySet<string> = new Set([
-  'package-lock', 'packageLock', 'shrinkwrap', 'lockfile', 'shared-workspace-lockfile', 'sharedWorkspaceLockfile',
+  'package-lock', 'packageLock', 'shrinkwrap', 'lockfile', 'shared-workspace-lockfile', 'sharedWorkspaceLockfile', 'useLockfile',
 ]);
 
 export function switchesLockfile(setting: string): boolean {
@@ -62,8 +64,8 @@ export function lockfileWarnings(installer: Installer, settings: readonly Folder
     if (/workspace/i.test(setting)) {
       return hasWorkspace ? [`${sets}: each package of the workspace has a lockfile of its own, scan those too`] : [];
     }
-    // `lockfile` is the newer name, and pnpm looks at it first.
-    if (setting !== 'lockfile' && settings.some((s) => s.file === file && s.setting === 'lockfile' && s.value === 'true')) return [];
+    // `lockfile` is the newer name, and pnpm looks at it first. `useLockfile`, a name of its own, wins over both.
+    if (setting !== 'lockfile' && setting !== 'useLockfile' && settings.some((s) => s.file === file && s.setting === 'lockfile' && s.value === 'true')) return [];
     return [
       `${sets}: \`pnpm install\` then takes other versions than the lockfile has, which deepwatch did not check. ` +
         'Take the setting out, and install with `pnpm install --frozen-lockfile`',
@@ -72,7 +74,7 @@ export function lockfileWarnings(installer: Installer, settings: readonly Folder
 }
 
 /** Whether a pattern is quick to compare: the list may be hostile, and some patterns take Node minutes. */
-function isSimple(pattern: string): boolean {
+export function isSimple(pattern: string): boolean {
   return pattern.length <= 200 && !/[()[\]\\]|\.\.|(?:\{.*){3}|(?:\*\*.*){3}|\*[^/]*\*[^/]*\*/s.test(pattern);
 }
 
@@ -132,7 +134,7 @@ export async function inProject(s: Pick<FolderSetting, 'value' | 'from'>, projec
       paths.push(join(home, s.value.slice(1)));
     }
     for (const path of paths) {
-      if (isOnOtherComputer(path, root)) continue;
+      if (isOnDisk() ? isOnOtherComputer(path, root) : isUsersOwn(path, home)) continue;
       const target = await realPath(path);
       if (!tops.some((top) => isWithin(top, path)) && !real.some((top) => isWithin(top, target))) continue;
       if (await holdsFiles(path)) return 'full';
@@ -140,6 +142,17 @@ export async function inProject(s: Pick<FolderSetting, 'value' | 'from'>, projec
     }
   }
   return found;
+}
+
+/** Where package managers keep their own caches in the home folder. Tools keep clones in others (`~/.jenkins/workspace`). */
+const USER_STORES = ['.npm', '.pnpm-store', '.pnpm-cache', '.yarn', '.bun', '.cache', '.local/share/pnpm'];
+
+/**
+ * Whether a folder is one of the user's own caches, for a repository that is not on this disk.
+ * Any other place outside of it is refused: a clone could be there.
+ */
+function isUsersOwn(path: string, home: string): boolean {
+  return USER_STORES.some((store) => isWithin(join(home, store), path));
 }
 
 /** Files that only keep an empty folder in a repository. */

@@ -1,4 +1,4 @@
-import { clean } from '../text.ts';
+import { clean, placeWithQuotes, withoutQuotes } from '../text.ts';
 import { bySeriousness } from '../score.ts';
 import { hijackRank, signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
@@ -6,7 +6,8 @@ import { outsideComments } from './comments.ts';
 import { installCode, readManifest, type Contents, type Source } from './install-code.ts';
 import { isCode, loadedCode } from './loaded.ts';
 import { executableKind, readText } from './modules.ts';
-import { changedFiles, disguisedFiles, isMoved, runtimeHits, type RuntimeKind } from './runtime.ts';
+import { withoutQuotedSeparators } from './words.ts';
+import { changedFiles, CREDENTIAL_FILES, disguisedFiles, isMoved, runtimeHits, type RuntimeKind } from './runtime.ts';
 
 /**
  * What a package's files do, read as text and never run. The checks compare a version
@@ -36,14 +37,18 @@ const LABELS: Record<Capability, string> = {
 /** Of what runs on import, the kinds that honest releases hardly ever start; another one needs a second kind or signal. */
 const ENOUGH_ALONE: ReadonlySet<RuntimeKind> = new Set(['decoded-code', 'drop-host', 'hidden-name', 'self-delete']);
 
-const NET_MODULES = '(?:node:)?(?:https?|http2|net|tls|dns|dgram)';
+/** Node's own modules, and the packages that are used in their place. */
+const NET_MODULES =
+  '(?:(?:node:)?(?:https?|http2|net|tls|dns|dgram)|dns/promises|node:dns/promises|axios|got|undici|superagent|needle|request|request-promise(?:-native)?|ws|node-fetch|cross-fetch|make-fetch-happen|follow-redirects|simple-get|phin|bent|ky)';
 const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> = {
   network: new RegExp(
     `require\\(\\s*['"]${NET_MODULES}['"]\\s*\\)|from\\s+['"]${NET_MODULES}['"]|import\\(\\s*['"]${NET_MODULES}['"]|\\bfetch\\s*\\(|\\bXMLHttpRequest\\b|\\bWebSocket\\b`,
   ),
   exec: /\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(/,
-  secrets:
-    /\.npmrc\b|\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_TOKEN\b|\bAWS_SECRET_ACCESS_KEY\b|\.aws\/credentials|\.ssh\/|\bid_rsa\b|JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:keys|entries|values)\(\s*process\.env\s*\)|\btrufflehog\b/i,
+  secrets: new RegExp(
+    /\.npmrc\b|\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_TOKEN\b|\bAWS_SECRET_ACCESS_KEY\b|\.aws\/credentials|\.ssh\/|\bid_rsa\b|JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:keys|entries|values)\(\s*process\.env\s*\)|\btrufflehog\b/.source + `|${CREDENTIAL_FILES}`,
+    'i',
+  ),
   // Settings that run a command when a project is opened: the worms of 2026 come back this way.
   'editor-hook': /\.claude\/settings|\bSessionStart\b|\bfolderOpen\b|\.cursor\/rules|\.vscode\/tasks\.json/,
   // As the dropper of the axios takeover did, to leave a clean package behind.
@@ -59,6 +64,40 @@ const SHELL_NETWORK = /\b(?:curl|wget|nc|ncat)\s|\/dev\/tcp\//;
  */
 const STARTED_DOWNLOADER =
   /(?:(?:['"`]|(?:[;|&(\n]|['"`\s]\/c\s)[^\S\n]{0,20})(?:sudo\s{1,20})?(?:[\w./\\:-]{0,80}[/\\])?|\\n[^\S\n]{0,20}(?:sudo\s{1,20})?)(?:curl|wget)(?:\.exe)?(?=[\s'"`])|\b(?:Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadString|DownloadFile)\b|\b(?:iwr|irm)\s{1,20}['"\\]{0,4}(?:-|\$|https?:)/i;
+/** Where a command begins in a shell script, with the folder of the program. */
+const BEGINS = '(?:^|[;|&(\\n`]|\\b(?:if|then|else|do|while|sudo|exec|time|nohup|env|command|xargs)\\s|\\b\\w{1,60}=[^\\s=]\\S{0,200}\\s)[^\\S\\n]{0,20}(?:[\\w./~-]{0,80}/)?';
+/** Looking a name up tells it to the owner of the domain. `host` and `ping` are ordinary words: only with an address or an option. */
+const LOOKUP = '(?:(?:nslookup|dig|socat|telnet)\\s|(?:host|ping)\\s{1,20}(?:-|\\S{0,200}[.$`]))';
+const SHELL_LOOKUP = new RegExp(BEGINS + LOOKUP);
+/** Programs that reach out only when they are told to: what must stand in the rest of the command, and behind that. */
+const SHELL_CLIENTS: ReadonlyArray<{ names: string; asks?: RegExp; address?: RegExp }> = [
+  { names: 'ssh|scp|sftp|ftp|tftp|lftp|aria2c', address: /[@:$`\d]|\.\w/ },
+  // Copies files on one machine as well.
+  { names: 'rsync', address: /:/ },
+  { names: 'git', asks: /\s(?:(?:clone|ls-remote|push|fetch|pull)\s|--remote[=\s])/, address: /[:$`]/ },
+  { names: 'openssl', asks: /\ss_client\b/ },
+  { names: 'getent', asks: /\sa?hosts\w*\s/, address: /[.$`]/ },
+  { names: 'resolvectl', asks: /\squery\s/, address: /[.$`]/ },
+  { names: 'systemd-resolve|drill|kdig|delv', address: /[.$`]/ },
+];
+/** Not the `&` of `2>&1`. */
+const END_OF_COMMAND = /[\n;|]|(?<![<>])&(?!>)/g;
+const CLIENT = `(${SHELL_CLIENTS.map((c) => c.names).join('|')})\\s`;
+const SHELL_CLIENT = new RegExp(BEGINS + CLIENT, 'g');
+/** Programs that start another one, which stands behind their own options. */
+const STARTER = /(?:^|[^\w-])(?:env|command|exec|time|nohup|sudo|doas|xargs|parallel|timeout|nice|ionice|setsid|stdbuf|chrt|busybox|toybox)$/;
+const WORD = /[\n;|]|(?<![<>])&(?!>)|[^\s;|&]+/g;
+const PATH = '(?:[\\w./~-]{0,80}/)?';
+const LOOKUP_HERE = new RegExp(PATH + LOOKUP, 'y');
+const CLIENT_HERE = new RegExp(PATH + CLIENT, 'y');
+/** The same started from another language: as the program, or as a command in a string. */
+const STARTED_LOOKUP = new RegExp(
+  `\\b(?:exec|spawn|execFile)(?:Sync)?\\s{0,5}\\(\\s{0,20}['"\`](?:[\\w./\\\\:-]{0,80}[/\\\\])?(?:(?:nslookup|dig|host|ping|nc|ncat|socat|telnet|ssh|scp|sftp|ftp|tftp|lftp|aria2c|systemd-resolve|drill|kdig|delv)(?:\\.exe)?(?=[\\s'"\`])` +
+    `|(?:git(?:\\.exe)?[\\s'"\`,[]{1,20}(?:clone|ls-remote)|openssl(?:\\.exe)?[\\s'"\`,[]{1,20}s_client|getent[\\s'"\`,[]{1,20}a?hosts|resolvectl[\\s'"\`,[]{1,20}query)\\b)` +
+    `|(?:['"\`]|[;|&(]\\s{0,20})(?:nslookup|dig|nc|ncat|socat|telnet)\\s{1,20}(?:-|\\$|['"\`]\\s{0,20}\\+|[\\w-]{1,100}\\.)` +
+    `|\\bcertutil\\b[^\\n]{0,80}-urlcache|\\bbitsadmin\\b[^\\n]{0,40}/transfer|/dev/tcp/`,
+  'i',
+);
 /** `new Function("return this")` is how bundlers find the global object. */
 const EVAL = /\beval\s*\(|\bnew\s+Function\s*\((?!\s*(['"`])return this\1\s*\))/;
 const DECODE = /Buffer\.from\([^)]{0,200}['"](?:base64|hex)['"]|\batob\s*\(|String\.fromCharCode\(/;
@@ -262,18 +301,32 @@ export function installCapabilities(contents: Contents): Map<Capability, Evidenc
 
 function capabilities({ name, text, shell, node }: Source): Map<Capability, Evidence> {
   const out = new Map<Capability, Evidence>();
+  // For a shell `cu"r"l` is curl. Only what the text as it stands does not show is looked for there.
+  // Both ways, since a separator in quotes ends a command only when a shell gets them (`sh -c "a; b"`).
+  const readings = new Map<string, boolean>();
+  if (shell) for (const t of new Set([text, withoutQuotedSeparators(text)])) for (const joins of [true, false]) readings.set(withoutQuotes(t, joins), joins);
+  readings.delete(text);
+  const inPlain = (find: (t: string) => number | undefined): number | undefined => {
+    for (const [reading, joins] of readings) {
+      const index = find(reading);
+      if (index !== undefined) return placeWithQuotes(text, index, joins);
+    }
+    return undefined;
+  };
   for (const [cap, rule] of Object.entries(RULES) as Array<[Capability, RegExp]>) {
-    const index = cap === 'secrets' && node ? outsideComments(rule, text) : rule.exec(text)?.index;
+    const find = (t: string) => rule.exec(t)?.index;
+    const seen = find(text);
+    const index = seen === undefined ? inPlain(find) : cap === 'secrets' && node ? outsideComments(rule, text) : seen;
     if (index !== undefined) out.set(cap, evidence(name, text, index));
   }
   if (shell) {
-    const m = SHELL_NETWORK.exec(text);
-    if (m) {
-      out.set('network', evidence(name, text, m.index));
-      out.set('exec', evidence(name, text, m.index));
+    const index = shellNetwork(text) ?? inPlain(shellNetwork);
+    if (index !== undefined) {
+      out.set('network', evidence(name, text, index));
+      out.set('exec', evidence(name, text, index));
     }
   } else if (!out.has('network')) {
-    const m = STARTED_DOWNLOADER.exec(text);
+    const m = STARTED_DOWNLOADER.exec(text) ?? STARTED_LOOKUP.exec(text);
     if (m) out.set('network', evidence(name, text, m.index));
   }
   const ev = EVAL.exec(text);
@@ -281,6 +334,65 @@ function capabilities({ name, text, shell, node }: Source): Map<Capability, Evid
   const [obfuscated] = obfuscation(name, text).values();
   if (obfuscated) out.set('obfuscated', obfuscated);
   return out;
+}
+
+/** Where a shell script reaches out first. */
+function shellNetwork(text: string): number | undefined {
+  const index = (SHELL_NETWORK.exec(text) ?? SHELL_LOOKUP.exec(text))?.index;
+  if (index !== undefined) return index;
+  const places = startedPrograms(text);
+  const lookup = places.find((place) => matchAt(LOOKUP_HERE, text, place));
+  if (lookup !== undefined) return lookup;
+  const clients = places.map((place) => matchAt(CLIENT_HERE, text, place)).filter((m) => m !== undefined);
+  return shellClient(text, [...text.matchAll(SHELL_CLIENT), ...clients].sort((a, b) => a.index - b.index));
+}
+
+function matchAt(pattern: RegExp, text: string, place: number): RegExpExecArray | undefined {
+  pattern.lastIndex = place;
+  return pattern.exec(text) ?? undefined;
+}
+
+/** Where the program may stand that another one starts: `env -i x`, `timeout 5 x`, `sudo -u a x`. Each word is looked at once. */
+function startedPrograms(text: string): number[] {
+  const out: number[] = [];
+  let isBehind = false;
+  let isAfterOption = false;
+  for (const { 0: word, index } of text.matchAll(WORD)) {
+    if (/^[\n;|&]/.test(word)) isBehind = false;
+    else if (STARTER.test(word)) {
+      isBehind = true;
+      isAfterOption = false;
+    } else if (isBehind) {
+      const isOption = word.startsWith('-');
+      if (!isOption) out.push(index);
+      // The value of an option may be a word like any other.
+      isBehind = isOption || isAfterOption || /^(?:\d|\w+=|\{\})/.test(word);
+      isAfterOption = isOption;
+    }
+  }
+  return out;
+}
+
+function shellClient(text: string, matches: readonly RegExpExecArray[]): number | undefined {
+  let end = -1;
+  // What one program was not told in a command, it is not told in the rest of it either: each looks once, however often it is named.
+  let looked = new Set<string>();
+  for (const m of matches) {
+    const from = m.index + m[0].length - 1;
+    const name = m[1] as string;
+    if (from >= end) {
+      END_OF_COMMAND.lastIndex = from;
+      end = END_OF_COMMAND.exec(text)?.index ?? text.length;
+      looked = new Set();
+    }
+    if (looked.has(name)) continue;
+    looked.add(name);
+    const { asks, address } = SHELL_CLIENTS.find((c) => c.names.split('|').includes(name)) as (typeof SHELL_CLIENTS)[number];
+    const rest = text.slice(from, end);
+    const asked = asks ? rest.search(asks) : 0;
+    if (asked !== -1 && (!address || address.test(rest.slice(asked)))) return m.index;
+  }
+  return undefined;
 }
 
 /** Each way `text` hides what it does, with where: obfuscator names, or code out of sight. */

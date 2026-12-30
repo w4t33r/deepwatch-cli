@@ -11,6 +11,7 @@ import { isEmptyPackage, withoutPlaceholders, type PlaceholderCopy } from '../..
 import { inspect } from '../../src/inspect.ts';
 import { scan } from '../../src/scan.ts';
 import type { LockedPackage } from '../../src/types.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 import { fakeFetch } from '../helpers/fake-fetch.ts';
 import { header, tar, tgz } from '../helpers/tarball.ts';
 
@@ -131,7 +132,7 @@ describe('a placeholder that is called malware', () => {
     const entry = { version, resolved: over.resolved ?? URL.replace(VERSION, version), ...(integrity !== null && { integrity }) };
     await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { fs: version } }, 'node_modules/fs': entry, ...(over.second && { 'node_modules/b/node_modules/fs': over.second }) } }));
     const common = {
-      lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'),
+      lockfile, failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: NO_SETTINGS, now: () => new Date('2026-12-20T12:00:00Z'),
       http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, ...(over.content === false && { content: false }), ...(over.offline && { offline: true }),
     };
     const report = await scan(common);
@@ -262,7 +263,7 @@ describe('a placeholder in a yarn.lock, which records no hash of the tarball', (
       if (c.url === `${NPM}/fs`) return { body: { time: { [VERSION]: '2016-08-23T17:56:58Z' }, versions: { [VERSION]: { name: 'fs', version: VERSION, dist: {} } } } };
       return c.url.endsWith('.tgz') ? { bytes: EMPTY } : { status: 404 };
     });
-    const common = { lockfile: join(dir, 'yarn.lock'), failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: {}, now: () => new Date('2026-12-20T12:00:00Z'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
+    const common = { lockfile: join(dir, 'yarn.lock'), failOn: 'suspect' as const, cacheDir: join(dir, 'cache'), env: NO_SETTINGS, now: () => new Date('2026-12-20T12:00:00Z'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
     const scanned = (await scan(common)).findings.some((f) => f.malicious);
     assert.equal((await inspect({ ...common, spec: `fs@${VERSION}` })).finding?.malicious ?? false, scanned, 'inspect and scan agree');
     return scanned ? 'malware' : 'placeholder';

@@ -33,7 +33,7 @@ export function readPnpmLockfile(text: string): LockfileData {
   if (docs.length === 0) throw new InputError('pnpm-lock.yaml is empty');
   if (docs.length > 2) throw new InputError(`pnpm-lock.yaml: expected at most two documents, found ${docs.length}`);
   const out = new PackageCollector();
-  for (const read of docs) {
+  for (const [i, read] of docs.entries()) {
     if (!isObj(read)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
     const version = String(read['lockfileVersion'] ?? '');
     // As pnpm reads it: `13abc` is no version to it.
@@ -51,6 +51,7 @@ export function readPnpmLockfile(text: string): LockfileData {
       );
     }
     collectSpecs(doc, out);
+    if (i === 0 && hasEnvDocument(text)) configDependencies(doc, out);
   }
   return out.data();
 }
@@ -105,6 +106,27 @@ function collectSpecs(doc: Obj, out: PackageCollector): void {
         out.directEntry(name, spec, node === undefined ? undefined : stripPeers(node));
       }
     }
+  }
+}
+
+/**
+ * Whether pnpm 11 reads the first document as its "env" lockfile: the file has to begin with a
+ * bare `---`, and another one ends it. Elsewhere it does not look for `configDependencies`.
+ */
+function hasEnvDocument(text: string): boolean {
+  const lines = text.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
+  const end = lines.indexOf('\n---\n', 4);
+  return lines.startsWith('---\n') && end !== -1 && documents(lines.slice(4, end)).length === 1;
+}
+
+/** Those that pnpm has in the root project of its env lockfile. */
+function configDependencies(doc: Obj, out: PackageCollector): void {
+  const root = isObj(doc['importers']) ? doc['importers']['.'] : undefined;
+  const deps = isObj(root) ? root['configDependencies'] : undefined;
+  const packages = isObj(doc['packages']) ? doc['packages'] : {};
+  for (const [name, dep] of Object.entries(isObj(deps) ? deps : {})) {
+    if (!isObj(dep) || typeof dep['specifier'] !== 'string') continue;
+    if (Object.hasOwn(packages, `${name}@${String(dep['version'])}`)) out.configDependency(name, dep['specifier']);
   }
 }
 

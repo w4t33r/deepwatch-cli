@@ -10,6 +10,7 @@ import { checkContents } from '../../src/content/check.ts';
 import type { Contents } from '../../src/content/install-code.ts';
 import { inspect } from '../../src/inspect.ts';
 import { scan, type Report } from '../../src/scan.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 import { fakeFetch, type Reply } from '../helpers/fake-fetch.ts';
 import { tgz } from '../helpers/tarball.ts';
 
@@ -72,7 +73,7 @@ after(async () => {
   for (const d of dirs) await rm(d, { recursive: true, force: true });
 });
 
-const shared = { failOn: 'suspect' as const, osvUrl: OSV, env: {}, now: () => NOW };
+const shared = { failOn: 'suspect' as const, osvUrl: OSV, env: NO_SETTINGS, now: () => NOW };
 const http = (net: ReturnType<typeof registry>) => ({ fetch: net.fetch, attempts: 1, backoffMs: 0 });
 
 /** Dependencies by package name; `''` is the project. */

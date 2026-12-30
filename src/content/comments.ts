@@ -45,6 +45,40 @@ export function withoutComments(text: string): string {
   return from === 0 ? text : [...parts, text.slice(from)].join(' ');
 }
 
+const BLANKS = /[\s\ufeff]*/y;
+const TAG_NAME = /(?:[\p{L}\p{N}\p{M}_$.:-]|\\u)+/uy;
+
+/** After blanks and comments; the end of the text for a comment without an end. */
+function afterBlanks(text: string, from: number): number {
+  for (let i = from; ; ) {
+    BLANKS.lastIndex = i;
+    BLANKS.exec(text);
+    i = BLANKS.lastIndex;
+    const end = text.startsWith('/*', i) ? text.indexOf('*/', i + 2) + 2 : text.startsWith('//', i) ? indexOf(LINE_END, text, i) : i;
+    if (end === i) return i;
+    if (end < i) return text.length;
+    i = end;
+  }
+}
+
+/**
+ * Whether an element of JSX may begin with the `<` before `from`: `>`, or a name and then what
+ * no comparison has there (`f() < b && c`, `f() < b.c;`): another name, `/`, `>`, `{` or `<`.
+ */
+function mayBeTag(text: string, from: number): boolean {
+  let i = afterBlanks(text, from);
+  if (i >= text.length || text[i] === '>') return true;
+  if (!/[\p{L}_$\\]|[\ud800-\udbff]/u.test(text[i] as string)) return false;
+  for (;;) {
+    TAG_NAME.lastIndex = i;
+    if (!TAG_NAME.test(text)) return true;
+    i = afterBlanks(text, TAG_NAME.lastIndex);
+    if (i >= text.length) return true;
+    // `<a . b>` is one name as well.
+    if (text[i] !== '.' && text[i] !== ':') return /[\p{L}_$\\/>{<]|[\ud800-\udbff]/u.test(text[i] as string);
+  }
+}
+
 /**
  * The comments of `text` in order, as `[start, end)`, up to the first place where it is
  * not certain what is one. Goes through the text once.
@@ -61,6 +95,7 @@ export function* comments(text: string): Generator<[number, number]> {
   let clear = i;
   /** For each `${` that is open: how many braces are open inside it. */
   const depths: number[] = [];
+  const lastTagEnd = text.lastIndexOf('>');
   for (;;) {
     const next = depths.length > 0 ? IN_TEMPLATE : OPENING;
     next.lastIndex = i;
@@ -85,8 +120,10 @@ export function* comments(text: string): Generator<[number, number]> {
       if (role === undefined) clear = end;
     } else if (at[0] === '<' || at[0] === '<<') {
       // Bun reads JSX in a .js file, and the text of an element can hold anything. JavaScript
-      // has no `<` where a value begins. After `)` it nearly always compares, so that one passes.
-      if (slashAt(text, start, clear) !== 'divides' && !/\)[ \t]{0,20}$/.test(text.slice(Math.max(clear, start - 21), start))) return;
+      // has no `<` where a value begins. After `)` it nearly always compares, so that one passes,
+      // unless it looks like a tag: `if (x) <b>`.
+      const isAfterParen = /\)[ \t]{0,20}$/.test(text.slice(Math.max(clear, start - 21), start));
+      if (slashAt(text, start, clear) !== 'divides' && !(isAfterParen && !(start < lastTagEnd && mayBeTag(text, start + 1)))) return;
       i = start + at[0].length;
     } else if (at[0] === '{') {
       depths.push((depths.pop() as number) + 1);

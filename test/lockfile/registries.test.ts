@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -9,6 +9,7 @@ import type { Installer } from '../../src/lockfile/index.ts';
 import { allowedRegistries, npmrcSettings, yarnrcRegistries } from '../../src/lockfile/registries.ts';
 import { DEFAULT_REGISTRIES, lockfileSignals } from '../../src/lockfile/tamper.ts';
 import type { Env } from '../../src/types.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 
 const E = 'https://npm.corp.test';
 const GITHUB = 'https://npm.pkg.github.com';
@@ -31,7 +32,7 @@ async function folder(files: Record<string, string>): Promise<string> {
 }
 /** HOME is elsewhere, so that no test sees the developer's settings. */
 const read = (dir: string, installer: Installer, extra: string[] = [], env: Env = {}, folders: string[] = []) =>
-  allowedRegistries(join(dir, LOCKS[installer]), { installer, folders }, extra, { HOME: join(dir, 'home'), ...env });
+  allowedRegistries(join(dir, LOCKS[installer]), { installer, folders }, extra, { ...NO_SETTINGS, HOME: join(dir, 'home'), ...env });
 const config = async (files: Record<string, string>, installer: Installer, extra: string[] = [], env: Env = {}) =>
   read(await folder(files), installer, extra, env);
 
@@ -196,7 +197,7 @@ describe('allowedRegistries', () => {
     assert.deepEqual(scoped.rules, [{ scope: '@corp', file: '.npmrc', trust: 'none' }]);
     for (const name of ['userconfig', 'globalconfig']) {
       await assert.rejects(config({ '.npmrc': `${name}=./other\n` }, 'npm'), new RegExp(`\\.npmrc sets ${name}, another file`));
-      assert.deepEqual((await config({ '.npmrc': `${name}=./other\n` }, 'pnpm')).warnings, [], 'pnpm does not follow it');
+      assert.deepEqual((await config({ '.npmrc': `${name}=./other\n` }, 'yarn1')).warnings, [], 'Yarn does not follow it');
       // Seen: npm reads a file `true`, or none, and in each case not the user's.
       for (const text of [name, `${name}=`, `${name}=""`, `"${name}" = ./other ; c`, `${name}[]=./other`, `[s]\n${name}=x`]) {
         await assert.rejects(config({ '.npmrc': `save-exact=true\n${text}\n` }, 'npm'), new RegExp(`sets ${name}, another file`), text);
@@ -232,6 +233,49 @@ describe('allowedRegistries', () => {
     assert.deepEqual((await at(`${many(100)}\n${many(100)}`)).warnings, []);
     const blank = await folder({ '.npmrc': 'prefix=\n', 'etc/npmrc': `registry=${E}\n` });
     await assert.rejects(read(blank, 'npm'), /sets prefix/, 'empty is the current folder');
+  });
+
+  it('looks for a prefix in the checkout of another computer', async () => {
+    const dir = await folder({ '.git/HEAD': '', 'a/g/etc/npmrc': `registry=${E}\n`, 'a/.npmrc': '', 'b/.npmrc': '' });
+    const at = async (text: string, of = 'a') => {
+      await writeFile(join(dir, of, '.npmrc'), `${text}\n`);
+      return read(join(dir, of), 'npm', [], { HOME: join(dir, 'home') });
+    };
+    for (const [text, of] of [['prefix=/app/g', 'a'], ['prefix=${CHECKOUT}/g', 'a'], ['prefix=/builds/x/repo/a/g', 'b'], ['prefix=../a/none/../g', 'b']] as const) {
+      await assert.rejects(at(text, of), /\.npmrc sets prefix, (?:which may be )?a folder (?:of the project )?with settings/, text);
+    }
+    for (const text of ['prefix=/usr/local', 'prefix=~/.npm-global', 'prefix=${HOME}/.local', 'prefix=./none/g']) assert.deepEqual((await at(text)).warnings, [], text);
+    await assert.rejects(at(`prefix=/${'x/'.repeat(200)}g`), /sets prefix to more than 100 folders/);
+  });
+
+  it('follows pnpm, which up to 9 goes from the .npmrc of a project to other files', async () => {
+    const files = { 'pre/etc/npmrc': `registry=${E}\n` };
+    const at = (text: string) => config({ ...files, '.npmrc': `save-exact=true\n${text}\n` }, 'pnpm', [], { RC: 'rc', EMPTY: '' });
+    for (const text of ['userconfig=./rc', 'globalconfig', '"user${NONE:-config}" = "${RC}"', 'global${EMPTY:-config}=rc', '${RC-userconfig}=rc', 'workspace-prefix=pre', '[s]\nuserconfig=x']) {
+      await assert.rejects(at(text), /^InputError: \.npmrc sets (?:(?:user|global)config|workspace-prefix), another file with settings; deepwatch cannot tell/, text);
+    }
+    for (const text of ['prefix=pre', 'prefix=${NONE:-pre}', 'prefix=${NONE-pre}', 'pre${NONE-fix}=pre', '"prefix" = "pre" ; c', `prefix='"pre"'`]) {
+      await assert.rejects(at(text), /sets prefix, a folder with settings/, text);
+    }
+    for (const text of ['prefix=~/.npm-global', 'prefix=./none', 'user${NONE}config=rc', 'user\\${NONE-config}=rc']) assert.deepEqual((await at(text)).warnings, [], text);
+    const inside = await folder({ 'a/.npmrc': 'userconfig=./rc\n' });
+    await assert.rejects(read(inside, 'pnpm', [], {}, ['', 'a']), /^InputError: a\/\.npmrc sets userconfig/);
+    const named = await folder({ rc: 'globalconfig=./g\n' });
+    await assert.rejects(read(named, 'pnpm', [], { npm_config_userconfig: join(named, 'rc') }), /^InputError: rc sets globalconfig/);
+  });
+
+  it('reads the defaults of variables as pnpm does, with the variable set or not', async () => {
+    const at = (text: string, env: Env = {}) => config({ '.npmrc': `${text}\n` }, 'pnpm', [], env);
+    for (const text of [`registry=\${NONE:-${E}}`, `registry=\${NONE-${E}}`, `reg\${NONE-istry}=${E}`, `registry=\${SET:-${E}}`, `reg\${SET:-istry}=${E}`]) {
+      await assert.rejects(at(text, { SET: 'https://registry.npmjs.org/' }), /every package would come from there/, text);
+    }
+    assert.deepEqual((await at('registry=${NONE-https://registry.npmjs.org/}')).warnings, [], 'npmjs unless a variable names another');
+    const own = 'https://npm.corp.test/';
+    const known = await at('registry=${npm_config_registry:-https://registry.npmjs.org/}', { npm_config_registry: own });
+    assert.ok(known.registries.some((url) => url === own));
+    await assert.rejects(config({ '.npmrc': 'registry=${NONE-https://registry.npmjs.org/}\n' }, 'npm'), /which is not set/, 'npm knows no defaults');
+    // For pnpm the scope ends at the first colon.
+    assert.deepEqual((await at(`@corp:x:registry=${E}`)).rules, [{ scope: '@corp', base: `${E}/`, file: '.npmrc', trust: 'none' }]);
   });
 
   it('reads the settings of the workspace above a pnpm lockfile, and of each package', async () => {
@@ -334,10 +378,59 @@ describe('allowedRegistries', () => {
     const user = await folder({ 'user.npmrc': `registry=${E}\n@acme:registry=${GITHUB}/\nregistry=not a url\n` });
     const env = { npm_config_userconfig: join(user, 'user.npmrc'), npm_config_registry: 'https://env.test' };
     const got = await config({ '.npmrc': `registry=${E}\n` }, 'npm', ['https://flag.test'], env);
-    assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://flag.test/', 'https://env.test/', `${E}/`, `${GITHUB}/`]);
+    assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, 'https://flag.test/', 'https://env.test/', `${E}/`]);
+    assert.deepEqual(got.rules[0], { scope: '@acme', base: `${GITHUB}/`, file: join(user, 'user.npmrc'), trust: 'confirmed' });
     assert.deepEqual([got.privateScopes, got.privateDefault], [['@acme'], true]);
     assert.match(got.warnings.join(), /user\.npmrc: registry is not an http\(s\) URL; ignored/);
     await assert.rejects(config({}, 'npm', ['ftp://x']), InputError);
+  });
+
+  it("trusts a registry of the user only by a line that npm reads", async () => {
+    const at = async (text: string, installer: Installer = 'npm') => {
+      const user = await folder({ '.npmrc': text });
+      return config({}, installer, [], { HOME: user });
+    };
+    // Measured with npm 11: it takes a byte order mark, a list, and what only looks like a section.
+    for (const text of [`registry=${E}`, `\ufeffregistry=${E}`, `registry[]=${E}`, `"registry"=${E}`, `\ufeff@x:registry=${E}`, `@x:registry[]=${E}`, `[s\nregistry=${E}`, ` [s]\nregistry=${E}`]) {
+      assert.deepEqual((await at(`${text}\n`)).registries, [...DEFAULT_REGISTRIES, `${E}/`], text);
+    }
+    for (const installer of ['npm', 'pnpm', 'yarn1'] as const) {
+      for (const text of [`[s]\nregistry=${E}`, `[s]\n@x:registry=${E}`, `Registry=${E}`, `REGISTRY=${E}`, `@x:Registry=${E}`]) {
+        const got = await at(`${text}\n`, installer);
+        assert.deepEqual([got.registries, got.rules.filter((r) => r.trust !== 'none')], [DEFAULT_REGISTRIES, []], text);
+        assert.match(got.warnings.join(), /\.npmrc: \S*registry is below a \[section\] or has capital letters, so npm does not read it; ignored$/, text);
+        assert.ok(got.privateDefault || got.privateScopes.length > 0, 'the names stay private');
+        const both = await at(`${text.split('\n').at(-1)?.toLowerCase()}\n${text}\n`, installer);
+        assert.deepEqual([both.registries, both.warnings], [[...DEFAULT_REGISTRIES, `${E}/`], []], `also in a line that npm reads: ${text}`);
+      }
+    }
+    assert.deepEqual((await at('[s]\nregistry=https://registry.npmjs.org\n')).warnings, []);
+  });
+
+  it("takes the user's setting for one scope for that scope only where everybody has packages", async () => {
+    const JSR = 'https://npm.jsr.io';
+    for (const installer of Object.keys(LOCKS) as Installer[]) {
+      for (const [text, base] of [
+        [GITHUB, `${GITHUB}/`], [`${GITHUB}/me`, `${GITHUB}/`], ['https://NPM.pkg.github.com:443/', `${GITHUB}/`], ['http://npm.pkg.github.com', 'http://npm.pkg.github.com/'],
+        ['https://npm.pkg.github.com.', 'https://npm.pkg.github.com./'], [JSR, `${JSR}/`],
+        ['https://gitlab.com/api/v4/packages/npm', 'https://gitlab.com/api/v4/packages/npm/'],
+      ] as const) {
+        const user = await folder({ npmrc: `@me:registry=${text}\n` });
+        const got = await config({}, installer, [], { npm_config_userconfig: join(user, 'npmrc') });
+        assert.deepEqual(got.registries, DEFAULT_REGISTRIES, `${installer} ${text}`);
+        assert.deepEqual(got.rules.filter((r) => r.base), [{ scope: '@me', base, file: join(user, 'npmrc'), trust: 'confirmed' }], `${installer} ${text}`);
+      }
+      // A registry of one's own, and any registry for every package, as before.
+      for (const [text, base] of [
+        [`@me:registry=${E}`, `${E}/`], [`registry=${GITHUB}`, `${GITHUB}/`], ['registry=https://gitlab.com/api/v4/packages/npm/', 'https://gitlab.com/api/v4/packages/npm/'],
+        ...['groups/7/-', 'projects/7'].map((at) => [`@me:registry=https://gitlab.com/api/v4/${at}/packages/npm/`, `https://gitlab.com/api/v4/${at}/packages/npm/`] as const),
+        ['@me:registry=https://gitlab.corp.test/api/v4/packages/npm/', 'https://gitlab.corp.test/api/v4/packages/npm/'],
+      ] as const) {
+        const user = await folder({ npmrc: `${text}\n` });
+        const got = await config({}, installer, [], { npm_config_userconfig: join(user, 'npmrc') });
+        assert.deepEqual(got.registries, [...DEFAULT_REGISTRIES, base], `${installer} ${text}`);
+      }
+    }
   });
 
   it('reads YARN_NPM_REGISTRY_SERVER for Yarn 2+ only', async () => {
@@ -376,6 +469,68 @@ describe('allowedRegistries', () => {
     const home = await folder({ '.npmrc': `registry=${E}\n`, 'project/x': '' });
     const mine = await read(join(home, 'project'), 'npm', [], { HOME: home, npm_config_userconfig: join(home, '.npmrc'), npm_config_local_prefix: home });
     assert.deepEqual(mine.registries, [...DEFAULT_REGISTRIES, `${E}/`], 'the home folder is the user');
+  });
+
+  it("takes the user's .npmrc without a variable that names it, and the global one", async () => {
+    const G = 'https://global.test';
+    const home = await folder({ '.npmrc': `@corp:registry=${E}/npm/\n//r.test/:_authToken=s3cret\n`, 'g/etc/npmrc': `@corp:registry=${G}\n`, 'other': 'fund=false\n' });
+    const app = await folder({ '.npmrc': `@corp:registry=${E}/npm/\n` });
+    const trusted = async (env: Env, installer: Installer = 'npm') => {
+      const got = await read(app, installer, [], env);
+      return [got.registries.slice(DEFAULT_REGISTRIES.length), got.privateScopes, got.privateDefault, got.warnings.length];
+    };
+    const own = `${E}/npm/`;
+    for (const installer of ['npm', 'pnpm', 'bun', 'yarn1'] as const) {
+      assert.deepEqual(await trusted({ HOME: home }, installer), [[own], ['@corp'], false, 0], installer);
+    }
+    assert.deepEqual(await trusted({}), [[], ['@corp'], false, 1], 'only the project names it');
+    assert.deepEqual(await trusted({ HOME: undefined, USERPROFILE: home }), [[own], ['@corp'], false, 0]);
+    assert.deepEqual((await trusted({ 'npm_config_@corp:registry': own }))[0], [own]);
+    assert.deepEqual((await trusted({ HOME: home, npm_config_userconfig: join(home, 'other') }))[0], [], 'npm reads the other one instead');
+    for (const env of [{ npm_config_globalconfig: join(home, 'g/etc/npmrc') }, { npm_config_globalconfig: undefined, npm_config_prefix: join(home, 'g') }]) {
+      assert.deepEqual((await trusted(env))[0], [`${G}/`]);
+      assert.deepEqual((await trusted({ ...env, HOME: home }))[0], [own, `${G}/`]);
+    }
+    // A mirror for every package: the project may name it too.
+    const all = await folder({ '.npmrc': `registry=${E}\n` });
+    const got = await config({ '.npmrc': `registry=${E}\n` }, 'npm', [], { HOME: all });
+    assert.deepEqual([got.registries.includes(`${E}/`), got.privateDefault, got.warnings], [true, true, []]);
+    // npm's `scope` setting there counts as well.
+    const scoped = await folder({ '.npmrc': 'scope=@corp\n' });
+    assert.deepEqual((await read(app, 'npm', [], { HOME: scoped })).rules.filter((r) => r.scope === undefined).map((r) => r.trust), ['none']);
+  });
+
+  it('only warns when it cannot read them', async () => {
+    const home = await folder({ '.npmrc/x': '', 'nul': `\0registry=${E}\n`, 'unset': '@corp:registry=${NOT_SET}\n' });
+    for (const env of [{ HOME: home }, { npm_config_globalconfig: join(home, 'nul') }, { npm_config_globalconfig: join(home, 'unset') }]) {
+      const got = await config({}, 'npm', [], env);
+      assert.deepEqual([got.registries, got.warnings.length], [DEFAULT_REGISTRIES, 1], JSON.stringify(got.warnings));
+    }
+  });
+
+  it('does not take a file of the project for one of the user', async () => {
+    const text = `registry=${E}/s3cret/\n@corp:registry=${E}/s3cret/\n`;
+    const top = await folder({ 'repo/.git/HEAD': '', 'repo/home/.npmrc': text, 'repo/etc/npmrc': text, 'repo/web/x': '', 'user/x': '' });
+    const repo = join(top, 'repo');
+    // The home folder in the checkout by a link from outside.
+    await symlink(join(repo, 'home'), join(top, 'link'), 'junction');
+    const none = { npm_config_globalconfig: undefined };
+    for (const env of [{ HOME: join(repo, 'home') }, { HOME: join(top, 'link') }, { npm_config_globalconfig: join(repo, 'etc/npmrc') }, { ...none, npm_config_prefix: repo }]) {
+      for (const dir of [repo, join(repo, 'web')]) {
+        const got = await read(dir, 'npm', [], { HOME: join(top, 'user'), ...env });
+        assert.deepEqual([got.registries, got.privateScopes, got.privateDefault], [DEFAULT_REGISTRIES, ['@corp'], true], JSON.stringify(env));
+        assert.match(got.warnings.join(), /not trusted, because the file is in the project: .* sets registry to https:\/\/npm\.corp\.test/);
+        assert.doesNotMatch(got.warnings.join(), /s3cret/);
+      }
+    }
+    // The home folder is the scanned project, with a repository or without.
+    for (const isRepo of [false, true]) {
+      const home = await folder({ '.npmrc': `registry=${E}\n`, 'inner/x': '', ...(isRepo && { '.git/HEAD': '' }) });
+      await assert.rejects(read(home, 'npm', [], { HOME: home }), InputError);
+      // A folder below it is a project of its own, but not in the repository of the home folder.
+      const got = await read(join(home, 'inner'), 'npm', [], { HOME: home });
+      assert.equal(got.registries.includes(`${E}/`), !isRepo);
+    }
   });
 
   it('keeps lockfile-http for a registry confirmed over https', async () => {

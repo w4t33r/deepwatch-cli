@@ -13,6 +13,7 @@ import { readNpmLockfile } from '../../src/lockfile/npm.ts';
 import { isRegistrySpec, realName, repoKey } from '../../src/lockfile/spec.ts';
 import {
   copiesWarning,
+  otherCopiesWarning,
   DEFAULT_REGISTRIES,
   lockfileSignals,
   folderWarning,
@@ -119,6 +120,19 @@ describe('lockfileSignals', () => {
     const clean = entry();
     const tampered = entry({ path: 'node_modules/a/node_modules/lodash', resolved: `${NPM}/@evil/lodash/-/lodash-4.17.21.tgz` });
     assert.deepEqual(signals([clean, tampered]), { 'lodash@4.17.21': ['lockfile-url-mismatch +60'] });
+  });
+
+  it('names a version whose other copy is not from the registry, unless the hash is the same', () => {
+    const copy = (more: Partial<Entry>) =>
+      entry({ path: 'node_modules/a/node_modules/lodash', source: 'remote', resolved: 'https://cdn.example/x.tgz', ...more });
+    const named = /^1 package\(s\) also have a copy .*: lodash@4\.17\.21 \((?:remote|git)\)$/;
+    for (const integrity of ['sha512-BBBB', 'sha1-CCCC', undefined]) {
+      for (const list of [[entry(), copy({ integrity })], [copy({ integrity }), entry()]]) assert.match(otherCopiesWarning(list) ?? '', named);
+    }
+    assert.match(otherCopiesWarning([entry(), copy({ source: 'git', integrity: undefined })]) ?? '', named);
+    assert.equal(otherCopiesWarning([entry(), copy({ integrity: 'sha512-AAAA' })]), undefined, 'the same tarball');
+    assert.equal(otherCopiesWarning([copy({}), copy({ integrity: undefined })]), undefined, 'listed as not checked already');
+    assert.equal(otherCopiesWarning([entry(), copy({ version: '4.17.20' })]), undefined);
   });
 
   it('flags copies of one version with different hashes, and warns where they cannot be compared', () => {
@@ -406,6 +420,24 @@ describe('manifestDeps', () => {
     assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), []);
     assert.equal(warnings.length, 1);
   });
+
+  it('does not follow a workspace pattern that takes Node minutes, and says so', async () => {
+    const dir = await tempDir();
+    const folder = 'a'.repeat(28);
+    for (const f of [folder, 'app']) {
+      await mkdir(join(dir, f));
+      await writeFile(join(dir, f, 'package.json'), JSON.stringify({ dependencies: { h: `^1.0.${f.length}` } }));
+    }
+    const started = Date.now();
+    for (const [pattern, isRead] of [['+(+(a))b', false], [`${'*a'.repeat(12)}b`, false], ['@(app|lib)', true], ['ap[op]', true], ['app', true]] as const) {
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ workspaces: [pattern] }));
+      const warnings: string[] = [];
+      const specs = await manifestSpecs(join(dir, 'yarn.lock'), warnings);
+      assert.deepEqual(specs, isRead ? ['^1.0.3'] : [], pattern);
+      assert.equal(warnings.filter((w) => w.includes('too complex')).length, isRead ? 0 : 1, pattern);
+    }
+    assert.ok(Date.now() - started < 5000);
+  });
 });
 
 describe('projectDeps', () => {
@@ -487,6 +519,16 @@ describe('projectDeps', () => {
     }
     for (const path of ['file:x/vendor/a.tgz', 'file:../vendor/a.tgz', 'file:a.tgz', 'file:/vendor/a.tgz']) {
       assert.deepEqual(await texts(dir, 'package-lock.json', lock(path)), ['lockfile-undeclared-url'], path);
+    }
+  });
+
+  it('compares the local tarballs of a bun.lock with those that the project asks for', async () => {
+    const lock = (path: string) => JSON.stringify({ lockfileVersion: 1, workspaces: { '': {}, 'x/y': {} }, packages: { a: [`a@${path}`, {}, 'sha512-a'] } });
+    const dir = await project('file:vendor/a.tgz', { 'x/y/package.json': JSON.stringify({ dependencies: { b: './b.tgz' } }) });
+    for (const path of ['vendor/a.tgz', './vendor/a.tgz', './b.tgz']) assert.deepEqual(await texts(dir, 'bun.lock', lock(path)), [], path);
+    for (const path of ['a.tgz', '../vendor/a.tgz', 'vendor/a.tar.gz', '1.0.0/a.tgz', '1.0.0.tgz']) {
+      assert.deepEqual(await texts(dir, 'bun.lock', lock(path)), ['lockfile-undeclared-url'], path);
+      assert.deepEqual(await texts(await project('^1.0.0'), 'bun.lock', lock(path)), ['lockfile-undeclared-url'], `${path} for a version`);
     }
   });
 

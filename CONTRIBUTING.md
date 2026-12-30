@@ -77,7 +77,7 @@ A rule that flags honest releases is worse than no rule: people turn the tool of
 4. Make it run in both `scan` and `inspect`.
 5. If it changes what a cache holds, raise the `CACHE_VERSION` of that cache.
 6. Update the tables in `docs/` (signals in `hijack-signals.md`, checks of the lockfile in
-   `lockfile-checks.md`), and `README.md` if what fails changes.
+   `lockfile-checks.md`, its code in `json-report.md`), and `README.md` if what fails changes.
 
 ## Pull requests
 

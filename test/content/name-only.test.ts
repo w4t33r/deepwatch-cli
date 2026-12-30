@@ -10,6 +10,7 @@ import { holdsNameOnly, mayHoldNameOnly } from '../../src/content/name-only.ts';
 import { inspect, renderInspection } from '../../src/inspect.ts';
 import { checkRegistry } from '../../src/registry/registry.ts';
 import { scan } from '../../src/scan.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 import { fakeFetch, type Reply } from '../helpers/fake-fetch.ts';
 import { tar, tgz } from '../helpers/tarball.ts';
 
@@ -167,7 +168,7 @@ describe('a version that only reserves the name', () => {
       await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { lib: version } }));
       await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lib: version } }, 'node_modules/lib': { version, resolved: `${NPM}/lib/-/lib-${version}.tgz` } } }));
       const net = registry({ '0.0.0': EMPTY_AT(24 * 500), '1.0.0': { hours: 4, tarball: PAYLOAD, by: 'b' }, '1.0.1': { hours: 3, tarball: PAYLOAD, by: 'b' } });
-      const report = await scan({ lockfile, failOn: 'suspect', env: {}, now: () => NOW, cacheDir: join(dir, 'c'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } });
+      const report = await scan({ lockfile, failOn: 'suspect', env: NO_SETTINGS, now: () => NOW, cacheDir: join(dir, 'c'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } });
       return report.findings[0]?.hijack?.level;
     };
     assert.equal(await level('1.0.0'), 'suspect');
@@ -185,7 +186,7 @@ describe('a version that only reserves the name', () => {
       await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { lib: '1.0.1' } }));
       await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lib: '1.0.1' } }, 'node_modules/lib': { version: '1.0.1', resolved: `${NPM}/lib/-/lib-1.0.1.tgz` } } }));
       const net = registry({ ...before, '1.0.0': { hours: hours + 1, tarball: pack('1.0.0', over.more) }, '1.0.1': { hours, tarball: pack('1.0.1', over.more) } });
-      const common = { lockfile, failOn: 'suspect' as const, env: {}, now: () => NOW, http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
+      const common = { lockfile, failOn: 'suspect' as const, env: NO_SETTINGS, now: () => NOW, http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } };
       const scanned = await scan({ ...common, cacheDir: over.cacheDir ?? join(dir, 'a') });
       const codes = (list: readonly { code: string; strength: string }[]) => list.filter((s) => s.code === 'runtime-capability-added' || s.code === 'new-binary').map((s) => `${s.code} ${s.strength}`);
       const found = codes(scanned.findings.flatMap((f) => f.signals));
@@ -224,7 +225,7 @@ describe('a version that only reserves the name', () => {
       await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lib: '1.0.0' } }, 'node_modules/lib': entry } }));
       const release = tgz({ 'package.json': manifest('1.0.0', { main: 'i.js', scripts: { postinstall: 'node x.js' } }), 'i.js': program, 'list.json': '[]', 'x.js': hook });
       const net = registry({ '0.0.0': small, '1.0.0': { hours: 24 * 5, hook: true, tarball: release } });
-      const report = await scan({ lockfile, failOn: 'suspect', env: {}, now: () => NOW, cacheDir: join(dir, 'c'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } });
+      const report = await scan({ lockfile, failOn: 'suspect', env: NO_SETTINGS, now: () => NOW, cacheDir: join(dir, 'c'), http: { fetch: net.fetch, attempts: 1, backoffMs: 0 } });
       assert.ok(report.findings[0]?.signals.some((s) => s.code === 'install-capability-added'), 'a downloading hook after the cooldown');
       assert.equal(report.failed, true);
     });
@@ -273,7 +274,7 @@ describe('a version that only reserves the name', () => {
       await writeFile(join(dir, 'package.json'), JSON.stringify({ dependencies: { lib: version } }));
       const entry = { version, resolved: `${NPM}/lib/-/lib-${version}.tgz` };
       await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lib: version } }, 'node_modules/lib': entry } }));
-      const common = { lockfile, failOn: 'suspect' as const, env: {}, now: () => NOW, http: { fetch: registry(versions).fetch, attempts: 1, backoffMs: 0 } };
+      const common = { lockfile, failOn: 'suspect' as const, env: NO_SETTINGS, now: () => NOW, http: { fetch: registry(versions).fetch, attempts: 1, backoffMs: 0 } };
       const scanned = await scan({ ...common, cacheDir: join(dir, 'a') });
       const single = await inspect({ ...common, cacheDir: join(dir, 'b'), spec: `lib@${version}` });
       const signals = scanned.findings.flatMap((f) => f.signals);

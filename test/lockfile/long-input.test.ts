@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -10,7 +10,7 @@ import { allowedRegistries, npmrcSettings, yarnrcPairs, yarnrcRegistries } from 
 import { bunRegistries, pnpmRegistries } from '../../src/lockfile/registry-files.ts';
 import { repoKey, tarballPath } from '../../src/lockfile/spec.ts';
 import { listsFolder } from '../../src/lockfile/storage.ts';
-import { DEFAULT_REGISTRIES, lockfileSignals, namesPackage, normalizeBase, onRegistries } from '../../src/lockfile/tamper.ts';
+import { DEFAULT_REGISTRIES, lockfileSignals, manifestDeps, namesPackage, normalizeBase, onRegistries } from '../../src/lockfile/tamper.ts';
 import { parseYaml } from '../../src/lockfile/yaml.ts';
 
 /**
@@ -104,6 +104,30 @@ describe('a private registry', () => {
       const ms = performance.now() - start;
       assert.ok(ms < 5000, `${text.slice(-20)}: ${Math.round(ms)} ms`);
     }
+  });
+});
+
+describe('workspace patterns that Node compares for minutes', () => {
+  it('are a warning, and the others still count', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deepwatch-long-'));
+    after(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(join(dir, 'packages/a'), { recursive: true });
+    await writeFile(join(dir, 'packages/a/package.json'), '{}');
+    const read = async (workspaces: unknown) => {
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ workspaces }));
+      const warnings: string[] = [];
+      const start = performance.now();
+      const { workspaces: found } = await manifestDeps(join(dir, 'package-lock.json'), warnings);
+      assert.ok(performance.now() - start < 30_000, JSON.stringify(workspaces).slice(0, 60));
+      return [found, warnings.map((w) => /(\d+) workspace pattern/.exec(w)?.[1])];
+    };
+    for (const pattern of ['{a,b}'.repeat(20), '{1..100000}', '*(a|*(b|c))'.repeat(20), '**/'.repeat(30), '*a'.repeat(30), 'a'.repeat(100_000)]) {
+      assert.deepEqual(await read([pattern, 'packages/*']), [['packages/a'], ['1']], pattern.slice(0, 20));
+      assert.deepEqual(await read({ packages: [pattern] }), [[], ['1']], pattern.slice(0, 20));
+    }
+    assert.deepEqual(await read(['packages/*', ...Array.from({ length: 100_000 }, () => 'packages/*')]), [['packages/a'], []]);
+    assert.deepEqual(await read(['packages/*', ...Array.from({ length: 250 }, (_, i) => `p${i}`)]), [['packages/a'], ['251']]);
+    assert.deepEqual(await read(['{packages,apps}/{a,b}', 'packages/**']), [['packages/a'], []]);
   });
 });
 

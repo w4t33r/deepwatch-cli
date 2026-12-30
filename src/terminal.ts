@@ -5,7 +5,7 @@ import { paint, type Paint } from './color.ts';
 import { allowedText, formatSignals, percent, ratingText, signalText, topCvssText } from './report.ts';
 import type { Report } from './scan.ts';
 import { limitOf, remaining, type FailOn, type Finding } from './score.ts';
-import { clean } from './text.ts';
+import { clean, nameOnGithub } from './text.ts';
 import { hijackText, isSuspect } from './tiers.ts';
 
 /**
@@ -41,8 +41,12 @@ export function renderReport(report: Report, style: Style = {}): string {
   const width = widthOf(style);
   const verbose = style.verbose ?? false;
   const lockfile = shownPath(report.lockfile);
+  const online = nameOnGithub(report.lockfile);
   const blocks = [
-    [`${c.bold(`deepwatch ${report.version}`)}  ${lockfile}`],
+    [
+      `${c.bold(`deepwatch ${report.version}`)}  ${lockfile}`,
+      ...(online ? ["  Only the packages were checked, at the last commit of the default branch, not the project's own code."] : []),
+    ],
     checks(report, c),
     others(report, c, width, verbose),
     ...blocking(report, c, width, verbose),
@@ -310,12 +314,15 @@ function nameOf(f: Finding): string {
 
 /** Relative when it is below the current folder: shorter, and terminals open `file:line`. */
 function shownPath(path: string): string {
+  if (nameOnGithub(path)) return clean(path);
   const rel = relative(process.cwd(), path);
   return clean(rel === '' || rel.startsWith('..') || isAbsolute(rel) ? path : rel);
 }
 
 /** For a line that has more to say: outside the current folder only the name, the header has the path. */
 function linePath(path: string): string {
+  const online = nameOnGithub(path);
+  if (online) return clean(online.file);
   const shown = shownPath(path);
   return isAbsolute(shown) ? basename(shown) : shown;
 }

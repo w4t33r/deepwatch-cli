@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { checkContents, integrityMismatch, type ContentTarget } from '../../src/content/check.ts';
 import { scan } from '../../src/scan.ts';
 import type { LockedPackage } from '../../src/types.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
 import { header, tar, tgz } from '../helpers/tarball.ts';
 
@@ -205,7 +206,7 @@ describe('scan with the content check', () => {
 
   it('reads a recent version with an install script, and --no-content turns it off', async () => {
     const lock = await lockfile();
-    const opts = { lockfile: lock, failOn: 'suspect' as const, osvUrl: 'https://osv.test', env: {}, now: () => NOW };
+    const opts = { lockfile: lock, failOn: 'suspect' as const, osvUrl: 'https://osv.test', env: NO_SETTINGS, now: () => NOW };
     const on = registry();
     const report = await scan({ ...opts, cacheDir: await tempDir(), http: http(on.fetch) });
     assert.equal(report.summary.contentChecked, 1);
@@ -245,7 +246,7 @@ describe('scan with the typosquat check', () => {
       failOn: 'suspect',
       cacheDir: await tempDir(),
       osvUrl: 'https://osv.test',
-      env: {},
+      env: NO_SETTINGS,
       now: () => NOW,
       http: http(net.fetch),
     });

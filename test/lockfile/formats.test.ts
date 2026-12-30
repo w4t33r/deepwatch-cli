@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
-import { parseBunLockfile } from '../../src/lockfile/bun.ts';
+import { parseBunLockfile, readBunLockfile } from '../../src/lockfile/bun.ts';
 import { findLockfile, lockfileAt, parseLockfile } from '../../src/lockfile/index.ts';
 import { parseNpmLockfile } from '../../src/lockfile/npm.ts';
 import { parsePnpmLockfile } from '../../src/lockfile/pnpm.ts';
@@ -250,6 +250,20 @@ describe('parseBunLockfile', () => {
       parseBunLockfile(text).map((p) => `${p.name}@${p.version} ${p.source}${p.dev ? ' dev' : ''}`),
       ['lib@1.0.0 registry', 'local@file:./local file', 'shared@1.0.0 registry', 'shared@2.0.0 registry dev', 'tool@1.0.0 registry dev'],
     );
+  });
+
+  it('reads a tarball on disk the way Bun writes it', () => {
+    const entry = (spec: string) => readBunLockfile(JSON.stringify({ lockfileVersion: 2, packages: { a: [`a@${spec}`, {}, 'sha512-a'] } })).entries[0];
+    // What Bun 1.5 wrote for each of them.
+    for (const spec of ['v/a-1.0.0.tgz', './v/a.tgz', '../a.tgz', 'a.tgz', 'v/a.tar.gz', 'v/a.tar', 'a b/a.tgz', '@s/a.tgz', 'v/A.TGZ', 'v/x.git.tgz', '1.0.0/a.tgz', '1.0.0.tgz']) {
+      const e = entry(spec);
+      assert.deepEqual([e?.source, e?.resolved, e?.integrity], ['file', `file:${spec}`, 'sha512-a'], spec);
+    }
+    // A GitHub repository, a host, or nothing that Bun writes: never a file of the project, nor a version.
+    for (const spec of ['v/a.tgz#abc', '1.0.0/a.tgz#abc', '1owner/repo', '1owner/repo#abc', '//host/a.tgz', '\\\\host\\a.tgz', 'git@h.test:o/a.tgz', '1@h.test:o/a.tgz', 'x:/a.tgz', 'v%2fa.tgz', 'v/a.zip', 'v/a']) {
+      assert.throws(() => entry(spec), /unknown resolution/, spec);
+    }
+    for (const spec of ['1.0.0', '1.0.0-rc.1', '1.0.0-0a+b-c.1']) assert.equal(entry(spec)?.source, 'registry', spec);
   });
 
   it('rejects broken JSONC and unknown versions', () => {

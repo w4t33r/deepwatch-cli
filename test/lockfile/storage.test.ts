@@ -9,6 +9,7 @@ import type { Installer } from '../../src/lockfile/index.ts';
 import { allowedRegistries, yarnrcPairs } from '../../src/lockfile/registries.ts';
 import { isOnOtherComputer } from '../../src/lockfile/storage.ts';
 import type { Env } from '../../src/types.ts';
+import { NO_SETTINGS } from '../helpers/env.ts';
 
 const E = 'https://npm.corp.test';
 const dirs: string[] = [];
@@ -29,7 +30,7 @@ async function checkout(files: Files): Promise<string> {
   return dir;
 }
 const read = (dir: string, installer: Installer, env: Env = {}, extra: string[] = []) =>
-  allowedRegistries(join(dir, 'x.lock'), { installer, folders: [] }, extra, { HOME: join(dir, '../home'), ...env });
+  allowedRegistries(join(dir, 'x.lock'), { installer, folders: [] }, extra, { ...NO_SETTINGS, HOME: join(dir, '../home'), ...env });
 const warnings = async (files: Files, installer: Installer, env: Env = {}, extra: string[] = []) =>
   (await read(await checkout(files), installer, env, extra)).warnings;
 
@@ -78,11 +79,12 @@ describe('a cache or store that the project names', () => {
     await assert.rejects(warnings({ '.npmrc': 'cache=./zz\n', zz: '' }, 'npm'), InputError, 'cannot be listed');
   });
 
-  it('is a warning for an offline mirror of Yarn 1, which the lockfile has hashes for', async () => {
+  it('has the hashes of the lockfile compared for an offline mirror of Yarn 1', async () => {
     for (const files of [{ '.yarnrc': 'yarn-offline-mirror "./zz"\n' }, { '.npmrc': 'yarn-offline-mirror=./zz\n' }] as Files[]) {
-      const found = await warnings({ ...files, 'zz/a-1.0.0.tgz': '' }, 'yarn1');
-      assert.equal(found.length, 1);
-      assert.match(found[0] ?? '', /yarn-offline-mirror, .* does not notice when a file and its hash in the lockfile were changed together$/);
+      const full = await read(await checkout({ ...files, 'zz/a-1.0.0.tgz': '' }), 'yarn1');
+      assert.deepEqual([full.hasMirror, full.warnings], [true, []]);
+      const empty = await read(await checkout({ ...files, 'zz/.gitkeep': '' }), 'yarn1');
+      assert.deepEqual([empty.hasMirror, empty.warnings.length], [false, 1]);
     }
   });
 
@@ -135,7 +137,7 @@ describe('a cache or store that the project names', () => {
     assert.deepEqual(await warnings({ '.yarnrc.yml': 'enableGlobalCache: false\ncacheFolder: ./.yarn/cache\n' }, 'yarn'), []);
     const found = await warnings({ '.yarnrc.yml': 'enableGlobalCache: false\n', '.yarn/cache/a-npm-1.0.0-x.zip': '' }, 'yarn');
     assert.equal(found.length, 1);
-    assert.match(found[0] ?? '', /^\.yarn\/cache holds packages: .*changed together$/);
+    assert.match(found[0] ?? '', /^\.yarn\/cache holds packages: .*changed together; `yarn install --immutable --check-cache` notices it$/);
   });
 
   it("is refused in Yarn's own place when Yarn is told not to compare it with the lockfile", async () => {
@@ -257,11 +259,11 @@ describe('settings files as the package managers read them', () => {
     const at = (file: string, text: string) => ({ [file]: `${text}\n`, 'sub/pnpm-lock.yaml': '' });
     for (const [file, text] of [
       ['.npmrc', 'lockfile-dir=./sub'], ['.npmrc', '"lockfile-dir"="sub" ; x'], ['.npmrc', 'lockfile-dir=..'], ['.npmrc', 'lockfile-dir=${D}'],
-      ['pnpm-workspace.yaml', 'lockfileDir: ./sub'], ['pnpm-workspace.yaml', '"lockfile\\u0044ir": sub'],
+      ['pnpm-workspace.yaml', 'lockfileDir: ./sub'], ['pnpm-workspace.yaml', '"lockfile\\u0044ir": sub'], ['pnpm-workspace.yaml', 'workspaceDir: sub'],
     ] as const) {
-      await assert.rejects(warnings(at(file, text), 'pnpm', { D: 'sub' }), /^InputError: \S+ sets lockfile-?dir: pnpm would install from the lockfile in another folder/i, text);
+      await assert.rejects(warnings(at(file, text), 'pnpm', { D: 'sub' }), /^InputError: \S+ sets (?:lockfile-?|workspace)dir: pnpm would install from the lockfile in another folder/i, text);
     }
-    for (const [file, text] of [['.npmrc', 'lockfile-dir=.'], ['pnpm-workspace.yaml', 'lockfileDir: ./'], ['pnpm-workspace.yaml', 'lockfileDir:']] as const) {
+    for (const [file, text] of [['.npmrc', 'lockfile-dir=.'], ['pnpm-workspace.yaml', 'lockfileDir: ./'], ['pnpm-workspace.yaml', 'workspaceDir: .'], ['pnpm-workspace.yaml', 'lockfileDir:']] as const) {
       assert.deepEqual(await warnings(at(file, text), 'pnpm'), [], text);
     }
     assert.deepEqual(await warnings(at('.npmrc', 'lockfile-dir=./sub'), 'npm'), [], 'npm has no such setting');

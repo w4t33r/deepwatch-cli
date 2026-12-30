@@ -1,7 +1,7 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
+import { isOnDisk, readdir, readFile, stat } from '../files.ts';
 import { readBunLockfile } from './bun.ts';
 import type { LockfileData } from './collect.ts';
 import { readNpmLockfile } from './npm.ts';
@@ -130,12 +130,13 @@ export async function findLockfile(dir: string): Promise<string> {
   for (const f of KNOWN) if (!files.has(f) && lower.has(f) && (await stat(join(dir, f)).catch(() => undefined))) files.add(f);
   const found = KNOWN.filter((f) => files.has(f));
   const chosen = found.filter((f) => !(f === 'package-lock.json' && files.has('npm-shrinkwrap.json')));
+  const pass = (one: string) => (isOnDisk() ? `pass ${one}` : `clone the repository and pass ${one}`);
   const managers = new Set(chosen.map((f) => (f.startsWith('bun.') ? 'bun' : f)));
   if (chosen.length === 0) {
-    throw new InputError(`no lockfile in ${dir} (looked for ${KNOWN.join(', ')}); pass its path`);
+    throw new InputError(`no lockfile in ${dir} (looked for ${KNOWN.join(', ')}); ${pass('its path')}`);
   }
   if (managers.size > 1) {
-    throw new InputError(`several lockfiles in ${dir}: ${chosen.join(', ')}; pass the one your CI installs from`);
+    throw new InputError(`several lockfiles in ${dir}: ${chosen.join(', ')}; ${pass('the one your CI installs from')}`);
   }
   if (NPM_LOCKFILES.includes(chosen[0] as string)) await rejectTwoNpmLockfiles(dir);
   // bun.lock wins over a leftover bun.lockb: Bun itself prefers the text file.

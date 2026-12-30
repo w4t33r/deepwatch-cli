@@ -7,6 +7,97 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-30
+
+When you update: package contents and registry facts are read anew, so the first scan takes longer.
+
+### Security
+
+- When your own npm settings take one scope from GitHub Packages or from gitlab.com's address for
+  all groups, only that scope is trusted there. Before, packages of every other account on it were
+  too. `actions/setup-node` with `registry-url: https://npm.pkg.github.com` makes such settings. A
+  project that sends every package there ends the scan with exit code 2 unless `--registry`
+  confirms it, also when you have a scope of your own there.
+- When your own npm settings take a scope from a private registry and the project sends it to
+  GitHub Packages, its packages from there fail the scan, and a warning names the two settings.
+  Before, the project was believed.
+- pnpm's `configDependencies`, which pnpm installs before everything else, are checked like every
+  other package, also when only the settings name them and the lockfile does not. A version range
+  or a tag that the lockfile does not have ends the scan with exit code 2. Before, a scan said
+  nothing about such packages.
+- With a pnpm lockfile, the project's `.npmrc` is read the way pnpm reads it, and one that sends
+  pnpm to another settings file ends the scan with exit code 2. Before, packages could then come
+  from a registry that deepwatch did not know of.
+- Settings in `pnpm-workspace.yaml` that make pnpm 10 or 11 leave the scanned lockfile or take
+  another registry are found in more spellings.
+- A local tarball in a `bun.lock` that no package.json asks for could be taken for a package from
+  the registry, and the scan then passed with a warning. It fails the scan now.
+
+### Added
+
+- `deepwatch scan https://github.com/<owner>/<repo>` checks a public repository without a clone:
+  the lockfile at the top of its default branch, by the same rules. The report names the commit.
+  Only the packages are checked, not the project's own code. See
+  [A repository on GitHub](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/options.md#a-repository-on-github).
+  (#67)
+- `deepwatch inspect <name>` and `<name>@latest` look into the version that the registry's
+  `latest` tag stands for. See
+  [Inspect a package](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/inspect.md#inspect-a-package).
+  (#53)
+- The contents check reads install commands themselves, not only the files they run, and follows
+  more of what they start: scripts named through options and variables of the interpreter,
+  packages in a folder of the package, and files that a command copies into place.
+- In code that runs at install, DNS lookups, raw connections, HTTP client packages and programs
+  such as `ssh` and `git clone` count as network access. More credential files and more addresses
+  that only collect data are known.
+- When code loads a file by a name that cannot be read, the contents check looks at the files that
+  it may mean.
+- A warning when an install command gives an interpreter code that deepwatch cannot read.
+- If a Yarn 1 project brings an
+  [offline mirror](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/lockfile-checks.md#files-that-the-repository-brings)
+  with files in it, the hashes in `yarn.lock` are compared with those that npmjs publishes. A
+  difference is `lockfile-hash-conflict` and fails. Without an answer from npmjs the scan ends
+  with exit code 2, and a warning names the packages that cannot be compared.
+- A warning when a `node_modules` is in the repository: deepwatch checks the versions at the
+  registry, not those files, and an install may keep them. A folder that was only installed gives
+  no warning.
+- A page about the
+  [JSON report](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/json-report.md#json-report):
+  every field of `scan --json` and `inspect --json`, and every signal code.
+- An example for
+  [GitLab CI](https://github.com/w4t33r/deepwatch-cli/blob/main/docs/ci.md#gitlab-ci), with the cache and
+  the JSON report as an artifact. It was not run on GitLab yet.
+
+### Changed
+
+- The warning about a committed `.yarn/cache` names the command with which Yarn checks it:
+  `yarn install --immutable --check-cache`.
+
+### Fixed
+
+- A very long install command, or a very long line in a shell script, no longer holds a scan up or
+  ends it.
+- Text inside a JSX element is no longer taken for a comment.
+- A `registry` in the project's `.npmrc` that has npmjs as the default of a variable no longer
+  ends the scan of a pnpm lockfile with exit code 2.
+- A `prefix` in the project's `.npmrc` that leads into a checkout in another place (`/app/x`) is
+  looked for in the scanned project.
+- A scan trusts the registries in your own `~/.npmrc`, in the global npmrc and in
+  `npm_config_@scope:registry` variables, also when it is not started through npm or npx. Before,
+  packages from there failed as `lockfile-foreign-host` unless `--registry` was given.
+- A registry line in your own `.npmrc` that npm does not read, below a `[section]` or with capital
+  letters, no longer makes that registry trusted. A warning names it.
+- `inspect` asks the registry that your own npm settings name for the package's scope, and judges
+  the package there instead of one of the same name on npmjs. If that registry refuses access, it
+  ends with exit code 2. Where your settings name a registry for every package,
+  `inspect <name@version>` still looks at npmjs, and now says so.
+- A Bun project with a local tarball no longer ends with exit code 2 (`unknown resolution`): the
+  tarball is compared with those that a package.json asks for, as for npm and pnpm.
+- `scan` and `inspect --lockfile` warn when a package that was checked also has a copy that is not
+  from the registry.
+- Workspace patterns in a package.json no longer hang a scan: one that takes minutes to compare is
+  skipped, and at most 200 are followed, both with a warning.
+
 ## [0.6.2] - 2026-12-30
 
 ### Security

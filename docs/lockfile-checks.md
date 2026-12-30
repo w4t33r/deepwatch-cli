@@ -2,7 +2,8 @@
 
 A lockfile is easy to change in a pull request and hard to review: a `resolved` URL
 that points somewhere else looks like any other line, and `npm ci` installs from it.
-deepwatch checks every copy of every package in the lockfile, offline:
+deepwatch checks every copy of every package in the lockfile, offline (only the comparison with an offline
+mirror asks npmjs):
 
 | Problem | Strength |
 | --- | --- |
@@ -12,15 +13,18 @@ deepwatch checks every copy of every package in the lockfile, offline:
 | A `pnpm-lock.yaml` entry that names its source in a way pnpm does not write, or a file name in a Yarn 1 lockfile that is not this package's in an offline mirror | conclusive |
 | Another package installed in place of a direct dependency (the project asks for `lodash@^4`, the entry is `evil`) | conclusive |
 | Copies of one version with different hashes | conclusive |
+| A hash that npmjs does not publish for this version, when the project brings an [offline mirror](#files-that-the-repository-brings) of Yarn 1 | conclusive |
 | The URL uses plain `http://` | weak: transport |
 | No integrity hash, in a lockfile that records them for other packages | weak: integrity |
 
-Each of the first six fails `--fail-on suspect` alone ([what fails](hijack-signals.md#what-fails)).
+Each of the first seven fails `--fail-on suspect` alone ([what fails](hijack-signals.md#what-fails)).
 A URL with one of the first four problems is never requested, not even for the registry check.
-The JSON report gives every signal a stable `code`, such as `lockfile-url-mismatch`.
+The JSON report gives every signal a stable [`code`](json-report.md#signal-codes), such as
+`lockfile-url-mismatch`.
 
 When copies of one version come from several registries and record no hashes to compare, only the
-first copy is checked at its registry, and a warning names the package.
+first copy is checked at its registry, and a warning names the package. A warning also names a
+package that has another copy from elsewhere, which was not checked.
 
 A package that comes inside another package's tarball has neither URL nor hash in an npm lockfile.
 It counts as bundled only if the entry of the other package lists it in `bundleDependencies`, or
@@ -45,10 +49,25 @@ whose name does not end in `.tgz`, `.tar.gz` or `.tar`: if the file is yours, re
 
 ## Which registries are trusted
 
-npmjs and yarnpkg, every `--registry <url>`, `$npm_config_registry`
-(for Yarn 2+ also `$YARN_NPM_REGISTRY_SERVER`), and the registries in your own npm settings
-(`$npm_config_userconfig`, which npm and npx set, and `actions/setup-node` with `registry-url`).
-No public mirror is trusted by default.
+npmjs and yarnpkg, every `--registry <url>`, `$npm_config_registry` (for Yarn 2+ also
+`$YARN_NPM_REGISTRY_SERVER`), and the registries in your own npm settings: the `npm_config_*`
+variables, your `.npmrc` (`$npm_config_userconfig`, which `actions/setup-node` with `registry-url`
+sets, otherwise `~/.npmrc`) and the global npmrc. A `~/.npmrc` or global npmrc that lies inside
+the scanned repository, also through a link, does not count as yours. If one of your files cannot
+be read, a warning says so and its registries are not trusted. No public mirror is trusted by
+default.
+
+A registry that your settings name for one scope is trusted as a host, for other scopes as well.
+The exception are addresses where everybody can publish under a scope of their own: GitHub
+Packages, JSR, and `https://gitlab.com/api/v4/packages/npm/`. A scope of yours on them is trusted
+for that scope only. The address of one group or project on gitlab.com is trusted as you write it.
+Lockfiles have the address of the project there, so pass
+`--registry https://gitlab.com/api/v4/projects/<id>/packages/npm/` for each project that your
+packages come from. `--registry https://npm.pkg.github.com` trusts every scope there.
+
+A line of your `.npmrc` that npm does not read, below a `[section]` or with capital letters
+(`Registry=`), confirms nothing, and a warning says so. Nor does an `npm_config_@scope:registry`
+variable that a `.env` file of the project sets.
 
 A registry that only a file of the project names is not trusted, because whoever changes the
 lockfile can change that file as well:
@@ -56,16 +75,20 @@ lockfile can change that file as well:
 | The project's files send | Result |
 | --- | --- |
 | every package to npmjs or yarnpkg | fine |
-| every package to another registry | exit `2`: the lockfile then does not say where packages come from. The message names the file and the setting, and prints the `--registry` option that confirms the registry |
+| every package to another registry | exit `2`, also for GitHub Packages and gitlab.com when you have a scope of your own there: the lockfile then does not say where packages come from. The message names the file and the setting, and prints the `--registry` option that confirms the registry |
 | every package to another registry, with Yarn 1 | Yarn 1 keeps to the hosts in its lockfile, so a URL there on that registry fails |
 | a scope to another registry | the packages of that scope that come from there fail (`lockfile-foreign-host`), also when the lockfile has no URL |
 | a scope to another registry, and npm's `scope` setting names that scope | with npm, every package without a URL and without a registry of its own fails as well: npm takes them from there |
-| a scope to GitHub Packages | trusted for that scope, if npmjs has no package of that name, has this version with the same hash, or [has it from the same GitHub account](#dependency-confusion); otherwise it fails, as a package that npmjs has without provenance does: `--registry https://npm.pkg.github.com` confirms the registry |
+| a scope to GitHub Packages | trusted for that scope, if npmjs has no package of that name, has this version with the same hash, or [has it from the same GitHub account](#dependency-confusion); otherwise it fails, as a package that npmjs has without provenance does: `--registry https://npm.pkg.github.com` confirms the registry. It also fails when your own settings take that scope from a private registry; a warning names the two settings |
 | `@jsr` to JSR (`npm.jsr.io`) | trusted for that scope |
 
-So with a private registry, pass it once in CI: `deepwatch scan --registry https://npm.example.com`.
-The host is enough. If other people have registries on the same host, as on
-`pkgs.dev.azure.com`, add the path.
+So with a private registry, pass it once in CI:
+`deepwatch scan --registry https://npm.example.com`. The host is enough. If other people have
+registries on the same host, as on `pkgs.dev.azure.com`, add the path.
+
+A registry for every package in your own settings has one more effect: for a lockfile without
+URLs, npm's own malware list is not asked, because the names may be private, and a warning says
+so. OSV is still asked.
 
 Only the files that the lockfile's package manager reads count: `.npmrc` for npm, pnpm, Bun and
 Yarn 1 (for pnpm also in the workspace's folder and in each package's); `pnpm-workspace.yaml` for
@@ -74,11 +97,13 @@ and so on) for Bun; `.yarnrc` for Yarn 1; `.yarnrc.yml` for Yarn 2+, also in the
 to the root of the repository, with variables from `.env.yarn` and the files that
 `injectEnvironmentFiles` names. A setting there that names a registry but cannot be read for sure
 is an error too (exit `2`): a variable that is not set, a file in UTF-16, a `.yarnrc` in which a
-line is not one whole setting (Yarn can read that in more than one way), an `.npmrc` for npm that
-sets `userconfig`, `globalconfig` or a `prefix` whose folder has npm settings, or a package from a
-registry with a prefix of its own in `pnpm-workspace.yaml`. With Yarn 1, a file that cannot be
-read as text is a warning, and its registries are not trusted. A setting of pnpm or Bun that may
-name a registry and that deepwatch does not know is a warning. When a script runner hands the project's own setting on as
+line is not one whole setting (Yarn can read that in more than one way), an `.npmrc` for npm or
+pnpm that sets `userconfig`, `globalconfig` or a `prefix` whose folder has npm settings, or, for
+pnpm, names another settings file in any other way, a setting in `pnpm-workspace.yaml` whose name
+cannot be read as written, or a package from a registry with a prefix of its own in
+`pnpm-workspace.yaml`. With Yarn 1, a file that cannot be read as text is a warning, and its
+registries are not trusted. A setting of pnpm or Bun that may name a registry and that deepwatch
+does not know is a warning. When a script runner hands the project's own setting on as
 `$npm_config_registry`, as `npm run` does, it still counts as the project's.
 
 The same files can set a proxy, which then sees every download while the URLs stay those of npmjs.
@@ -96,11 +121,8 @@ and so on). Packages are then installed from the files there, whatever the regis
 folder with files in it is an error (exit `2`), and one that is missing or empty a warning. If
 your install creates the folder, scan before the install and before a cache is restored; or set
 the folder in your own settings or environment, not in the project. A folder outside the project
-is fine. An offline mirror of Yarn 1 and `.yarn/cache` of Yarn 2+ are a warning: Yarn compares
-those files with the lockfile, but nobody notices when a file and its hash were changed together.
-With `checksumBehavior: ignore` Yarn does not compare them either, and a filled `.yarn/cache` is
-an error (exit `2`). With no packages there, `ignore` is a warning, as `checksumBehavior: update`
-always is.
+is fine. [Files that the repository brings](#files-that-the-repository-brings) has the rules for
+an offline mirror of Yarn 1 and for `.yarn/cache`.
 
 A `.corepack.env` that names another registry, changes the keys of the signature check, allows any
 URL or takes corepack's home folder from the project is an error (exit `2`), because another
@@ -111,7 +133,8 @@ A `.yarnrc` that makes Yarn 1 install in another folder (`cwd`) is an error (exi
 Yarn would use the lockfile there; a `cwd` that leads to the scanned folder itself is fine. An
 option inside another one is an error too. So are the other settings of the project that make the
 package manager install from something else than the scanned lockfile: `no-lockfile` of Yarn 1, a
-`lockfile-dir` of pnpm that leads to another folder, and pnpm's lockfiles for git branches
+setting of pnpm that leads to a lockfile in another folder (`lockfile-dir`) or makes pnpm install
+newer versions than the lockfile has, and pnpm's lockfiles for git branches
 (`git-branch-lockfile`, `merge-git-branch-lockfiles`) once there is one next to the scanned file.
 
 Settings that only a plain install follows (`package-lock=false`, `shrinkwrap=false`, pnpm's
@@ -128,6 +151,32 @@ checkout.
 
 A `.pnpmfile.cjs` or `.pnpmfile.mjs` is named in a warning: it is code that can change what pnpm
 installs, and deepwatch does not read it.
+
+## Files that the repository brings
+
+deepwatch checks versions at the registry. An install can also take files that are in the
+repository, and those are not what was checked:
+
+- **An offline mirror of Yarn 1** (`yarn-offline-mirror`) in the project: Yarn compares its files
+  only with `yarn.lock`, where a hash can be changed together with the file. So deepwatch compares
+  the hashes of `yarn.lock` with those that npmjs publishes, and a difference fails
+  (`lockfile-hash-conflict`). If npmjs does not answer, the scan ends with exit code `2`. A
+  warning names what cannot be compared: entries without a hash, which Yarn does not check at all,
+  packages from another registry, versions for which npmjs has only an older kind of hash, and
+  packages from git or a URL. A mirror in the project counts whoever names it, also your own
+  `.yarnrc`, `.npmrc` or environment.
+- **`.yarn/cache` of Yarn 2+** with packages in it is a warning: Yarn compares those files with
+  the lockfile, but does not notice when a file and its hash were changed together.
+  `yarn install --immutable --check-cache` does. With `checksumBehavior: ignore` Yarn does not compare them
+  either, and a filled `.yarn/cache` is an error (exit `2`). With no packages there, `ignore` is a
+  warning, as `checksumBehavior: update` always is.
+- **A `node_modules` that is in git** is a warning: an install may keep the files in it. A folder
+  that was only installed gives none. deepwatch looks next to the lockfile, in the project's
+  folders and in every folder above them up to the top of the checkout, and reads git's own list
+  of files (`.git/index`). Without that list, or in a form of it that is not read here, the
+  warning says that it cannot tell, if there is a `node_modules`. Not covered: a `node_modules`
+  below a source folder (`src/node_modules`), which Node uses for the code there, and files that a
+  workflow adds after the checkout.
 
 ## What the project asks for
 
@@ -148,6 +197,9 @@ source and of the name apply to it. Yarn 1 records no roots, but there the tarba
 name the package. A git repository is compared by host and path, not by commit, and local
 folders are only named in a warning: their files are in the repository. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
+
+At most 200 different patterns in `workspaces` of a package.json are followed, and none that takes
+long to compare. A warning says so, because the dependencies of the other folders are then not known.
 
 ## Typosquatting
 

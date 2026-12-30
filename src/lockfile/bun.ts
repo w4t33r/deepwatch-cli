@@ -4,7 +4,7 @@ import type { LockedPackage, PackageSource } from '../types.ts';
 import { binCommands } from './bin.ts';
 import { PackageCollector, readIntegrity, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
-import { isGitSpec, splitNameSpec } from './spec.ts';
+import { isGitSpec, splitNameSpec, tarballPath } from './spec.ts';
 
 type Obj = Record<string, unknown>;
 const SUPPORTED_VERSIONS = new Set([0, 1, 2, 3]);
@@ -109,8 +109,8 @@ export function readBunLockfile(text: string): LockfileData {
     const r = reach.get(key) ?? { dev: false, optional: false };
     // Empty for npmjs, else the tarball's URL, whatever it ends in.
     const url = typeof tuple[1] === 'string' ? tuple[1] : '';
-    // A tarball by its URL has no second place for one: [id, info, integrity].
-    const hash = kind === 'registry' ? tuple[3] : kind === 'remote' && typeof tuple[2] === 'string' ? tuple[2] : undefined;
+    // A tarball by its URL or path has no second place for one: [id, info, integrity].
+    const hash = kind === 'registry' ? tuple[3] : (kind === 'remote' || kind === 'file') && typeof tuple[2] === 'string' ? tuple[2] : undefined;
     const integrity = readIntegrity(hash, `bun.lock: package "${key}"`);
     const bin = binCommands(id.name, tupleInfo(tuple)['bin']);
     out.add({
@@ -121,7 +121,8 @@ export function readBunLockfile(text: string): LockfileData {
       dev: r.dev,
       optional: r.optional,
       ...(kind === 'registry' && url !== '' && { resolved: url }),
-      ...(kind !== 'registry' && { resolved: id.spec }),
+      // Without a scheme, `vendor/a.tgz` would be a path on the registry, as Yarn 1 and pnpm read it.
+      ...(kind !== 'registry' && { resolved: kind === 'file' && !/^(?:file|link):/.test(id.spec) ? `file:${id.spec}` : id.spec }),
       ...(integrity && { integrity }),
       ...(bin.length > 0 && { bin }),
     });
@@ -135,7 +136,10 @@ function specKind(spec: string): PackageSource | undefined {
   if (isGitSpec(spec)) return 'git';
   if (/^(file|link):/.test(spec)) return 'file';
   if (/^https?:/.test(spec)) return 'remote';
-  if (/^\d/.test(spec)) return 'registry';
+  // Seen (Bun 1.5): a tarball on disk is written without `file:`, in a folder `1.0.0` too. With a `#`
+  // it is a GitHub repository or refused.
+  if (!/[#:%\\]|^\/\//.test(spec) && tarballPath(spec) !== undefined) return 'file';
+  if (/^\d[\w.+-]*$/.test(spec)) return 'registry';
   throw new InputError(`bun.lock: unknown resolution "${spec}"`);
 }
 

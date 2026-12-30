@@ -369,6 +369,18 @@ describe('a URL on a trusted registry', () => {
     }
   });
 
+  it('does not hide a copy from elsewhere that the project asks for, in scan and inspect', async () => {
+    const other = 'https://cdn.test/x.tgz';
+    const at = (resolved: string, byte: number) => ({ name: 'evil', version: '1.0.0', resolved, integrity: `sha512-${Buffer.alloc(64, byte).toString('base64')}` });
+    const format: Format = ['package-lock.json', () => JSON.stringify({ lockfileVersion: 3, packages: {
+      '': { dependencies: { evil: '^1.0.0', b: other } }, 'node_modules/evil': at(`${NPM}/evil/-/evil-1.0.0.tgz`, 1), 'node_modules/b': at(other, 2),
+    } })];
+    const got = await check(format, { url: '' }, { pkg: { dependencies: { evil: '^1.0.0', b: other } } });
+    const text = /1 package\(s\) also have a copy that is not from the registry, which was not checked: evil@1\.0\.0 \(remote\)/;
+    assert.match((await scan(got.opts)).warnings.join('\n'), text);
+    assert.match((await inspect({ ...got.opts, spec: 'evil@1.0.0' })).warnings.join('\n'), text);
+  });
+
   it('is judged the same by inspect', async () => {
     for (const [name, format] of Object.entries(FORMATS)) {
       const url = `${NPM}/evil/-/%65vil-1.0.0.tgz?x=1`;

@@ -1,3 +1,7 @@
+import { foldName } from '../text.ts';
+
+export { foldName };
+
 /**
  * How a package's files refer to each other, read as text: which file a name leads to.
  * Shared by what runs at install (install-code.ts) and what runs on import.
@@ -31,17 +35,14 @@ export const MAX_PATTERNS = 200;
 /** For `unread`, when the steps ran out. */
 export const TOO_MANY_NAMES = 'its code and package.json name too many files to follow them all';
 
-type Json = Record<string, unknown>;
-
 /**
- * A name as file systems compare it that ignore case: those of Windows and macOS, where
- * `require('./x')` finds `X.JS`. Composed and decomposed accents are one name on macOS.
+ * What only Windows takes for another file: a backslash, a stream (`x::$DATA`), a short name
+ * (`PAYLOA~1.TXT`). One colon alone (`./node:assert`) names a stream that is there only if the
+ * package has a file of that name, which is found like any other.
  */
-export function foldName(path: string): string {
-  if (/^[\x20-\x7e]*$/.test(path)) return path.toLowerCase();
-  // Upper case as well: some letters share only that, like the long s.
-  return path.normalize('NFC').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
-}
+const WINDOWS_NAME = /\\|:[^\\/]*:|~\d/;
+
+type Json = Record<string, unknown>;
 
 /**
  * Finds the files that a package's code names, each different name once per folder. After
@@ -54,7 +55,8 @@ export class Resolver {
   readonly files: ReadonlyMap<string, Uint8Array>;
   /** Files that are asked for with an extension in another case, by which Node chooses how to read them. */
   readonly misnamed: Set<string>;
-  readonly #budget: { steps: number; readonly max: number; spent: boolean };
+  /** Shared by both views, like `hasWindowsName`. */
+  readonly #budget: { steps: number; readonly max: number; spent: boolean; hasWindowsName: boolean };
   /** Finds names in any case; only the outer one has it. */
   readonly #anyCase?: Resolver;
   /** The files by foldName; only the inner one has it. */
@@ -72,13 +74,18 @@ export class Resolver {
     this.files = files;
     this.misnamed = outer?.misnamed ?? new Set();
     this.declarations = outer?.declarations ?? new Set();
-    this.#budget = outer ? outer.#budget : { steps: 0, max: maxSteps, spent: false };
+    this.#budget = outer ? outer.#budget : { steps: 0, max: maxSteps, spent: false, hasWindowsName: false };
     if (outer) this.#folded = new Map([...files.keys()].map((path) => [foldName(path), path]));
     else this.#anyCase = new Resolver(files, maxSteps, this);
   }
 
   get spent(): boolean {
     return this.#budget.spent;
+  }
+
+  /** A name was seen that leads to a file on Windows only, and nothing here says to which. */
+  get hasWindowsName(): boolean {
+    return this.#budget.hasWindowsName;
   }
 
   get #views(): readonly Resolver[] {
@@ -114,11 +121,18 @@ export class Resolver {
     };
     // No two `\s*` in a row: a file of spaces would take quadratic time.
     for (const m of text.matchAll(/(?:\brequire\s*\(\s*|\bfrom\s*|\bimport(?:\s*\(\s*|\s*))['"`]([^'"`]+)['"`]/g)) {
-      for (const name of readings(m[1] as string)) for (const view of this.#views) add(view.#named(dir, name));
+      for (const name of readings(m[1] as string)) {
+        for (const view of this.#views) add(view.#named(dir, name));
+        // The text of an escape has a backslash, its meaning may have none.
+        // What `${...}` holds is no name.
+        if (name.includes('${') && m[0].at(-(m[1] as string).length - 2) === '`') continue;
+        if (/^\.{1,2}[\\/]/.test(name) && (name !== m[1] || !name.includes('\\'))) this.noteName(dir, name);
+      }
     }
     // `require(path.join(__dirname, 'x'))`, `require(__dirname + '/x')`, `new Worker(...)` alike.
     for (const m of text.matchAll(/\b(?:require|import|fork|Worker)\s*\(\s*(?:(?:\w{1,40}\.)?(?:join|resolve)\s*\(\s*)?__dirname\s*[,+]\s*['"`]([^'"`]+)['"`]/g)) {
       add(this.resolve(dir, m[1] as string));
+      this.noteName(dir, unescapeText(m[1] as string));
     }
     // `spawn('node', [path.join(__dirname, 'worker.js')])`: a script named in a string.
     if (STARTS_PROCESSES.test(text)) {
@@ -140,6 +154,13 @@ export class Resolver {
     if (base === undefined) return undefined;
     if (!this.#byPath.has(base)) this.#byPath.set(base, this.#fileAt(base));
     return this.#byPath.get(base);
+  }
+
+  /** Sees to `hasWindowsName` for a name that code or package.json gives for a file. */
+  noteName(dir: string, name: string): void {
+    if (!WINDOWS_NAME.test(name)) return;
+    // A file that really has such a short name is that file on Windows too.
+    if (/[\\:]/.test(name) || this.filesNamed(this.join(dir, name) ?? '').length === 0) this.#budget.hasWindowsName = true;
   }
 
   /** joinPath, while there are steps left. */
@@ -245,6 +266,7 @@ export class Resolver {
       const path = this.join(dir, star === undefined ? target : target.replaceAll('*', () => star));
       // The name that stands for `*` may be written with percent signs as well.
       if (path === undefined) continue;
+      this.noteName('', path);
       for (const name of readings(path)) {
         const p = this.#find(name);
         if (p === undefined) continue;

@@ -12,7 +12,8 @@ export interface RegistryRule {
   /** The project's file that names it. */
   file: string;
   /**
-   * `confirmed`: named outside the project too. `scope`: only this scope may come from it.
+   * `confirmed`: named outside the project too; with a scope, that scope may come from it.
+   * `scope`: only this scope may come from it, and only the project says so.
    * `none`: not trusted, whatever comes from it.
    */
   trust: 'confirmed' | 'scope' | 'none';
@@ -43,6 +44,8 @@ export interface Entry {
   /** Without the credentials the lockfile may have in it. */
   resolved?: string;
   integrity?: string;
+  /** The SHA-1 at the end of a `resolved` that is left out here: a file of an offline mirror (Yarn 1). */
+  fileHash?: string;
   dev: boolean;
   optional: boolean;
   hasInstallScript?: boolean;
@@ -93,6 +96,8 @@ export interface LockfileData {
   links: Array<{ name: string; folder: string }>;
   /** Packages that the project changes with a patch file, as `name@version (file)` (npm). */
   patched?: string[];
+  /** The `configDependencies` that pnpm 11 keeps in the lockfile: name and the spec it was locked for. */
+  configDependencies?: Map<string, string>;
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
 }
@@ -130,6 +135,7 @@ export class PackageCollector {
   readonly #directEntries: DirectEntry[] = [];
   readonly #folders = new Set<string>();
   readonly #links: LockfileData['links'] = [];
+  readonly #config = new Map<string, string>();
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -224,6 +230,10 @@ export class PackageCollector {
     );
   }
 
+  configDependency(name: string, spec: string): void {
+    this.#config.set(name, spec);
+  }
+
   data(): LockfileData {
     return {
       packages: this.list(),
@@ -234,6 +244,7 @@ export class PackageCollector {
       folders: [...this.#folders],
       links: [...this.#links],
       ...(this.#graph && { graph: this.#graph }),
+      ...(this.#config.size > 0 && { configDependencies: new Map(this.#config) }),
     };
   }
 }

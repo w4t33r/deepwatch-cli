@@ -2,7 +2,7 @@ import { isUrlSignal } from './lockfile/tamper.ts';
 import { advisoryUrl, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
 import { meetsLimit, remaining, type Finding, type RatedAdvisory } from './score.ts';
-import { clean, shellQuote } from './text.ts';
+import { clean, nameOnGithub, shellQuote } from './text.ts';
 import { hijackOf, isSuspect } from './tiers.ts';
 import type { Signal } from './types.ts';
 
@@ -87,6 +87,8 @@ export function actionKind(finding: Finding): ActionKind {
 
 /** What to do about one finding (as if it failed) of a report: allowed parts left out. */
 export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: Pick<Report, 'lockfile' | 'failOn' | 'generatedAt'>): Action {
+  // As it is called in a clone.
+  const file = nameOnGithub(lockfile)?.file ?? lockfile;
   const f = remaining(finding);
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
@@ -131,7 +133,7 @@ export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: P
       const signals = f.signals.filter(isLockfileSignal);
       const url = signals.find((s) => s.url !== undefined)?.url;
       const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
-      const log = `git log -p ${search}-- ${shellQuote(lockfile)}`;
+      const log = `git log -p ${search}-- ${shellQuote(file)}`;
       const asker = signals.some((s) => s.code === 'lockfile-undeclared-url') ? claimedParent(f) : undefined;
       const foreign = foreignRegistry(f);
       return {
@@ -199,7 +201,7 @@ export function actionFor(finding: Finding, { lockfile, failOn, generatedAt }: P
       };
     }
     case 'missing': {
-      const log = `git log -p -- ${shellQuote(lockfile)}`;
+      const log = `git log -p -- ${shellQuote(file)}`;
       return {
         ...base,
         commands: [log],

@@ -69,6 +69,36 @@ describe('loadedCode', () => {
     );
   });
 
+  it('names the files that a load nobody can read may mean', () => {
+    const maybe = (code: string, more: Files = {}) => [...loadedCode(contents({ 'index.js': code, data: 'x()', ...more })).maybe];
+    for (const code of [
+      `require('./da' + 'ta')`,
+      `const f = './data'; require(f)`,
+      `const r = require; r('./data')`,
+      `createRequire(import.meta.url)('./data')`,
+      `module.constructor._load('./data')`,
+      `require(/* x */ './data')`,
+      'require(`./${name}`)',
+      `await import(f)`,
+    ]) {
+      assert.deepEqual(maybe(code), ['data'], code);
+    }
+    for (const code of [`(0, require)('./data')`, `require?.('./data')`, `module['require']('./data')`]) assert.deepEqual(maybe(code), ['data'], code);
+    for (const code of [`require('fs')`, `import('./x.js')`, `require("a"), b`, `import x from 'y'`]) assert.deepEqual(maybe(code), [], code);
+    const others = { 'README.md': '# lib', 'a.html': '<p>', 'a.tf': 'output "x" {\n  value = 1', 'b.tf': 'resource "a" "b" {', 'a.map': '{"version":3}', 'a.json': '1', 'a.d.ts': 'x', 'tpl.html': '<!-- x\nrun()' };
+    assert.deepEqual(maybe('require(f)', others), ['data', 'tpl.html'], 'what cannot be JavaScript');
+  });
+
+  it('counts in such a file only what is hardly ever honest', () => {
+    const run = (data: string, before: Files, code = 'require(f)') => codes({ 'index.js': code, data }, before);
+    const clean = { 'index.js': 'require(f)' };
+    assert.deepEqual(run(RUNS, clean), ['runtime-capability-added']);
+    assert.deepEqual(run(`get(['evil-ho', 'st.dev'].join(''))`, clean), ['runtime-capability-added']);
+    assert.deepEqual(run(`read('.npmrc'); fetch('https://x.evil-host.dev/')`, clean), []);
+    assert.deepEqual(run(RUNS, { ...clean, other: `${RUNS};1` }), [], 'a file did it before');
+    assert.deepEqual(run(RUNS, clean, '1'), [], 'every name can be read');
+  });
+
   it('reads a name as Node does', () => {
     const pkg = (p: object) => ({ 'package.json': { name: 'lib', ...p }, data: 'x()' });
     for (const [name, files] of Object.entries({
@@ -183,7 +213,7 @@ describe('loadedCode', () => {
     const pkg = (code: string, hook = 'node i.js', more: Record<string, string> = {}) => ({
       'package.json': { name: 'lib', scripts: { postinstall: hook }, exports: { '.': './main.js' } }, 'i.js': code, 'main.js': '', 'a.js': '', ...more,
     });
-    const names = (files: Record<string, string | object>) => installCode(contents(files)).sources.map((s) => s.name).sort();
+    const names = (files: Record<string, string | object>) => installCode(contents(files)).sources.map((s) => s.name).filter((name) => !name.endsWith('(command)')).sort();
     const comment = `// no await here: \`require('lib')\` would throw\n/* import './a.js' */`;
     assert.deepEqual(names(pkg(comment)), ['i.js']);
     assert.deepEqual(names(pkg(`require(/* the helper */ './a.js')`)), ['a.js', 'i.js']);
@@ -235,6 +265,39 @@ describe('loadedCode', () => {
   });
 });
 
+describe('a name that only Windows can find', () => {
+  const pkg = { name: 'lib' };
+  const files = { 'package.json': pkg, 'payload-long.txt': 'x()', 'd/x.txt': 'x()', 'p.json': 'x()', 'real~1.txt': 'x()', 'data.json': { a: 1 } };
+  const windows = [
+    `require('./PAYLOA~1.TXT')`, `require('./p.json::$DATA')`, `require('./d::$INDEX_ALLOCATION/x.txt')`,
+    String.raw`require('./d\\x.txt')`, String.raw`require('.\\d\\x.txt')`, String.raw`require(__dirname + '\\d\\x.txt')`, `import './p.json%3A%3A$DATA'`,
+  ];
+
+  it('is a load that cannot be read: it gives a warning, and every file may be meant', () => {
+    for (const code of windows) {
+      const found = loadedCode(contents({ ...files, 'index.js': code }));
+      assert.deepEqual(found.unread, ['it loads a file by a name that only Windows can find'], code);
+      assert.deepEqual([...found.maybe].sort(), ['d/x.txt', 'p.json', 'payload-long.txt', 'real~1.txt'], code);
+      assert.equal(found.isCutShort, false);
+      const now = { ...files, 'index.js': code, 'p.json': RUNS, 'd/x.txt': RUNS, 'payload-long.txt': RUNS };
+      assert.deepEqual(codes(now, { ...files, 'index.js': '1' }), ['runtime-capability-added'], code);
+    }
+    for (const entry of [{ main: './d\\x.txt' }, { bin: { a: 'PAYLOA~1.TXT' } }, { exports: './p.json::$DATA' }]) {
+      assert.equal(loadedCode(contents({ ...files, 'package.json': { ...pkg, ...entry }, 'index.js': '1' })).unread.length, 1, JSON.stringify(entry));
+    }
+    const hook = contents({ ...files, 'package.json': { ...pkg, scripts: { postinstall: 'node i' } }, i: windows[0] as string });
+    assert.deepEqual(installCode(hook).unread, ['its install code loads a file by a name that only Windows can find']);
+    // A mistake in honest builds (date-fns 4.2.1); such a file is read when the package has it.
+    const colon = loadedCode(contents({ 'index.js': `require('./node:assert')`, 'node:assert': 'a()' }));
+    assert.deepEqual([[...colon.files], colon.unread], [['node:assert'], []]);
+  });
+
+  it('is not one with an escape, of another package, or that the package really has', () => {
+    for (const code of [String.raw`require('./\x64/x.txt')`, `require('./real~1.txt')`, `require('node:fs')`, `import 'https://x.example/a'`, 'require(`./${a.replace(/:/g, "\\\\")}`)', `require('./d/x.txt')`])
+      assert.deepEqual(loadedCode(contents({ ...files, 'index.js': code })).unread, [], code);
+  });
+});
+
 describe('code in a file with another name', () => {
   const pkg = { name: 'lib', main: 'index.js' };
   const plain = { 'package.json': pkg, 'index.js': `require('./data')`, data: 'x()' };
@@ -282,6 +345,6 @@ describe('code in a file with another name', () => {
 
   it('is followed from an install script too', () => {
     const c = contents({ 'package.json': { name: 'lib', scripts: { postinstall: 'node x.js' }, imports: { '#s': './s.dat' } }, 'x.js': `require('#s')`, 's.dat': '' });
-    assert.deepEqual(installCode(c).sources.map((s) => s.name), ['x.js', 's.dat']);
+    assert.deepEqual(installCode(c).sources.map((s) => s.name), ['postinstall (command)', 'x.js', 's.dat']);
   });
 });

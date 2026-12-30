@@ -8,6 +8,7 @@ import { mapLimit } from '../pool.ts';
 import { signal } from '../tiers.ts';
 import type { Signal } from '../types.ts';
 import { sameOwner } from './confusion.ts';
+import { distHashes, lockedHashes } from './published.ts';
 
 const NPMJS = 'https://registry.npmjs.org';
 const ACCEPT = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
@@ -65,20 +66,9 @@ async function publicDocument(name: string, http: HttpOptions | undefined): Prom
  * depends on the installer and the algorithms it knows, so each one must be one of npmjs.
  */
 function sameContents(e: Entry, raw: unknown): boolean {
-  const dist = isObject(raw) && isObject(raw['dist']) ? raw['dist'] : {};
-  const published = hashes(`${typeof dist['integrity'] === 'string' ? dist['integrity'] : ''} ${sha1Integrity(dist['shasum'])}`);
-  // Yarn 1 may keep the hash in the URL.
-  const locked = hashes(e.integrity ?? sha1Integrity(/#([0-9a-f]{40})$/.exec(e.resolved ?? '')?.[1]));
+  const published = distHashes(raw);
+  const locked = lockedHashes(e);
   return locked.length > 0 && locked.every((h) => published.includes(h));
-}
-
-/** The hashes of an integrity, without their options. */
-function hashes(integrity: string): string[] {
-  return integrity.split(/\s+/).filter((h) => h !== '').map((h) => h.replace(/\?.*$/, ''));
-}
-
-function sha1Integrity(hex: unknown): string {
-  return typeof hex === 'string' && /^[0-9a-f]{40}$/.test(hex) ? `sha1-${Buffer.from(hex, 'hex').toString('base64')}` : '';
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

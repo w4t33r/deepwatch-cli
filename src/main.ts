@@ -13,6 +13,7 @@ import { annotations, stepSummary } from './github.ts';
 import { inspect, inspectSummary, renderInspection } from './inspect.ts';
 import { renderCsv, summaryLine } from './report.ts';
 import { toSarif } from './sarif.ts';
+import { openRepository, repositoryName, type Repository } from './repository.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
 import { renderReport, type Style } from './terminal.ts';
@@ -47,9 +48,13 @@ export interface Deps {
 export const USAGE = `Usage:
   deepwatch scan [lockfile] [options]   check a lockfile, or the one in a folder (default: the
                                         current folder)
-  deepwatch inspect <name@version> [options]
+  deepwatch scan https://github.com/<owner>/<repo> [options]
+                                        check a public repository without a clone: the
+                                        lockfile at the top of its default branch
+  deepwatch inspect <name[@version]> [options]
                                         look into one package: its registry history,
-                                        advisories and hijack signals
+                                        advisories and hijack signals; without a
+                                        version, or with @latest, the latest one
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
   deepwatch --version                   print the version
 
@@ -63,7 +68,8 @@ Options for scan:
                          epss:0.1  suspect, or one with an EPSS probability of 10%
                                    or more
                          none      never
-  --cooldown <hours>   a release younger than this counts as fresh. Default: 72
+  --cooldown <hours>   a release younger than this counts as fresh: whole hours,
+                       1 to 720. Default: 72
   --registry <url>     a registry of yours that packages may come from, besides npmjs
                        and your own npm settings; needed for one that only a file
                        of the project names (repeatable)
@@ -88,7 +94,9 @@ Options for inspect: --fail-on, --cooldown, --allowlist, --json, --offline,
   --lockfile <file>    also show the package's entries in this lockfile, checked
                        for tampering
   --registry <url>     the registry to ask (the first, if repeated); each one also
-                       counts as yours. Default: https://registry.npmjs.org
+                       counts as yours. Default: https://registry.npmjs.org, or
+                       the one that your own npm settings name for the package's
+                       scope or, without a version, for every package
 
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
 `;
@@ -183,8 +191,12 @@ async function runScan(args: readonly string[], io: Out, deps: Deps): Promise<nu
   const cooldownHours = parseCooldown(values.cooldown);
 
   const { progress } = io;
-  const report = await scan({
-    lockfile: await lockfileAt(positionals[0] ?? process.cwd()),
+  const place = positionals[0] ?? process.cwd();
+  const name = repositoryName(place);
+  if (name) progress?.('Asking GitHub for the files of the repository');
+  const repository = name && (await openRepository(name, deps.http).finally(() => progress?.(undefined)));
+  const scanAt = async (path: string) => scan({
+    lockfile: await lockfileAt(path),
     ...(progress && { onProgress: progress }),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
@@ -199,7 +211,8 @@ async function runScan(args: readonly string[], io: Out, deps: Deps): Promise<nu
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  }).finally(() => progress?.(undefined));
+  });
+  const report = await (repository ? scanRepository(repository, scanAt) : scanAt(place)).finally(() => progress?.(undefined));
 
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
@@ -220,6 +233,17 @@ async function runScan(args: readonly string[], io: Out, deps: Deps): Promise<nu
   }
   if (values.github ?? env['GITHUB_ACTIONS'] === 'true') await reportToGithub(report, io, env);
   return report.failed ? EXIT.fail : EXIT.pass;
+}
+
+/** The same scan of files that GitHub has. Paths are written as the repository has them, the lockfile as its page. */
+async function scanRepository(repository: Repository, scanAt: (path: string) => Promise<Report>): Promise<Report> {
+  try {
+    const report = await repository.run(() => scanAt(repository.root));
+    return { ...report, lockfile: repository.urlOf(report.lockfile), warnings: report.warnings.map((w) => repository.readable(w)) };
+  } catch (err) {
+    if (err instanceof InputError) throw new InputError(repository.readable(err.message));
+    throw err;
+  }
 }
 
 /**
@@ -259,8 +283,9 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     },
   });
   if (positionals.length !== 1) {
-    throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21');
+    throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21, or its name for the latest version');
   }
+  if (values.lockfile !== undefined && repositoryName(values.lockfile)) throw new InputError('--lockfile takes a file on this disk, not an address');
   io.progress?.(`Looking up ${positionals[0] as string}`);
   const result = await inspect({
     spec: positionals[0] as string,

@@ -55,6 +55,21 @@ describe('a setting that makes an install ignore the lockfile', () => {
     assert.deepEqual(await warned({ 'a/.npmrc': 'lockfile=false\n' }, 'pnpm', 'x.lock', ['a']), [], 'a package of the workspace');
   });
 
+  it('knows the inner names that pnpm 10 takes from pnpm-workspace.yaml', async () => {
+    const file = 'pnpm-workspace.yaml';
+    for (const text of ['useLockfile: false', 'useLockfile:', 'useLockfile: 0', 'useLockfile: ""', 'lockfile: true\nuseLockfile: false']) {
+      const [first, ...more] = await warned({ [file]: `${text}\n` }, 'pnpm');
+      assert.match(first ?? '', /^pnpm-workspace\.yaml turns useLockfile off: /, text);
+      assert.deepEqual(more, [], text);
+    }
+    for (const text of ['update: true', '"update": yes', 'update: "false"', 'update: latest', 'update: [a]', '"upd\\u0061te": true', '? update\n: true']) {
+      await assert.rejects(warned({ [file]: `${text}\n` }, 'pnpm'), /^InputError: pnpm-workspace\.yaml/, text);
+    }
+    for (const text of ['useLockfile: true', 'update: false', 'update:', 'update:\n  ignoreDependencies: [a]', 'updateConfig:\n  ignoreDependencies: [a]', 'catalog:\n  update: 1.0.0']) {
+      assert.deepEqual(await warned({ [file]: `${text}\n` }, 'pnpm'), [], text);
+    }
+  });
+
   it('reads no YAML for it that it would refuse, as long as nothing is turned off', async () => {
     assert.deepEqual(await warned({ 'pnpm-workspace.yaml': 'lockfile:\n  format: v13\nx: &a 1\n' }, 'pnpm'), []);
   });

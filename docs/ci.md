@@ -7,8 +7,8 @@ the KEV/EPSS cache between runs:
 set -e                                           # stop at the first command that fails
 project="$PWD"
 cd "$(mktemp -d)"
-npx --yes deepwatch-cli@0.6.2 update             # once a day, or when the cache is empty
-npx --yes deepwatch-cli@0.6.2 scan "$project" --offline --json "$project/report.json"
+npx --yes deepwatch-cli@0.6.3 update             # once a day, or when the cache is empty
+npx --yes deepwatch-cli@0.6.3 scan "$project" --offline --json "$project/report.json"
 cd "$project"
 npm ci                                           # only runs if the scan passed
 ```
@@ -38,7 +38,7 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx --yes deepwatch-cli@0.6.2 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
+- run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE" --json "$GITHUB_WORKSPACE/report.json"
   working-directory: ${{ runner.temp }}   # outside the project, see above
 - run: npm ci
 ```
@@ -67,6 +67,55 @@ advisories is escaped: it cannot start a workflow command, there or in the log, 
 images or HTML in the summary. `--no-github` turns both off; `--github` turns the annotations on
 outside GitHub Actions.
 
+## GitLab CI
+
+A job of its own in the stage `.pre`, before every job that installs:
+
+> This example follows GitLab's documentation, and its script was tried in a shell. It has not been
+> run on GitLab yet: if something does not work there, please [open an
+> issue](https://github.com/w4t33r/deepwatch-cli/issues).
+
+```yaml
+deepwatch:
+  stage: .pre
+  image: node:24
+  script:
+    - |
+      tracked="$(git ls-files -- .deepwatch-cache)"
+      if [ -n "$tracked" ]; then echo "the repository must not bring a .deepwatch-cache"; exit 2; fi
+    - cd "$(mktemp -d)"   # outside the project, see above
+    - npx --yes deepwatch-cli@0.6.1 scan "$CI_PROJECT_DIR" --cache-dir "$CI_PROJECT_DIR/.deepwatch-cache" --json "$CI_PROJECT_DIR/report.json"
+  cache:
+    key: deepwatch
+    paths:
+      - .deepwatch-cache/
+  artifacts:
+    when: always          # the report of a scan that fails, too
+    paths:
+      - report.json
+```
+
+- When the scan fails, the jobs of the later stages do not start. A job with `needs` does not wait
+  for its stage: add `deepwatch` to its `needs`. If your jobs have `rules`, give this one the same,
+  or a pipeline can run without it.
+- A scan that ends with exit code `2` writes no report. In a public project with public pipelines
+  anyone can download the artifact; `artifacts:access` limits that.
+
+deepwatch trusts what is in its cache, so nobody else may write the one that the default branch
+reads:
+
+- GitLab caches only folders inside the project, where a commit could bring files of its own. The
+  first step refuses that.
+- GitLab [keeps a cache for protected branches](https://docs.gitlab.com/ci/caching/#cache-key-names)
+  apart from the others. Keep the default branch protected and "Use separate caches for protected
+  branches" on, and do not set `cache:unprotect`.
+- The pipeline of a merge request from a fork runs in the fork, with the fork's cache. But a member
+  can also [run it in your project](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#use-with-forked-projects),
+  with the `.gitlab-ci.yml` of the fork, and when a Maintainer or Owner starts a pipeline, GitLab
+  gives it the protected cache. No setting in your own file prevents that: read the changes before
+  you start it. If you cannot rule it out, leave out `cache`, `--cache-dir` and the first step: the
+  scan then only takes longer.
+
 ## Daily scan
 
 A version is often called malware, or removed from npm, only days after it was merged. A scan
@@ -86,7 +135,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - run: npx --yes deepwatch-cli@0.6.2 scan "$GITHUB_WORKSPACE"
+      - run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE"
         working-directory: ${{ runner.temp }}
 ```
 
@@ -108,7 +157,7 @@ steps:
   - uses: actions/setup-node@v7
     with:
       node-version: '24'
-  - run: npx --yes deepwatch-cli@0.6.2 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
+  - run: npx --yes deepwatch-cli@0.6.3 scan "$GITHUB_WORKSPACE" --sarif "$GITHUB_WORKSPACE/deepwatch.sarif"
     working-directory: ${{ runner.temp }}
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''
