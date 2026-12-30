@@ -52,10 +52,25 @@ whose name does not end in `.tgz`, `.tar.gz` or `.tar`: if the file is yours, re
 npmjs and yarnpkg, every `--registry <url>`, `$npm_config_registry` (for Yarn 2+ also
 `$YARN_NPM_REGISTRY_SERVER`), and the registries in your own npm settings: the `npm_config_*`
 variables, your `.npmrc` (`$npm_config_userconfig`, which `actions/setup-node` with `registry-url`
-sets, otherwise `~/.npmrc`) and the global npmrc. A `~/.npmrc` or global npmrc that lies inside
-the scanned repository, also through a link, does not count as yours. If one of your files cannot
-be read, a warning says so and its registries are not trusted. No public mirror is trusted by
-default.
+sets, otherwise `~/.npmrc`) and the global npmrc. For a pnpm lockfile also the settings that
+pnpm 11 and 12 keep for you: the `PNPM_CONFIG_*` variables, and `config.yaml` and `auth.ini` in
+your pnpm folder. If one of your files cannot be read, a warning says so and its registries are
+not trusted. No public mirror is trusted by default.
+
+A settings file in the scanned repository counts as the project's, not as yours, whoever names it
+and also through a link:
+
+| The file is in the repository | Result |
+| --- | --- |
+| a variable or another setting leads to it: `npm_config_userconfig`, `npm_config_globalconfig`, `npm_config_prefix`, for pnpm also `PNPM_CONFIG_NPMRC_AUTH_FILE`, `PNPM_CONFIG_USERCONFIG`, `PNPM_CONFIG_HOME` and `XDG_CONFIG_HOME` | the same rules as for the project's own files, in the table below |
+| it is there because your home folder is (`HOME`, `APPDATA`, `LOCALAPPDATA`) | a warning, and its registries are not trusted |
+
+The repository goes up to the folder with `.git`. Without one, it is the folder of the lockfile,
+`$GITHUB_WORKSPACE` and the folder that npm calls the project. A relative path counts from the
+folder of the lockfile and from the one that deepwatch runs in.
+
+If the registry in such a file is yours, `--registry <url>` settles it, also where your own
+settings would have come first.
 
 A registry that your settings name for one scope is trusted as a host, for other scopes as well.
 The exception are addresses where everybody can publish under a scope of their own: GitHub
@@ -67,7 +82,11 @@ packages come from. `--registry https://npm.pkg.github.com` trusts every scope t
 
 A line of your `.npmrc` that npm does not read, below a `[section]` or with capital letters
 (`Registry=`), confirms nothing, and a warning says so. Nor does an `npm_config_@scope:registry`
-variable that a `.env` file of the project sets.
+or `PNPM_CONFIG_*` variable that a `.env` file of the project sets, or a registry in your settings
+that is filled in from such a variable. For npm, pnpm and Bun, a registry for every package that
+comes from there is an error (exit `2`) until `--registry` confirms it, also when it is
+`$npm_config_registry` itself. The `.env` files count from the folder of the lockfile up to the
+top of the repository.
 
 A registry that only a file of the project names is not trusted, because whoever changes the
 lockfile can change that file as well:
@@ -92,19 +111,29 @@ so. OSV is still asked.
 
 Only the files that the lockfile's package manager reads count: `.npmrc` for npm, pnpm, Bun and
 Yarn 1 (for pnpm also in the workspace's folder and in each package's); `pnpm-workspace.yaml` for
-pnpm; `bunfig.toml` and the `.env` files that Bun loads (`.env`, `.env.local`, `.env.production`
-and so on) for Bun; `.yarnrc` for Yarn 1; `.yarnrc.yml` for Yarn 2+, also in the folders above up
+pnpm, and its `registry` also for npm and Bun, because pnpm 10 hands it to the scripts it runs;
+`bunfig.toml` and the `.env` files that Bun loads (`.env`, `.env.local`, `.env.production`
+and so on) for Bun; `.yarnrc` for Yarn 1, and also for npm, pnpm and Bun, because Yarn 1 hands its
+settings to the scripts it runs; `.yarnrc.yml` for Yarn 2+, also in the folders above up
 to the root of the repository, with variables from `.env.yarn` and the files that
 `injectEnvironmentFiles` names. A setting there that names a registry but cannot be read for sure
 is an error too (exit `2`): a variable that is not set, a file in UTF-16, a `.yarnrc` in which a
 line is not one whole setting (Yarn can read that in more than one way), an `.npmrc` for npm or
 pnpm that sets `userconfig`, `globalconfig` or a `prefix` whose folder has npm settings, or, for
-pnpm, names another settings file in any other way, a setting in `pnpm-workspace.yaml` whose name
-cannot be read as written, or a package from a registry with a prefix of its own in
-`pnpm-workspace.yaml`. With Yarn 1, a file that cannot be read as text is a warning, and its
+pnpm, names another settings file in any other way, or a package from a registry with a prefix of
+its own in `pnpm-workspace.yaml`. With Yarn 1, a file that cannot be read as text is a warning, and its
 registries are not trusted. A setting of pnpm or Bun that may name a registry and that deepwatch
-does not know is a warning. When a script runner hands the project's own setting on as
-`$npm_config_registry`, as `npm run` does, it still counts as the project's.
+does not know is a warning.
+
+For a lockfile of pnpm, npm or Bun, a `pnpm-workspace.yaml` must be one that deepwatch can read as a
+whole: YAML without anchors, aliases, tags and tabs, in which every setting at the top level is
+written as pnpm writes its own (letters and digits, like `storeDir`). Any other file, or one that
+sets `userconfig` or `globalconfig`, is an error (exit `2`), also with `--registry`.
+
+In a package.json script, package managers hand the project's own settings on as variables such as
+`$npm_config_registry`. There, a registry that an `.npmrc`, a `.yarnrc` or a `pnpm-workspace.yaml`
+of the project names still counts as the project's: an error for every lockfile but Yarn's, until
+`--registry` confirms it.
 
 The same files can set a proxy, which then sees every download while the URLs stay those of npmjs.
 Together with TLS checks turned off (`strict-ssl=false`), an own certificate authority (`cafile`)
@@ -184,7 +213,11 @@ What the project asks for comes from the `package.json` next to the lockfile and
 workspaces, with their `overrides` and `resolutions`, and from the overrides and catalogs in
 `pnpm-workspace.yaml` and `.yarnrc.yml`. A lockfile repeats these specs, but not every package
 manager compares the two, so the copy counts only when there is no `package.json` next to the
-lockfile. Nor do they check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git
+lockfile. One that is there and cannot be read ends the scan with exit code 2, in a workspace as
+well. With pnpm, `package.json5` (plain JSON only) and `package.yaml` count in its place, as they
+do for pnpm; with Bun, package.json may have comments and trailing commas.
+
+Nor do package managers check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git
 repository or a tarball that an edited entry points to, and every one of them, npm 12, pnpm 12 and
 Yarn 4 included, installs another package under the name of the one asked for. The dependency
 specs that a dependency's entry claims are only written in the lockfile, so they are not trusted:

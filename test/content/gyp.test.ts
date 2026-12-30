@@ -58,8 +58,65 @@ describe('readGyp', () => {
     assert.deepEqual(readGyp(`{'conditions': [["${coded}", {}]]}`).risks, ['runs Python code', 'spells its text in character codes']);
   });
 
+  it('reads strings as Python does', () => {
+    const run = '<!(node a.js)';
+    const octal = [...run].map((c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`).join('');
+    for (const source of [
+      `""" "${run}" """`, `'''${run}'''`, `"""a "quote" ${run}"""`, `"${octal}"`, `u"${run}"`, `r'${run}'`, `f"${run}"`, `Rb'${run}'`,
+      `"<!(node" " a.js)"`, `"<" "!(node a.js)"`, `"<!(no" + 'de a.js)'`, `("<!(no"\n  "de a.js)")`, `"<!(no\\\nde a.js)"`, `"<!(no\\\r\nde a.js)"`,
+      `"x" # a comment\r, "${run}"`, `"<!(no"  # "a\n "de a.js)"`,
+    ]) {
+      const { commands, unread } = readGyp(`{"sources": [${source}]}`);
+      assert.deepEqual([commands, unread], [['node a.js'], []], source);
+    }
+    // A backslash before any other character stays, and in a raw string before each.
+    const kept = String.raw`{"a": ["<\!(node a.js)", r"\x3c!(node a.js)", r'\'', "<!(sed s/\./x/)", f"\}}", b"\u003c!(node a.js)"]}`;
+    assert.deepEqual(readGyp(kept).commands, [String.raw`sed s/\./x/`]);
+  });
+
+  it('names what is no plain literal', () => {
+    for (const value of [
+      `"%s!(node a.js)" % "<"`, `")sj.a edon(!<"[::-1]`, `"".join(["<", "!(node a.js)"])`, `f"{'<'}!(node a.js)"`,
+      `"\\N{LESS-THAN SIGN}!(node a.js)"`, `["<!(node a.js)"][0]`, `"a" * 3`, `x`,
+    ]) {
+      assert.deepEqual(readGyp(`{"sources": [${value}]}`).unread, ['computes its text'], value);
+    }
+    assert.deepEqual(readGyp(`{'a': 1, 'b': -0.5, 'c': True, 'd': (0x1f, None,), 'e': [["OS=='win'", {}]] + [],}`).unread, []);
+    assert.deepEqual(readGyp(ADDON).unread, []);
+  });
+
+  it('finds the commands of every phase, as lists and as modules, and names those from variables', () => {
+    for (const run of ['<!(node a.js)', '>!(node a.js)', '^!@(node a.js)', `<!(['node', 'a.js'])`]) {
+      assert.deepEqual(readGyp(`{"sources": ["${run}"]}`).commands, ['node a.js'], run);
+    }
+    assert.deepEqual(readGyp(`{"sources": ["<!pymod_do_main(tools a)"]}`).commands, ['python tools.py a']);
+    for (const run of ['<!(<(c))', '<!@( <(c) )', '<(c)!(node a.js)']) assert.deepEqual(readGyp(`{"variables": {"c": "x"}, "sources": ["${run}"]}`).unread, ['runs a command that it takes from a variable'], run);
+    assert.deepEqual(readGyp(`{"sources": ["<!(node a.js <(node_root_dir)/include <!(node b.js))", "<!(<(cc) --version)", "<(d)/a.c", "a->b"], "conditions": [["<(v)>=8 and <(v) < 9", {}]]}`).unread, []);
+  });
+
+  it('follows the files it includes, whatever their names', () => {
+    const { includes, unread } = readGyp(`{"includes": ["a.txt", "b.gypi"], "targets": [{"includes": [], "sources": ["x.c", "y.c"], "dependencies": ["sub/f.gyp:g", "z:t"]}, {"includes": ["c.json"]}]}`);
+    assert.deepEqual([includes, unread], [['a.txt', 'b.gypi', 'sub/f.gyp', 'c.json'], []]);
+    for (const list of [`[]+['a.js']`, `[] + \\\n ( [] +\n["a.js"])`, `['x.txt',]+['a.js']`, `(['x.txt'])+['a.js']`]) {
+      assert.ok(readGyp(`{'includes': ${list}, 'sources': ['b.c']}`).includes.includes('a.js'), list);
+      assert.ok(!readGyp(`{'includes': ${list}, 'sources': ['b.c']}`).includes.includes('b.c'), list);
+      assert.match(readGyp(`{'action': ${list}, 'sources': ['b.c']}`).commands[0] ?? '', /a\.js$/, list);
+    }
+    // Two tuples, or two strings in brackets: every name is read, and a warning says that the text is computed.
+    for (const list of [`('x.gypi', 'a.gypi') + ('x.gypi',)`, `('a.gypi') + ('x.gypi',)`, `(('x.gypi', 'a.gypi') \\\n ) +\n(('x.gypi'),)`]) {
+      const { includes, unread } = readGyp(`{'includes': ${list}, 'sources': ['b.c']}`);
+      assert.deepEqual([includes.includes('a.gypi'), unread], [true, ['computes its text']], list);
+    }
+    assert.deepEqual(readGyp(`{'includes': ['x' + '.gypi'], 'action': ['node', 'a' + ('.js')]}`), { commands: ['node a.js'], includes: ['x.gypi'], risks: [], unread: [] });
+    assert.deepEqual(readGyp(`{'action': [], 'includes': [], 'sources': ['b.c']}`), { commands: [], includes: [], risks: [], unread: [] });
+    const many = (n: number) => readGyp(`{"includes": [${Array.from({ length: n }, (_, i) => `"${i}.txt"`).join()}]}`);
+    assert.deepEqual([many(60).includes.length, many(60).unread], [60, []]);
+    assert.deepEqual(many(501).unread, ['includes more than 500 files']);
+    assert.deepEqual(readGyp(`{"includes": [${'"a.txt",'.repeat(500)} "b.txt"]}`).unread, ['includes more than 500 files'], 'one name many times');
+  });
+
   it('takes linear time on hostile text', () => {
-    for (const unit of ['<!(', '<!(a)', '"\\x', "'", '(', '\\', "'action','a',", '__class']) {
+    for (const unit of [`'<(a)!(',`, ']', ']+[', ']+', '] )', `'includes',]+[`, `'includes'${' '.repeat(2000)}`, `'includes','a',`, `'<','<(a)',`, `<(a)!`, '<!(', '<!(a)', '>!([', '<(a)', '"""', '"a"+', "'a':'<(a)<!(<(a))',", 'f"{', '\\N{', 'r', '1', '"\\x', "'", '(', '\\', "'action','a',", '__class', ')', ']', '+', ' ', ') ', '] ', '+ ', ')+', ']+', `)${' '.repeat(2000)}`, `]${' '.repeat(2000)}`, `]${')'.repeat(2000)}`, `]+${'('.repeat(2000)}`, "'a')+(", "'a',)+('b',"]) {
       for (const wrap of ['', '"']) {
         const text = wrap + unit.repeat(Math.ceil(300_000 / unit.length)) + wrap;
         const start = cpuTime();
@@ -72,6 +129,12 @@ describe('readGyp', () => {
 
 describe('a package with a binding.gyp', () => {
   const before = contents('1.0.0', { 'package.json': PKG });
+
+  it('says when a build reads too many files', () => {
+    const read = (gyp: string, files: Record<string, string>) => installCode(contents('1.0.0', { 'package.json': PKG, 'binding.gyp': gyp, ...files }));
+    const many = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`g${i}.gypi`, '{}']));
+    assert.deepEqual(read(`{"variables": {${Object.keys(many).map((name) => `"${name}": "${name}"`).join()}}}`, many).unread, ['its build reads more than 2000 files']);
+  });
 
   it('is flagged for a payload in it, and the file it starts is read', () => {
     const now = contents('1.0.1', {

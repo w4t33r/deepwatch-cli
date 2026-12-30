@@ -67,6 +67,13 @@ describe('annotations', () => {
     assert.match(annotations(relative, '/repo', '/repo/app').lines[0] ?? '', /^::warning file=app\/package-lock\.json,/);
   });
 
+  it('leaves the file out when its path has control characters', () => {
+    for (const c of ['\u001b[31m', '\u009b31m', '\u202e', '\n']) {
+      const { lines } = annotations(report([finding(), finding({ failing: true })], { lockfile: `/repo/a${c}/package-lock.json` }), '/repo', '/');
+      for (const line of lines) assert.match(line, /^::(?:error|warning) title=[^\u001b\u009b\u202e\n]*$/);
+    }
+  });
+
   it('keeps text from outside on one command line', () => {
     const evil = finding({
       name: 'evil\n::stop-commands::token\r\n::add-mask::x',

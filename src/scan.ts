@@ -10,8 +10,8 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { withConfigDependencies } from './lockfile/config-deps.ts';
-import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
-import { LineFinder } from './lockfile/locate.ts';
+import { introducedBy, shortestPaths } from './lockfile/introduced.ts';
+import { findLines } from './lockfile/locate.ts';
 import { committedModules } from './lockfile/committed.ts';
 import { allowedRegistries } from './lockfile/registries.ts';
 import {
@@ -99,7 +99,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const config = await allowedRegistries(opts.lockfile, read, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
-  const manifest = await manifestDeps(opts.lockfile, warnings, read.folders);
+  const manifest = await manifestDeps(opts.lockfile, warnings, read.folders, read.installer);
   warnings.push(...(await committedModules(opts.lockfile, read, manifest.workspaces)));
   const { specs, direct, own } = projectDeps(read, manifest);
   const parsed = onRegistries(read, specs, config.registries, config.rules);
@@ -267,20 +267,20 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const failingAtFirst = findings.filter((f) => f.failing);
   if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
   warnings.push(...unjudged(findings, opts.failOn), ...noLongerFailing(findings, opts.failOn));
-  const lines = new LineFinder(text);
-  const via = introducedBy(parsed, extraRoots);
+  const lines = findLines(text, findings.map((f) => ({ path: f.paths[0], urls: f.signals.flatMap((s) => s.url ?? []) })));
+  const via = introducedBy(parsed, findings.map((f) => `${f.name}@${f.version}`), extraRoots);
   const paths = shortestPaths(parsed, findings.filter((f) => f.failing).map((f) => `${f.name}@${f.version}`), extraRoots);
-  for (const f of findings) {
+  for (const [i, f] of findings.entries()) {
     const direct = via.get(`${f.name}@${f.version}`);
     if (direct) {
-      f.introducedBy = direct.slice(0, INTRODUCED_MAX);
-      f.introducedByCount = direct.length;
+      f.introducedBy = direct.names;
+      f.introducedByCount = direct.count;
     }
     const path = paths.get(`${f.name}@${f.version}`);
     if (path) f.introducedPath = path;
     const previous = facts.facts.get(`${f.name}@${f.version}`)?.previous?.version;
     if (previous !== undefined) f.previous = previous;
-    const line = lines.line(f.paths[0], f.signals.flatMap((s) => s.url ?? []));
+    const line = lines[i];
     if (line !== undefined) f.line = line;
   }
   const failing = findings.filter((f) => f.failing).length;

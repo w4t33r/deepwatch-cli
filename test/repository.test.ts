@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { InputError } from '../src/errors.ts';
 import { glob, readFile, readFrom } from '../src/files.ts';
+import { pnpmConfigFolders } from '../src/lockfile/pnpm-user.ts';
 import { main } from '../src/main.ts';
 import { openRepository, Repository, repositoryName } from '../src/repository.ts';
 import type { Report } from '../src/scan.ts';
@@ -80,7 +81,7 @@ const WORKSPACES = {
   'packages/x/package.json': JSON.stringify({ dependencies: { a: 'https://codeload.test/a.tgz' } }),
   'packages/x/node_modules/y/package.json': '{ not JSON',
   'Apps/web/package.json': '{}',
-  'deep/one/two/package.json': '{ not JSON',
+  'deep/one/two/package.json': '{}',
 };
 const PNPM = { 'package.json': '{}', 'pnpm-lock.yaml': sample('pnpm-v9.yaml') };
 const YARN = { 'package.json': '{}', 'yarn.lock': sample('yarn-berry.lock') };
@@ -101,6 +102,7 @@ const PROJECTS: Record<string, Record<string, string>> = {
   'Yarn 1': YARN1,
   Bun: BUN,
   workspaces: WORKSPACES,
+  'a workspace whose package.json cannot be read': { ...WORKSPACES, 'deep/one/two/package.json': '{ not JSON' },
   'a workspace pattern that takes Node minutes': { ...WORKSPACES, 'package.json': JSON.stringify({ workspaces: ['{a,b}'.repeat(20), 'packages/*'] }) },
   'a node_modules in the repository': { ...PLAIN, 'node_modules/a/package.json': '{}', 'node_modules/@s/b/i.js': '' },
   'a node_modules in a workspace, and one above it': { ...WORKSPACES, 'packages/node_modules/z/i.js': '', 'deep/one/two/node_modules/z/i.js': '' },
@@ -206,7 +208,8 @@ describe('scan https://github.com/<owner>/<repo>', () => {
       syncBuiltinESMExports();
     }
     assert.ok(opened.includes(join(own, 'npmrc')), 'the recorder works, and the settings of the user are read');
-    const theirs = [join(own, 'npmrc'), ...['.npmrc', '.yarnrc'].map((f) => join(home, f)), ...['npmrc', 'yarnrc'].map((f) => join(prefix, 'etc', f))];
+    const theirs = [join(own, 'npmrc'), ...['.npmrc', '.yarnrc'].map((f) => join(home, f)), ...['npmrc', 'yarnrc'].map((f) => join(prefix, 'etc', f)),
+      ...pnpmConfigFolders({}, home).flatMap(({ folder }) => ['config.yaml', 'auth.ini'].map((f) => join(folder, f)))];
     assert.deepEqual(opened.filter((p) => !theirs.includes(p) && !/[\\/]cache[\\/][\w.-]+$/.test(p)), []);
     // Confirmed by the user's own settings, which are on the disk.
     assert.equal(result.code, 0, result.stderr);

@@ -22,16 +22,17 @@ describe('introducedBy', () => {
     ['bun.lock', 'bun.lock'],
   ] as const) {
     it(`names the direct dependencies a package comes through: ${file}`, () => {
-      const via = introducedBy(parseLockfile(as, fixture(file)), pairs);
-      assert.deepEqual(via.get('ms@2.1.2'), ['debug@4.3.4']);
-      assert.ok(via.get('has-flag@4.0.0')?.includes('chalk@4.1.2'));
-      assert.deepEqual(via.get('ms@2.0.0'), ['ms@2.0.0'], 'an alias is a direct dependency under its real name');
-      assert.deepEqual(via.get('chalk@4.1.2'), ['chalk@4.1.2']);
+      const via = introducedBy(parseLockfile(as, fixture(file)), ['ms@2.1.2', 'has-flag@4.0.0', 'ms@2.0.0', 'chalk@4.1.2'], pairs);
+      assert.deepEqual(via.get('ms@2.1.2'), { names: ['debug@4.3.4'], count: 1 });
+      assert.ok(via.get('has-flag@4.0.0')?.names.includes('chalk@4.1.2'));
+      assert.equal(via.size, 4, 'no other');
+      assert.deepEqual(via.get('ms@2.0.0')?.names, ['ms@2.0.0'], 'an alias is a direct dependency under its real name');
+      assert.deepEqual(via.get('chalk@4.1.2')?.names, ['chalk@4.1.2']);
     });
   }
 
   it('finds no roots in Yarn 1 without package.json', () => {
-    assert.equal(introducedBy(parseLockfile('yarn.lock', fixture('yarn-v1.lock'))).size, 0);
+    assert.equal(introducedBy(parseLockfile('yarn.lock', fixture('yarn-v1.lock')), ['ms@2.1.2']).size, 0);
   });
 
   it('resolves nested node_modules and workspace links the way Node does', () => {
@@ -47,10 +48,19 @@ describe('introducedBy', () => {
         'node_modules/c': { version: '1.0.0' },
       },
     });
-    const via = introducedBy(parseLockfile('package-lock.json', lock));
-    assert.deepEqual(via.get('b@1.5.0'), ['a@1.0.0'], 'the nested copy is a\'s');
-    assert.deepEqual(via.get('b@2.0.0'), ['b@2.0.0'], 'the workspace depends on it directly');
-    assert.deepEqual(via.get('c@1.0.0'), ['a@1.0.0', 'b@2.0.0']);
+    const via = introducedBy(parseLockfile('package-lock.json', lock), ['b@1.5.0', 'b@2.0.0', 'c@1.0.0']);
+    assert.deepEqual(via.get('b@1.5.0')?.names, ['a@1.0.0'], 'the nested copy is a\'s');
+    assert.deepEqual(via.get('b@2.0.0')?.names, ['b@2.0.0'], 'the workspace depends on it directly');
+    assert.deepEqual(via.get('c@1.0.0'), { names: ['a@1.0.0', 'b@2.0.0'], count: 2 });
+  });
+
+  it('counts all and names the first, over a cycle and more than 32 of them', () => {
+    const names = Array.from({ length: 70 }, (_, i) => `p${String(i).padStart(2, '0')}`);
+    const packages = Object.fromEntries(names.map((name, i) => [`node_modules/${name}`, { version: '1.0.0', dependencies: { [names[(i + 1) % 70] as string]: '1' } }]));
+    const lock = JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: Object.fromEntries(names.slice(1).map((n) => [n, '1'])) }, ...packages } });
+    assert.deepEqual(introducedBy(parseLockfile('package-lock.json', lock), ['p00@1.0.0', 'none@1.0.0']), new Map([
+      ['p00@1.0.0', { names: ['p01', 'p02', 'p03', 'p04', 'p05'].map((n) => `${n}@1.0.0`), count: 69 }],
+    ]));
   });
 });
 

@@ -9,7 +9,7 @@ These are the options of `scan`. [`inspect`](inspect.md#inspect-a-package) has a
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or [signals that are enough together](hijack-signals.md#what-fails)), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72`; whole hours from 1 to 720 |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
-| `--registry <url>` | a registry of yours that packages may come from, besides npmjs and those in your own npm settings; repeatable. One that only a file of the project names needs it ([which registries are trusted](lockfile-checks.md#which-registries-are-trusted)) |
+| `--registry <url>` | a registry of yours that packages may come from, besides npmjs and those in your own npm settings; repeatable. One that only a file of the project names needs it, also when a variable of yours leads to that file ([which registries are trusted](lockfile-checks.md#which-registries-are-trusted)) |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](accepted-risk.md#accepted-risk)) |
 | `--verbose` | list every finding, with its advisories and signals |
 | `--json <file>` | full [report](json-report.md#json-report); `-` prints it to stdout |
@@ -77,7 +77,12 @@ writes `bun.lock` next to it. pnpm 7 and older (lockfileVersion 5) are not suppo
 The YAML of `pnpm-lock.yaml` and Yarn 2+ is read by a strict parser of the subset those tools
 write: anchors, tags, duplicate keys or odd indentation stop the scan with exit code `2` rather
 than risk a package going unread. The same goes for the JSON that pnpm writes in
-lockfileVersion 13. When the file holds two documents (pnpm itself and `configDependencies` first, then the
+lockfileVersion 13. Three more are refused because the package manager does not write them: a
+`bun.lock` with line breaks other than LF and CRLF, a
+`package-lock.json` with a backslash in a key or with a download for a folder of the project, and
+a `pnpm-lock.yaml` that names a package without having all of its entries (`packages` and, from
+version 9, `snapshots`).
+When the file holds two documents (pnpm itself and `configDependencies` first, then the
 project), both are scanned. `configDependencies` that only `pnpm-workspace.yaml` or the
 package.json names are checked as well, because pnpm 10 does not write them into the lockfile; a
 range or a tag there that the lockfile does not have is exit code `2`.

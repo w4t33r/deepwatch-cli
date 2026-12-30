@@ -5,6 +5,7 @@ import { isOnDisk, readFile } from '../files.ts';
 import { clean } from '../text.ts';
 import { PackageCollector, readIntegrity, type Entry } from './collect.ts';
 import type { ParsedLockfile } from './index.ts';
+import { readManifest } from './manifest.ts';
 import { isExactVersion } from './spec.ts';
 import { parseYaml } from './yaml.ts';
 
@@ -80,34 +81,10 @@ async function configDependencies(root: string, locked: ReadonlyMap<string, stri
     if (folder === dirname(folder) || !isOnDisk()) break;
   }
   for (const folder of new Set([root, workspace ?? root])) {
-    const [file, text] = await manifestOf(folder);
-    if (text === undefined) continue;
-    if (file === 'package.json5') {
-      if (namesSetting(text)) throw unreadable(file, 'is not read in JSON5');
-    } else if (file === 'package.yaml') {
-      if (/configDependencies|\\|\0/.test(text)) add(member(member(parseYaml(text, file), 'pnpm'), SETTING), file);
-    } else {
-      // One that is no JSON is reported by those who need it; pnpm stops at it.
-      add(member(member(parseJson(text), 'pnpm'), SETTING), file);
-    }
+    const manifest = await readManifest(folder, 'pnpm');
+    if (manifest !== undefined) add(member(member(manifest.data, 'pnpm'), SETTING), manifest.file);
   }
   return entries;
-}
-
-/** The first of the three files that pnpm takes for the manifest of a folder. */
-async function manifestOf(folder: string): Promise<[string, string | undefined]> {
-  for (const file of ['package.json', 'package.json5', 'package.yaml']) {
-    const text = await readOptional(join(folder, file));
-    if (text !== undefined) return [file, text];
-  }
-  return ['package.json', undefined];
-}
-
-/** Whether JSON5 text can have the setting: any letter of a name may be written as an escape. */
-function namesSetting(text: string): boolean {
-  const plain = text.replace(/\\(?:u([\da-f]{4})|x([\da-f]{2})|(?:\r\n|[\n\r\u2028\u2029])|([^]))/gi, (_, u?: string, x?: string, other?: string) =>
-    u ?? x ? String.fromCharCode(Number.parseInt((u ?? x) as string, 16)) : (other ?? ''));
-  return plain.includes(SETTING);
 }
 
 function unreadable(file: string, problem: string): InputError {
@@ -120,14 +97,6 @@ async function readOptional(path: string): Promise<string | undefined> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new InputError(`cannot read ${path}: ${(err as NodeJS.ErrnoException).code ?? 'unknown error'}`);
-  }
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch {
-    return undefined;
   }
 }
 

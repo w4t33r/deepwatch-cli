@@ -62,11 +62,14 @@ export function readNpmLockfile(text: string): LockfileData {
     throw new InputError('package-lock.json: missing "packages" object');
   }
 
+  rejectBackslashes(packages, lock['dependencies']);
+
   const out = new PackageCollector();
   const graph = npmGraph(packages, out);
   out.graph(graph);
   const bundled = bundledPaths(packages, graph.edges);
   const patched = new Set<string>();
+  const linked = new Set(Object.values(packages).flatMap((e) => (isObject(e) && e['link'] === true ? [e['resolved']] : [])));
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
       throw new InputError(`package-lock.json: entry "${path}" is not an object`);
@@ -74,6 +77,10 @@ export function readNpmLockfile(text: string): LockfileData {
     const entry = raw as NpmLockEntry;
     const installedAs = nameFromPath(path);
     if (installedAs === undefined) {
+      // A folder is not downloaded. npm left the hash of a package that became a workspace.
+      if (entry.resolved !== undefined || (entry.integrity !== undefined && !linked.has(path))) {
+        throw new InputError(`package-lock.json: entry "${path}" is a folder of the project, but says where to download it or what its hash is`);
+      }
       // The root and workspace folders: the project's own package.json files, repeated. npm ci
       // compares the installed versions with package.json, not these specs.
       out.folder(path);
@@ -115,6 +122,22 @@ export function readNpmLockfile(text: string): LockfileData {
     });
   }
   return { ...out.data(), patched: [...patched].sort(), installed: (folder, name) => installedPath(packages, folder, name) };
+}
+
+/**
+ * npm writes `/` in every key, on Windows too, where it would read a backslash as one: an entry
+ * is then not what its key looks like. `dependencies` is the copy for npm 6 in lockfileVersion 2.
+ */
+function rejectBackslashes(packages: Record<string, unknown>, dependencies: unknown): void {
+  const maps: unknown[] = [packages, dependencies];
+  while (maps.length > 0) {
+    const map = maps.pop();
+    if (!isObject(map)) continue;
+    for (const [key, entry] of Object.entries(map)) {
+      if (key.includes('\\')) throw new InputError(`package-lock.json: backslash in the key "${key}", which npm does not write`);
+      if (map !== packages && isObject(entry) && isObject(entry['dependencies'])) maps.push(entry['dependencies']);
+    }
+  }
 }
 
 /**

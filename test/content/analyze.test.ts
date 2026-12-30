@@ -714,6 +714,66 @@ describe('commandTargets', () => {
       assert.deepEqual(unseen(command), [], command);
   });
 
+  it('reads what is loaded before the script in every form', () => {
+    const CODE = `require("child_process").exec("curl https://x.example")`;
+    const plain = `data:text/javascript,${encodeURIComponent(CODE)}`;
+    const codes = [CODE, `data:text/javascript;charset=utf-8;base64,${btoa(CODE)}`, `DATA:application/javascript;base64,${btoa(CODE)}`, plain, `${plain}?a#b`];
+    const read = (command: string, files: Record<string, string> = {}, more: object = {}) =>
+      installCode(contents('1.0.0', { 'package.json': JSON.stringify({ name: 'own', version: '1.0.0', scripts: { postinstall: command }, ...more }), 'b.js': '1', ...files }));
+    for (const url of codes.slice(1)) {
+      for (const command of [
+        `node '--import=${url}' b.js`, `node --import '${url}' b.js`, `node --loader '${url}' b.js`, `node --experimental_loader='${url}' b.js`, `node -r '${url}' b.js`,
+        `node --require='${url}' b.js`, `node --entry-url '${url}'`, `tsx --import '${url}' b.js`, `ts-node -r '${url}' b.js`, `bun --preload '${url}' b.js`, `bun -r'${url}' b.js`,
+        `NODE_OPTIONS='--import=${url}' node b.js`, `npm --node-options="--import ${url}" run x`, `BUN_OPTIONS='--preload=${url}' bun b.js`,
+        `node -e 'import("${url}")'`,
+      ]) {
+        const { sources, unread } = read(command);
+        assert.ok(sources.some((s) => s.text === CODE), command);
+        assert.deepEqual(unread, [], command);
+      }
+      assert.ok(read('node b.js', { 'b.js': `import('${url}')` }).sources.some((s) => s.text === CODE));
+    }
+    assert.ok(read(`NODE_OPTIONS='--import="data:text/javascript,f(\\"a b\\")"' node b.js`).sources.some((s) => s.text === 'f("a b")'));
+
+    const own = { name: 'own', exports: { './p': './a.js' }, imports: { '#p': './a.js' }, dependencies: { dep: '1' }, peerDependencies: { '@s/peer': '1' } };
+    for (const [command, files] of [
+      ['node --import ./%61.js b.js'], ['node --import own/p b.js'], ['node -r own/p b.js'], ['node --import "#p" b.js'], ['node --test-global-setup=a.js --test'], ['node --entry-url ./a.js?x'],
+      ['bun b.js', { 'tsconfig.json': '{"compilerOptions":{"paths":{"m":["./a.js"]}}}' }], ['tsx b.js', { 'tsconfig.json': '{"compilerOptions":{"paths":{"m":["./a"]}}}' }],
+      ['bun b.js', { 'bunfig.toml': 'preload = ["./a.js"]' }], ['npm run x', { '.npmrc': 'node-options = --require=./a.js' }],
+    ] as Array<[string, Record<string, string>?]>) {
+      const { sources, unread } = read(command, { 'a.js': CODE, ...files }, own);
+      assert.ok(sources.some((s) => s.name === 'a.js'), command);
+      assert.deepEqual(unread, [], command);
+    }
+    assert.ok(read('node --import ./a.mjs b.js', { 'a.mjs': `import { register } from 'node:module'; register('./c.mjs', import.meta.url)`, 'c.mjs': CODE }).sources.some((s) => s.name === 'c.mjs'));
+
+    for (const option of ['--import=file:///a.js', '--import=/a.js', '--require=C:/a.js', '--import=https://x.example/a.js', '--loader=other', '--require=own/none', '--import=#none', '--import=data:application/wasm,AGFzbQ==', '--import=data:', '--import=$X', '--snapshot-blob=b', '--build-snapshot-config=c'])
+      assert.deepEqual(read(`node ${option} b.js`, {}, own).unread, [`postinstall runs code with ${option.replace(/=.*/, '')} that could not be read`], option);
+    assert.deepEqual(read('bun --config=c.toml b.js').unread, ['postinstall runs code with --config that could not be read']);
+    assert.deepEqual(read('bun --tsconfig-override=t.json b.js').unread, ['postinstall runs code with --tsconfig-override that could not be read']);
+    assert.deepEqual(read('bun b.js', { 'tsconfig.json': '{"compilerOptions":{"paths":{"m/*":["./a*"]}}}' }).unread, ['tsconfig.json names code that could not be read']);
+    assert.deepEqual(read('bun b.js', { 'bunfig.toml': ' '.repeat(1024 * 1024 + 1) }).unread, ['only the first 1 MB of bunfig.toml were read']);
+    assert.deepEqual(read('bun b.js', { 'bunfig.toml': 'preload = "/a.js"' }).unread, ['bunfig.toml names code that could not be read']);
+    for (const command of ['node -r dep/config b.js', 'node --import @s/peer/x b.js', 'node -r fs b.js', 'node --import=node:fs b.js', 'node --test-reporter spec --test', 'NODE_OPTIONS="--no-warnings " node b.js'])
+      assert.deepEqual(read(command, {}, own).unread, [], command);
+    assert.deepEqual(read('node b.js', { 'bunfig.toml': 'preload = "/a.js"', '.npmrc': 'node-options=-r /a.js' }).unread, []);
+
+    let deep = CODE;
+    for (let i = 0; i < 12; i++) deep = `import("data:text/javascript;base64,${btoa(deep)}")`;
+    assert.deepEqual(read(`node -e '${deep}'`).unread, ['its install code has too much code in data: URLs']);
+  });
+
+  it('follows the own name of a package, with exports and without', () => {
+    const own = { 'a.js': '1', 'd/package.json': '{"name":"other"}' };
+    for (const [file, code, more] of [
+      ['b.js', `require('own/a.js')`, {}], ['b.js', `require('own')`, { main: 'a.js' }], ['b.js', `require('own')`, { exports: './a.js' }],
+      ['d/b.js', `require('own/a')`, {}], ['d/b.js', `require('own/p')`, { exports: { './p': './a.js' } }],
+    ] as Array<[string, string, object]>) {
+      const files = { ...own, [file]: code, 'package.json': JSON.stringify({ name: 'own', version: '1.0.0', scripts: { postinstall: `node ${file}` }, ...more }) };
+      assert.ok(installCode(contents('1.0.0', files)).sources.some((s) => s.name === 'a.js'), `${file}: ${code}`);
+    }
+  });
+
   it('does not take the value of an option for the script', () => {
     const node = { file: 'i.js', runner: 'node' };
     for (const options of ['-C types', '--conditions types', '--conditions=types', '--input_type module', '--title x', '--no-warnings', '--'])
@@ -793,7 +853,7 @@ describe('commandTargets', () => {
   it('finds what bun runs', () => {
     const bun = (file: string) => ({ file, runner: 'bun' });
     for (const file of ['x.js', 'x.ts', 'x.tsx', 'x.jsx', './x'])
-      for (const command of [`bun ${file}`, `bun run ${file}`, `bun --config=b.toml ${file}`, `bun -c ${file}`, `bun --feature X ${file}`, `bun run -e 1 ${file}`, `bun < ${file}`, `cat ${file} | bun`]) assert.deepEqual(commandTargets(command), [bun(file)], command);
+      for (const command of [`bun ${file}`, `bun run ${file}`, `bun -c ${file}`, `bun --feature X ${file}`, `bun run -e 1 ${file}`, `bun < ${file}`, `cat ${file} | bun`]) assert.deepEqual(commandTargets(command), [bun(file)], command);
     assert.deepEqual(commandTargets('bun -r ./a.tsx x.js'), [bun('./a.tsx'), bun('x.js')]);
     assert.deepEqual(commandTargets('cd a && bun --cwd b x.ts'), [{ ...bun('x.ts'), dir: 'a/b' }]);
     assert.deepEqual(commandTargets(`bun -e "a(); b()"`), [{ inline: 'a(); b()' }]);

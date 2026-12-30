@@ -4,7 +4,7 @@ import { ACTION_LABELS, actionFor, planActions, type Action } from './actions.ts
 import { allowedText, badge, percent, ratingText, signalText, summaryLine } from './report.ts';
 import type { Report } from './scan.ts';
 import type { Finding } from './score.ts';
-import { clean, nameOnGithub } from './text.ts';
+import { clean, isUnsafe, nameOnGithub } from './text.ts';
 
 /**
  * GitHub Actions output: annotations (workflow commands) that put findings on the
@@ -32,10 +32,12 @@ export interface Annotations {
  * One annotation per finding, on its lockfile line when known: `::error` for those that
  * meet --fail-on, `::warning` for the rest, most serious first. `workspace` is the
  * repository root (GITHUB_WORKSPACE), which annotation paths are relative to; a lockfile
- * outside it gets annotations without a file.
+ * outside it, or with control characters in its path, gets annotations without a file.
  */
 export function annotations(report: Report, workspace: string, cwd: string): Annotations {
-  const file = repoPath(report.lockfile, workspace, cwd);
+  const path = repoPath(report.lockfile, workspace, cwd);
+  // A path without its control characters is another one, and with them it is not for a log.
+  const file = path !== undefined && isUnsafe(path) ? undefined : path;
   const errors = report.findings.filter((f) => f.failing);
   const warnings = report.findings.filter((f) => !f.failing);
   const lines = [

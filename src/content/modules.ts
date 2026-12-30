@@ -15,8 +15,8 @@ export interface Contents {
   all?: { install: boolean; loaded: boolean };
 }
 
-/** How much of one file is read as text: bundled payloads run to megabytes. */
-export const MAX_TEXT = 32 * 1024 * 1024;
+/** How much of one file is read as text: all that a tarball may unpack to (tar.ts), so that nothing is hidden behind a long filler. */
+export const MAX_TEXT = 128 * 1024 * 1024;
 /** Code that starts other processes: strings naming the package's own scripts are followed too. */
 export const STARTS_PROCESSES = /\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(|\bworker_threads\b/;
 
@@ -120,7 +120,7 @@ export class Resolver {
       for (const path of paths) if (!isProgram(this.files.get(path))) found.add(path);
     };
     // No two `\s*` in a row: a file of spaces would take quadratic time.
-    for (const m of text.matchAll(/(?:\brequire\s*\(\s*|\bfrom\s*|\bimport(?:\s*\(\s*|\s*))['"`]([^'"`]+)['"`]/g)) {
+    for (const m of text.matchAll(/(?:\b(?:require|register)\s*\(\s*|\bfrom\s*|\bimport(?:\s*\(\s*|\s*))['"`]([^'"`]+)['"`]/g)) {
       for (const name of readings(m[1] as string)) {
         for (const view of this.#views) add(view.#named(dir, name));
         // The text of an escape has a backslash, its meaning may have none.
@@ -141,6 +141,13 @@ export class Resolver {
       for (const name of names) for (const view of this.#views) add(unique([view.#resolve(dir, name) ?? view.#resolve('', name)]));
     }
     return found;
+  }
+
+  /** The files that a name after `--import`, `--require` and the like leads to from the folder `dir`. */
+  preloaded(dir: string, name: string): string[] {
+    this.noteName(dir, name);
+    const isPath = !/^[\\/]|:/.test(name);
+    return unique(readings(name).flatMap((n) => this.#views.flatMap((view) => [...view.#named(dir, n), isPath ? view.#resolve(dir, n) : undefined])));
   }
 
   /** The files Node would load for `path` from `dir`, on one system or the other. */
@@ -220,10 +227,16 @@ export class Resolver {
 
   /**
    * What a package calls its own files by: `#name` from `imports`, or its own name from
-   * `exports`, both of the nearest package.json. Every condition counts.
+   * `exports`, both of the nearest package.json. Every condition counts. The name of the package
+   * itself also leads from the `node_modules` it is installed in back to it.
    */
   #ownFiles(dir: string, name: string): string[] {
     const at = this.#nearestManifest(dir);
+    const found = this.#filesIn(at, name);
+    return found.length > 0 || at === '' || name.startsWith('#') ? found : this.#filesIn('', name);
+  }
+
+  #filesIn(at: string, name: string): string[] {
     if (!this.step(name.length)) return [];
     const doc = this.manifest(at === '' ? 'package.json' : `${at}/package.json`);
     const own = doc?.['name'];
@@ -233,6 +246,7 @@ export class Resolver {
     else if (typeof own === 'string' && own !== '' && (name === own || name.startsWith(`${own}/`))) {
       table = doc?.['exports'];
       key = `.${name.slice(own.length)}`;
+      if (at === '' && (table === undefined || table === null)) return unique([this.#resolve('', key)]);
       // Without subpaths, `exports` is the package itself.
       if (key === '.' && !(isObject(table) && '.' in table)) return this.#targetsIn(at, table);
     }
@@ -305,6 +319,43 @@ function readings(name: string): string[] {
   return [...out];
 }
 
+/** The code in a `data:` URL, as Node reads it; `undefined` for another URL and for WebAssembly. */
+export function dataCode(name: string): string | undefined {
+  if (!URL.canParse(name)) return undefined;
+  const { protocol, pathname } = new URL(name);
+  const comma = pathname.indexOf(',');
+  const type = pathname.slice(0, Math.max(0, comma));
+  if (protocol !== 'data:' || comma === -1 || /wasm/i.test(type)) return undefined;
+  let body = pathname.slice(comma + 1);
+  try {
+    body = decodeURIComponent(body);
+  } catch {
+    // Node refuses it; the text is searched as it is.
+  }
+  return /;\s{0,20}base64\s{0,20}$/i.test(type) ? Buffer.from(body, 'base64').toString() : body;
+}
+
+/** The scripts in `data:` URLs that the strings of `text` hold. */
+export function dataScripts(text: string): string[] {
+  const out: string[] = [];
+  const start = /(['"`])\s{0,20}(?=data:[^,'"`]{0,100}(?:java|ecma)script)/gi;
+  for (let m = start.exec(text); m; m = start.exec(text)) {
+    const from = start.lastIndex;
+    let end = text.indexOf(m[1] as string, from);
+    // Only a quote after an even number of backslashes closes the string.
+    for (let at = end; at !== -1; at = end) {
+      while (text[at - 1] === '\\') at--;
+      if ((end - at) % 2 === 0) break;
+      end = text.indexOf(m[1] as string, end + 1);
+    }
+    if (end === -1) end = text.length;
+    const code = dataCode(unescapeText(text.slice(from, end)));
+    if (code !== undefined) out.push(code);
+    start.lastIndex = end + 1;
+  }
+  return out;
+}
+
 /** The text that a string literal with this source has. */
 export function unescapeText(source: string): string {
   return source.replace(
@@ -370,8 +421,8 @@ export function folderOf(path: string): string {
 }
 
 /** A file as UTF-8 text, whatever it holds: a NUL byte in a comment must not hide a script. */
-export function readText(data: Uint8Array): string {
-  return Buffer.from(data.buffer, data.byteOffset, Math.min(data.length, MAX_TEXT)).toString('utf8');
+export function readText(data: Uint8Array, max = MAX_TEXT): string {
+  return Buffer.from(data.buffer, data.byteOffset, Math.min(data.length, max)).toString('utf8');
 }
 
 export function executableKind(data: Uint8Array | undefined): string | undefined {

@@ -46,9 +46,19 @@ export function withoutCommands(text: string): string {
   return text.replace(/(##\w*)\[/g, '$1 [').replace(/(^|[\r\n])((?:[^\S\r\n]|\u0085)*):(?=:)/g, '$1$2: ');
 }
 
-/** The same for JSON, which keeps its values: `##` can only be followed by `[` inside a string. */
+/**
+ * The same for JSON, which keeps its values: `##` can only be followed by `[` inside a string. What
+ * `clean` replaces is written as an escape too, since JSON itself leaves most of it as it is.
+ */
 export function jsonWithoutCommands(json: string): string {
-  return json.replace(/(##\w*)\[/g, '$1\\u005b');
+  return json
+    .replace(/(##\w*)\[/g, '$1\\u005b')
+    .replace(UNSAFE, (c) => (c === '\n' ? c : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
+/** Whether `clean` would replace a character of the text. */
+export function isUnsafe(text: string): boolean {
+  return text.search(UNSAFE) !== -1;
 }
 
 /** What JSON.parse complains about, without the piece of the file that Node quotes. */

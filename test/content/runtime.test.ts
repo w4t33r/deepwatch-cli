@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { analyzeContents } from '../../src/content/analyze.ts';
-import type { Contents } from '../../src/content/install-code.ts';
+import { installCode, type Contents } from '../../src/content/install-code.ts';
+import { loadedCode } from '../../src/content/loaded.ts';
+import { MAX_TEXT } from '../../src/content/modules.ts';
 import { disguisedFiles, runtimeHits } from '../../src/content/runtime.ts';
+import { DEFAULT_LIMITS } from '../../src/content/tar.ts';
 import { cpuTime } from '../helpers/cpu-time.ts';
 
 const contents = (version: string, files: Record<string, string | Uint8Array>): Contents => ({
@@ -213,6 +216,23 @@ describe('runtimeHits', () => {
   it('skips requests in tests, and an address that is already counted', () => {
     assert.deepEqual(runtimeHits(after('', { 'test/a.test.js': `fetch("https://new.host.io")` }), before), []);
     assert.deepEqual(kinds(`fetch("https://webhook.site/x")`), ['drop-host']);
+  });
+});
+
+describe('a very long file', () => {
+  const FILLER = `${' '.repeat(99)}\n`.repeat(340_000);
+  it('is read to its end', () => {
+    assert.ok(MAX_TEXT >= DEFAULT_LIMITS.maxUnpacked);
+    const code = `${FILLER}require('./data.txt'); eval(atob('YQ=='))`;
+    assert.deepEqual(kinds(code), ['decoded-code']);
+    assert.ok(loadedCode(after(code, { 'data.txt': 'x()' })).files.has('data.txt'));
+    const names = Array.from({ length: 20 }, (_, i) => `_0x${(0x1a2b + i).toString(16)}`).join(';');
+    assert.ok(codes(after(FILLER + names), before).some((c) => c.startsWith('obfuscated-code')));
+  });
+
+  it('is named when an install script goes on past what is followed', () => {
+    const files = { 'package.json': JSON.stringify({ name: 'lib', scripts: { postinstall: 'node s.js' } }), 's.js': FILLER };
+    assert.deepEqual(installCode(contents('1.0.1', files)).unread, ['only the first 32 MB of s.js were read']);
   });
 });
 

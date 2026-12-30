@@ -6,6 +6,8 @@ import { after, describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
 import { parseLockfile } from '../../src/lockfile/index.ts';
+import { introducedBy } from '../../src/lockfile/introduced.ts';
+import { findLines } from '../../src/lockfile/locate.ts';
 import { allowedRegistries, npmrcSettings, yarnrcPairs, yarnrcRegistries } from '../../src/lockfile/registries.ts';
 import { bunRegistries, pnpmRegistries } from '../../src/lockfile/registry-files.ts';
 import { repoKey, tarballPath } from '../../src/lockfile/spec.ts';
@@ -31,6 +33,22 @@ function timed(fn: () => unknown): number {
   }
   return performance.now() - start;
 }
+
+it('a lockfile where every package has a finding takes no longer than its size allows', () => {
+  const names = Array.from({ length: 7500 }, (_, i) => `p${i}`);
+  const packages = Object.fromEntries(names.map((name, i) => [`node_modules/${name}`, { version: '1.0.0', dependencies: { [`p${i + 1}`]: '1.0.0' } }]));
+  const dependencies = Object.fromEntries(names.map((name) => [name, '1.0.0']));
+  const text = JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies }, ...packages } });
+  const lock = parseLockfile('package-lock.json', text);
+  const start = performance.now();
+  const via = introducedBy(lock, names.map((name) => `${name}@1.0.0`));
+  // Written so that no name is found, which takes the longest.
+  const lines = findLines(text.replaceAll('/p', '/\\u0070'), names.map((name) => ({ path: `node_modules/${name}` })));
+  const ms = performance.now() - start;
+  assert.equal(via.get('p7499@1.0.0')?.count, 7500);
+  assert.ok(lines.every((line) => line === undefined));
+  assert.ok(ms < 4000, `${Math.round(ms)} ms`);
+});
 
 describe('a file of a million characters', () => {
   const readers: Record<string, (text: string) => unknown> = {
@@ -144,14 +162,15 @@ describe('a path that no system can open', () => {
 });
 
 describe('the settings of pnpm that deepwatch looks for', () => {
-  const off = (text: string) => pnpmRegistries(text).folders.map(([name]) => name);
+  // The user's own file: that of a project is always read as a whole.
+  const read = (text: string) => pnpmRegistries(text, 'config.yaml', false, false);
 
   it('are found wherever YAML has a key', () => {
     for (const before of ['', '\n\n', '# x\n\n', '\r\n', 'a: 1\n \n', '\ufeff']) {
       for (const [text, name] of [['ca: x', 'ca'], ['"ca" : x', 'ca'], ["'cafile': x", 'cafile']] as const) {
         let network: string[] | 'refused';
         try {
-          network = pnpmRegistries(`${before}${text}\n`).network.map((s) => s.setting);
+          network = read(`${before}${text}\n`).network.map((s) => s.setting);
         } catch (err) {
           assert.ok(err instanceof InputError);
           network = 'refused';
@@ -159,13 +178,13 @@ describe('the settings of pnpm that deepwatch looks for', () => {
         assert.ok(network === 'refused' || network.includes(name), JSON.stringify(before + text));
       }
       for (const text of ['lockfile: false', '"lockfile": false', 'packageLock: off']) {
-        const { folders, warnings } = pnpmRegistries(`${before}${text}\n`);
+        const { folders, warnings } = read(`${before}${text}\n`);
         assert.ok(folders.length > 0 || warnings.length > 0, JSON.stringify(before + text));
       }
     }
-    assert.ok(off('sharedWorkspaceLockfile: false\n').length > 0);
+    assert.ok(read('sharedWorkspaceLockfile: false\n').folders.length > 0);
     for (const text of ['{\n  lockfile: false }\n', '{ a: 1,\n\n  lockfile: false }\n']) {
-      const { folders, warnings } = pnpmRegistries(text);
+      const { folders, warnings } = read(text);
       assert.ok(folders.length > 0 || warnings.length > 0, JSON.stringify(text));
     }
   });

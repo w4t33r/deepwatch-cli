@@ -7,6 +7,63 @@ what the hijack signals weigh, the report format or exit-code policies; a patch 
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-30
+
+When you update: package contents are read anew, so the first scan takes longer. Some project
+settings and lockfiles that passed with 0.6.3 now end the scan with exit code 2; the message says
+what to change or confirm.
+
+### Security
+
+- A settings file that a variable or another setting names (npm's user config, global config or
+  prefix, pnpm's own files) counts as the project's when it is in the checkout, up to the folder
+  with `.git`. If it names a registry for every package, the scan ends with exit code 2 until
+  `--registry` confirms that registry. With `HOME`, `LOCALAPPDATA` or `APPDATA` in the checkout it
+  is a warning.
+- A registry that reaches deepwatch in a variable does not count as yours when a `.env` file of the
+  project sets that variable, or when deepwatch runs in a package.json script and the project's own
+  settings name the registry. One for every package ends the scan with exit code 2 until
+  `--registry` confirms it, except with Yarn.
+- `pnpm-workspace.yaml` is read for lockfiles of npm and Bun as well, and has to be readable as a
+  whole for all three: a file that deepwatch cannot read, a setting at the top level that is not
+  written as pnpm writes its own, or a `userconfig` or `globalconfig` ends the scan with exit
+  code 2.
+- `.yarnrc` is read for lockfiles of npm, pnpm and Bun as well. A registry other than npmjs and
+  yarnpkg in it ends the scan with exit code 2 until `--registry` confirms it.
+- A lockfile in a form that its package manager does not write, or that two readers may understand
+  differently, ends the scan with exit code 2. Before, a package of such a file, or the address it
+  comes from, could be left out of the scan: scan again after the update.
+- A package.json that starts with a byte order mark is read, as the package managers read it. One
+  that cannot be read, in the project or a workspace, ends the scan with exit code 2. With pnpm the
+  same goes for `package.yaml` and for `package.json5`, which has to be plain JSON. With Bun,
+  comments and trailing commas in package.json are read, as Bun reads them.
+- Files of a package are read up to the limit for the whole package. An install script that is too
+  long for that is named in a warning.
+- More of what a `binding.gyp` starts during an install is followed, included files of any name as
+  well. A file that computes its text, or takes a whole command from a variable, is named in a
+  warning.
+- Modules that Node, Bun, tsx and ts-node load before a script are followed when they are a file of
+  the package, a name from its `package.json` or code in the option itself, also when a settings
+  file in the package names them. One that cannot be resolved is named in a warning, unless it
+  belongs to a dependency.
+- A package without `exports` that loads its own files by the package's name is followed there.
+
+### Changed
+
+- The published JavaScript has no comments any more. deepwatch describes attack patterns in them,
+  and a malware scanner had taken versions 0.5.0 to 0.6.3 for malware because of that. The comments
+  are still in the source. Every build now also runs deepwatch's own contents check on the package.
+
+### Fixed
+
+- The settings that pnpm 11 and 12 keep for a user (`PNPM_CONFIG_*` variables, `config.yaml`,
+  `auth.ini`) are read, so a registry that you name there counts as yours.
+- A scan of a lockfile with thousands of findings no longer takes minutes to say which dependencies
+  bring them in and on which lines they are.
+- JSON output writes control, zero-width and bidi characters as `\u` escapes, so that a terminal
+  does not act on them; the values are the same. An annotation leaves out a lockfile path with such
+  characters.
+
 ## [0.6.3] - 2026-12-30
 
 When you update: package contents and registry facts are read anew, so the first scan takes longer.
@@ -652,7 +709,8 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/w4t33r/deepwatch-cli/compare/v0.6.0...v0.6.1

@@ -27,9 +27,26 @@ describe('pnpmRegistries', () => {
     assert.deepEqual(pnpm(`"\\u0072egistry": ${E}\n`), [`registry all ${E}`], 'spelled with an escape');
   });
 
+  it('reads the other settings in upper and lower case, as pnpm 10 hands them to scripts', () => {
+    const read = (line: string) => pnpmRegistries(`packages: [w]\n${line}\n`);
+    for (const line of ['httpsProxy: http://p.test', 'httpsproxy: http://p.test', 'proxy: http://p.test']) {
+      assert.deepEqual(read(line).network.map((s) => s.kind), ['proxy'], line);
+    }
+    for (const line of ['strictSSL: "false"', 'strictSsl: false', 'ca: x', 'caFile: ./ca.pem', 'cafile: ./ca.pem']) {
+      assert.deepEqual(read(line).network.map((s) => s.kind), ['tls'], line);
+    }
+    for (const name of ['storeDir', 'cacheDir', 'lockfileDir', 'workspaceDir']) {
+      for (const key of [name, name.toLowerCase()]) assert.deepEqual(read(`${key}: ./s`).folders, [[name, './s']], key);
+    }
+    assert.deepEqual(read('pnpmFile: ./x.cjs').hooks, ['./x.cjs']);
+    assert.throws(() => read('update: true'), InputError);
+  });
+
   it('finds nothing where nothing moves npm packages', () => {
     assert.deepEqual(pnpm(''), []);
-    assert.deepEqual(pnpm('packages:\n  - &a packages/*\n'), [], 'YAML that is refused elsewhere');
+    const user = 'packages:\n  - &a packages/*\n';
+    assert.throws(() => pnpmRegistries(user), InputError);
+    assert.deepEqual(pnpmRegistries(user, 'config.yaml', false, false).registries, [], "the user's own file");
     assert.deepEqual(pnpm('packages:\n  - packages/*\nregistrySupportsTimeField: true\n'), []);
     assert.deepEqual(pnpm(`registries:\n  ${E}:\n    ecosystem: pypi\n    packages: ['*']\n`), []);
   });
@@ -44,7 +61,9 @@ describe('pnpmRegistries', () => {
       'pnpm-workspace.yaml: deepwatch does not know "mystery" in an entry of "registries"; if it names a registry, that was not checked',
     ]);
     assert.equal(pnpmRegistries(`registries:\n  corp: ${E}\n`).warnings.length, 1, 'a scope without @');
-    assert.match(pnpmRegistries('"https://me:secret@a.test/?url": x').warnings.join(), /a name that is no word/);
+    const url = '"https://me:secret@a.test/?url": x';
+    assert.match(pnpmRegistries(url, 'config.yaml', false, false).warnings.join(), /a name that is no word/);
+    assert.throws(() => pnpmRegistries(url), (err: Error) => /: a setting is not written as pnpm writes/.test(err.message) && !err.message.includes('secret'));
   });
 
   it('refuses what it cannot place', () => {
@@ -63,7 +82,8 @@ describe('pnpmRegistries', () => {
     const names = ['${NO-registries}', 'reg${NO-istries}', 'reg${NO:-istry}', 'reg${SET}', 'config${NO-Dependencies}', 'pnpm${NO-file}', 'lock${NO-fileDir}', 'over${NO-rides}'];
     for (const name of names) {
       for (const key of [name, `"${name}"`, `'${name}'`, `"${name.replaceAll('$', '\\x24')}"`]) {
-        assert.throws(() => pnpmRegistries(`packages:\n  - w/*\n${key}: x\n`), /InputError: pnpm-workspace\.yaml: a setting has a variable in its name/, key);
+        assert.throws(() => pnpmRegistries(`packages:\n  - w/*\n${key}: x\n`), /InputError: pnpm-workspace\.yaml: a setting is not written as pnpm writes/, key);
+        assert.throws(() => pnpmRegistries(`packages:\n  - w/*\n${key}: x\n`, 'config.yaml', false, false), /InputError: config\.yaml: a setting has a variable in its name/, key);
       }
       assert.throws(() => pnpmRegistries(`include:\n  './a.yaml': ['${name}']\n`), /"include" has a variable in the name of a setting/, name);
     }

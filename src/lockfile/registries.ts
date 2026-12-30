@@ -9,7 +9,8 @@ import type { Env } from '../types.ts';
 import type { RegistryRule } from './collect.ts';
 import type { Installer, ParsedLockfile } from './index.ts';
 import { describeNetwork, networkSetting, networkSettings, type NetworkSetting } from './network.ts';
-import { namedRegistries } from './registry-files.ts';
+import { pnpmAuthFiles, pnpmConfig, pnpmConfigFolders, pnpmVariables, type PnpmSetting } from './pnpm-user.ts';
+import { namedRegistries, pnpmHandedOn, pnpmSettings } from './registry-files.ts';
 import {
   corepackProblems, inProject, isNoFolder, isOnOtherComputer, listsFolder, lockfileWarnings, namesFolder, namesLockfile, switchesLockfile, type FolderSetting, type Project,
 } from './storage.ts';
@@ -58,6 +59,8 @@ interface Setting {
   isPlain?: boolean;
   /** npm surely does not read it as this setting: below a section, or `Registry`. */
   isUnread?: boolean;
+  /** In a file of the user, but filled in from a variable that a file of the project sets. */
+  isGiven?: true;
 }
 
 /** On GitHub Packages a scope is an account: `registry/owner.ts` checks whose. */
@@ -132,6 +135,15 @@ export async function allowedRegistries(
   // npm and Yarn hand the project's own settings to the scripts they run, as if the user had set them.
   const handed = await handedOn(root, env, installer);
 
+  /** What looks like the user's setting, but has its value from the project: an install here follows it. */
+  const fromProject = (s: Setting) => {
+    const base = baseOf(s.url);
+    note(s.scope, base);
+    // Yarn keeps to its lockfile or to a setting of its own.
+    if (base === undefined || !isPrivate(base) || installer === 'yarn' || installer === 'yarn1') return;
+    if (s.scope !== undefined) warnings.push(`not trusted, because a file of the project gives it: ${described({ s, base })}. If this is your registry, ${howToConfirm([{ s, base }])}`);
+    else if (!project.some((other) => other.scope === undefined && baseOf(other.url) === base)) project.push(s);
+  };
   const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY', ...(installer === 'yarn' ? ['YARN_NPM_REGISTRY_SERVER'] : [])];
   for (const name of names) {
     const value = env[name];
@@ -140,6 +152,7 @@ export async function allowedRegistries(
     note(undefined, base);
     if (base === undefined) warnings.push(`${name} is not an http(s) URL; ignored`);
     else if (name === 'YARN_NPM_REGISTRY_SERVER' || !handed.registry(base)) confirmed.push(base);
+    else fromProject({ file: `$${name}, given to this script by the project,`, setting: 'registry', url: value });
   }
 
   const user: Setting[] = [];
@@ -155,7 +168,7 @@ export async function allowedRegistries(
     // Read as the project's already.
     if (isOnDisk() && source.path === join(root, '.npmrc')) continue;
     // The one that a variable names is followed as a file of the project, if it is one.
-    const isNamed = source.isNamed && handed.userconfig(source.path);
+    const isNamed = source.isNamed && source.isProjectFile;
     const problem = source.problem ?? (isNamed && followsNpmrc(installer) ? await readFromDisk(() => otherConfig(source, here, basename(source.path), homeOf(env))) : undefined);
     if (problem !== undefined) {
       if (isNamed && readsNpmrc(installer)) throw new InputError(`${problem}; deepwatch cannot tell where the packages come from`);
@@ -176,11 +189,17 @@ export async function allowedRegistries(
         if (base === undefined || isPrivate(base)) warnings.push(`not trusted, because the file is in the project: ${described({ s, base })}`);
       }
     } else {
-      user.push(...source.settings.filter((s) => !s.isUnread));
+      for (const s of source.settings) if (s.isGiven && !s.isUnread) fromProject({ ...s, file: `${basename(s.file)}, with a variable of the project,` });
+      user.push(...source.settings.filter((s) => !s.isUnread && !s.isGiven));
       unread.push(...source.settings.filter((s) => s.isUnread));
     }
   }
   user.push(...variables.settings.filter((s) => s.scope !== undefined && !handed.registry(baseOf(s.url) ?? NOWHERE, s.scope)));
+  for (const s of installer === 'pnpm' ? pnpmVariables(env) : []) {
+    const base = baseOf(s.url);
+    if (base !== undefined && handed.registry(base, s.scope)) fromProject({ ...s, file: 'the environment, from a file of the project,' });
+    else user.push({ ...s, file: 'the environment' });
+  }
   for (const s of user) {
     const base = baseOf(s.url);
     note(s.scope, base);
@@ -533,6 +552,36 @@ async function projectSettings(
       }
     }
   }
+  // The same for Yarn 1 and its .yarnrc, which it reads in the folders above as well.
+  if (installer === 'npm' || installer === 'pnpm' || installer === 'bun') {
+    for (const folder of new Set([...(await checkoutAbove(root, env)), ...folders])) {
+      const text = await readText(join(folder, '.yarnrc'), label(join(folder, '.yarnrc')));
+      if (text === undefined) continue;
+      if (typeof text !== 'string') return cannotTell(text.problem);
+      const file = `${label(join(folder, '.yarnrc'))}, which Yarn 1 hands to scripts,`;
+      const pairs = yarnrcPairs(text) ?? cannotTell(`${file} has a line that Yarn may read in more than one way`);
+      for (const vars of envs) {
+        const handed = npmrcSettings(yarnrcHandedOn(pairs), vars, file, installer);
+        const problem = await otherConfig(handed, folder, file, home);
+        if (problem !== undefined) cannotTell(problem);
+        settings.push(...handed.settings);
+        network.push(...handed.network);
+        if (installer === 'pnpm') for (const hook of handed.hooks) hooks.add(hook);
+        addStores(file, folder, handed.folders, vars);
+      }
+    }
+  }
+  // `npm ci` in a script that pnpm 10 runs gets the registry of pnpm-workspace.yaml as a variable.
+  if (installer === 'npm' || installer === 'bun') {
+    const above = await folderAbove(root, 'pnpm-workspace.yaml');
+    const file = join(above ?? root, 'pnpm-workspace.yaml');
+    const text = above === undefined || above === home ? undefined : await readText(file, label(file));
+    if (typeof text === 'string') {
+      const handed = pnpmHandedOn(pnpmSettings(text, label(file)), label(file));
+      settings.push(...handed.registries.map((r) => ({ ...r, file: `${label(file)}, which pnpm 10 hands to scripts,` })));
+      network.push(...handed.network);
+    } else if (text) cannotTell(text.problem);
+  }
   await rejectOtherLockfile(lockfiles, root);
   warnings.push(...lockfileWarnings(installer, switches, workspace !== undefined));
   const isShared = !switches.some((s) => /workspace/i.test(s.setting) && /^(?:false|no|off)$/i.test(s.value));
@@ -775,16 +824,36 @@ async function envFileScopes(folder: string): Promise<string[]> {
   return each.flatMap((vars) => Object.entries(vars).flatMap(([name, url]) => (/^npm_config_@.*:registry$/i.test(name) && url ? [url] : [])));
 }
 
+/** The registries that the .env files of a folder set for pnpm 11 and later. */
+async function envFilePnpm(folder: string): Promise<PnpmSetting[]> {
+  return (await projectEnvs(folder)).flatMap(pnpmVariables);
+}
+
+function projectEnvs(folder: string): Promise<Env[]> {
+  return Promise.all([...BUN_ENV_FILES, '.envrc'].map((file) => readEnv(join(folder, file))));
+}
+
+/** The names, in small letters, of the variables that the .env files of the project set, up to the top of the checkout. */
+async function givenVariables(root: string, env: Env): Promise<Set<string>> {
+  const folders = (await folderAbove(root, '.git')) === undefined ? [root] : await checkoutAbove(root, env);
+  const envs = (await Promise.all(folders.map(projectEnvs))).flat();
+  return new Set(envs.flatMap(Object.keys).map((name) => name.toLowerCase()));
+}
+
 /** What one place of npm's settings says: the environment or a file. */
 interface NpmSource extends Npmrc {
   /** Empty for the environment. */
   path: string;
   /** Why the file cannot be read. */
   problem?: string;
-  /** The user config that a variable names, instead of the .npmrc in the home folder. */
+  /** A setting names the file, instead of npm's usual place for it. */
   isNamed: boolean;
   /** The user's .npmrc, while a variable names a file of the project in its place. */
   isHidden?: boolean;
+  /** npm's settings for every user. */
+  isGlobal?: true;
+  /** Only pnpm 11 and later read it. */
+  isPnpms?: true;
   /** The file is one of the project, whatever names it. */
   isProjectFile: boolean;
   /** Whether it, or this registry in it, may come from the project. */
@@ -898,7 +967,7 @@ async function projectProblems(name: string, sources: readonly NpmSource[], proj
       const problem = source.moved === undefined ? await otherConfig(source, from, PROJECT_NPMRC, homeOf(env)) : undefined;
       if (problem !== undefined) out.push(problem);
     }
-    if (source.prefixes !== undefined && differs(choose(sources.slice(0, -1), scope))) hides('prefix');
+    if (source.prefixes !== undefined && differs(choose(sources.filter((s) => !s.isGlobal), scope))) hides('prefix');
     for (const blank of source.blank ?? []) {
       if (blank.setting === 'scope') {
         if (!isSettled && differs(choose(sources, scope, NO_ROUTE))) hides('scope');
@@ -916,6 +985,22 @@ async function projectProblems(name: string, sources: readonly NpmSource[], proj
 
 
 /**
+ * Whether a file is one of the project, whoever names it: in the checkout, up to its top, or
+ * where npm and GitHub say that the project is. Without a repository only what is below the
+ * folder of the lockfile counts, because nobody knows where the project ends.
+ */
+async function projectFiles(folder: string, hasLockfile: boolean, handed: Handed, env: Env): Promise<(path: string) => Promise<boolean>> {
+  // No file on this disk is one of a repository that is not on it.
+  const top = isOnDisk() ? await folderAbove(folder, '.git') : undefined;
+  // Without a lockfile the home folder is no project, not even when it is a repository.
+  const isKnown = isOnDisk() && (hasLockfile || (top !== undefined && top !== homeOf(env)));
+  const checkout = isKnown ? (top ?? folder) : undefined;
+  return async (path) => handed.userconfig(path) || (checkout !== undefined &&
+    // Through a link as well: `~/.npmrc` may be a file of the repository that is scanned.
+    (isInside(checkout, path) || isInside(await realpath(checkout).catch(() => checkout), await realpath(path).catch(() => path))));
+}
+
+/**
  * The places of the user's npm settings, in npm's order: the environment, the user's .npmrc,
  * the global one.
  */
@@ -923,28 +1008,60 @@ async function npmSources(env: Env, lockfile: string | undefined, installer: Ins
   const folder = lockfile === undefined ? resolve('.') : resolve(dirname(lockfile));
   const handed = await handedOn(folder, env, installer);
   const home = homeOf(env);
-  // No file on this disk is one of a repository that is not on it.
   const isElsewhere = !isOnDisk();
-  const top = isElsewhere ? undefined : await folderAbove(folder, '.git');
-  // Without a lockfile the home folder is no project, not even when it is a repository.
-  const checkout = isElsewhere || (lockfile === undefined && (top === undefined || top === home)) ? undefined : (top ?? folder);
-  const read = async (path: string, isNamed = false): Promise<NpmSource> => {
-    // Through a link as well: `~/.npmrc` may be a file of the repository that is scanned.
-    const isProjectFile = handed.userconfig(path) || (checkout !== undefined &&
-      (isInside(checkout, path) || isInside(await realpath(checkout).catch(() => checkout), await realpath(path).catch(() => path))));
-    return { ...(await readFromDisk(() => readNpmrc(path, path, env, installer))), path, isNamed, isProjectFile, isOfProject: () => isProjectFile };
+  const isOfProject = await projectFiles(folder, lockfile !== undefined, handed, env);
+  const from = async (path: string, isNamed: boolean, npmrc: Npmrc): Promise<NpmSource> => {
+    const isProjectFile = await isOfProject(path);
+    return { ...npmrc, path, isNamed, isProjectFile, isOfProject: () => isProjectFile };
   };
+  const isYarn = installer === 'yarn' || installer === 'yarn1';
+  const given = lockfile === undefined || isYarn ? new Set<string>() : await givenVariables(folder, env);
+  const others = Object.fromEntries(Object.entries(env).filter(([name]) => !given.has(name.toLowerCase())));
+  /** Marks the registries that are not there without the variables that the project sets. */
+  const marked = async <T extends Npmrc>(readWith: (vars: Env) => Promise<T>): Promise<T> => {
+    const all = await readFromDisk(() => readWith(env));
+    if (given.size === 0) return all;
+    const own = await readFromDisk(() => readWith(others));
+    const isOwn = (s: Setting) => own.settings.some((o) => o.scope === s.scope && o.url === s.url);
+    return { ...all, settings: all.settings.map((s) => (isOwn(s) ? s : { ...s, isGiven: true as const })) };
+  };
+  const read = async (path: string, isNamed = false) => from(path, isNamed, await marked((vars) => readNpmrc(path, path, vars, installer)));
   const place = (value: string) => (/^~[\\/]/.test(value) ? resolve(home, value.slice(2)) : resolve(value));
 
   const variables: NpmSource = { ...npmVariables(env), path: '', isNamed: false, isProjectFile: false, isOfProject: handed.registry };
   const own = join(home, '.npmrc');
   const file = variables.userconfig === undefined ? own : place(variables.userconfig);
+  /** npm starts in the folder that it installs, which need not be the one deepwatch runs in. */
+  const placesOf = (value: string) => new Set([place(value), ...(isElsewhere || /^~[\\/]/.test(value) ? [] : [resolve(folder, value)])]);
   const sources = [variables, await read(file, file !== own)];
+  for (const path of variables.userconfig === undefined ? [] : placesOf(variables.userconfig)) {
+    if (path !== file && path !== own) sources.push(await read(path, true));
+  }
   // A file of the project in its place hides the user's.
-  if (file !== own && sources[1]?.isProjectFile) sources.push({ ...(await read(own)), isHidden: true });
+  if (file !== own && sources.some((s) => s.isProjectFile)) sources.push({ ...(await read(own)), isHidden: true });
   const first = (key: 'globalconfig' | 'prefix') => sources.find((s) => s[key] !== undefined)?.[key];
   const named = first('globalconfig');
-  sources.push(await read(named === undefined ? join(place(first('prefix') ?? defaultPrefix(env)), 'etc/npmrc') : place(named)));
+  const prefix = first('prefix');
+  const globals = named !== undefined ? [...placesOf(named)] : [...(prefix === undefined ? [defaultPrefix(env)] : placesOf(prefix))].map((at) => join(at, 'etc/npmrc'));
+  for (const path of globals) sources.push({ ...(await read(path, named !== undefined || prefix !== undefined)), isGlobal: true });
+  if (installer !== 'pnpm') return sources;
+
+  const readPnpms = async (path: string, isNamed: boolean): Promise<NpmSource> =>
+    ({ ...(await from(path, isNamed, await marked((vars) => readNpmrc(path, path, vars, installer)))), isPnpms: true });
+  const authFiles = pnpmAuthFiles(env);
+  for (const { folder: at, isNamed } of pnpmConfigFolders(env, home)) {
+    const path = join(at, 'config.yaml');
+    const { authFile, ...config } = await marked((vars) => readPnpmConfig(path, vars));
+    sources.push({ ...(await from(path, isNamed, config)), isPnpms: true });
+    if (authFile !== undefined) authFiles.push(authFile);
+    sources.push(await readPnpms(join(at, 'auth.ini'), isNamed));
+  }
+  for (const value of authFiles) {
+    for (const path of placesOf(value)) {
+      if (path !== own) sources.push(await readPnpms(path, true));
+      else if (file !== own) sources.push(await readPnpms(own, false));
+    }
+  }
   return sources;
 }
 
@@ -971,6 +1088,21 @@ async function projectNpmrcs(env: Env, problems: string[]): Promise<NpmSource[]>
     out.push({ ...npmrc, path: join(folder, '.npmrc'), isNamed: false, isProjectFile: true, isOfProject: () => true });
   }
   return out;
+}
+
+/** The `config.yaml` of a user of pnpm 11 or later. */
+async function readPnpmConfig(path: string, env: Env): Promise<Npmrc & { problem?: string; authFile?: string }> {
+  const nothing = { settings: [], scopes: [], network: [], hooks: [], folders: [] };
+  const text = await readText(path, path);
+  if (text === undefined) return nothing;
+  if (typeof text !== 'string') return { ...nothing, problem: text.problem };
+  try {
+    const { registries, ...config } = pnpmConfig(text, path, env);
+    return { ...nothing, ...config, settings: registries.map((s) => ({ ...s, file: path })) };
+  } catch (err) {
+    if (!(err instanceof InputError)) throw err;
+    return { ...nothing, problem: err.message.replace('; deepwatch cannot tell where the packages come from', '') };
+  }
 }
 
 /** The `npm_config_*` variables, whose names npm reads in any case and with `_` for `-`. */
@@ -1000,12 +1132,17 @@ function defaultPrefix(env: Env): string {
   return env['PREFIX'] || (process.platform === 'win32' ? node : dirname(node));
 }
 
+interface Handed {
+  registry(base: string, scope?: string): boolean;
+  userconfig(path: string): boolean;
+}
+
 /**
  * Whether what looks like the user's settings is the project's: npm and Yarn export the
  * registry of the project's .npmrc as `npm_config_registry` to the scripts they run, Bun that
  * of its .env files, and an .npmrc can name the user config as well.
  */
-async function handedOn(root: string, env: Env, installer: Installer): Promise<{ registry(base: string, scope?: string): boolean; userconfig(path: string): boolean }> {
+async function handedOn(root: string, env: Env, installer: Installer): Promise<Handed> {
   const inScript = ['npm_execpath', 'npm_command', 'npm_lifecycle_event', 'npm_config_user_agent'].some((name) => env[name]);
   const prefix = env['npm_config_local_prefix'];
   const folders = new Set([root, ...[prefix, env['INIT_CWD'], env['PWD']].flatMap((f) => (f ? [resolve(f)] : []))]);
@@ -1015,20 +1152,30 @@ async function handedOn(root: string, env: Env, installer: Installer): Promise<{
   let unsure = false;
   let unsureOfScopes = false;
   let moved = false;
+  // `node --env-file` and direnv hand these on as well.
+  const lookPnpm = async (folder: string): Promise<void> => {
+    for (const s of await envFilePnpm(folder)) {
+      const base = baseOf(s.url);
+      // pnpm takes them as they are, but what loads the file may fill in variables.
+      if (base === undefined || s.url?.includes('$')) unsure = true;
+      else (s.scope === undefined ? registries : ofScopes).add(new URL(base).host);
+    }
+  };
   const look = async (folder: string): Promise<void> => {
     for (const s of await envFileRegistries(folder)) {
       const base = baseOf(s.url);
       if (base === undefined) unsure = true;
       else registries.add(new URL(base).host);
     }
-    // `node --env-file` hands these on as well.
+    if (installer === 'pnpm') await lookPnpm(folder);
     for (const url of await envFileScopes(folder)) {
       const base = baseOf(url);
       // npm fills in variables here, and which host that gives is not worked out.
       if (url.includes('$')) unsureOfScopes = true;
       else if (base !== undefined) ofScopes.add(new URL(base).host);
     }
-    if (!inScript) return;
+  };
+  const lookScript = async (folder: string): Promise<void> => {
     const npmrc = await readNpmrc(join(folder, '.npmrc'), '.npmrc', env, installer);
     for (const s of npmrc.settings) {
       const base = baseOf(s.url);
@@ -1037,16 +1184,59 @@ async function handedOn(root: string, env: Env, installer: Installer): Promise<{
     if (npmrc.moved !== undefined) moved = true;
     if (npmrc.problem !== undefined || (await otherConfig(npmrc, folder, '.npmrc', homeOf(env))) !== undefined) unsure = true;
     const yarnrc = await readText(join(folder, '.yarnrc'), '.yarnrc');
-    if (typeof yarnrc === 'string' ? /registry/i.test(yarnrc) : yarnrc !== undefined) unsure = true;
+    const pairs = typeof yarnrc === 'string' ? yarnrcPairs(yarnrc) : undefined;
+    if (pairs === undefined && (typeof yarnrc === 'string' ? /registry|\\/i.test(yarnrc) : yarnrc !== undefined)) unsure = true;
+    const handed = npmrcSettings(yarnrcHandedOn(pairs ?? []), env, '.yarnrc', installer);
+    if (handed.moved !== undefined) moved = true;
+    for (const s of handed.settings) {
+      const base = baseOf(s.url);
+      if (base === undefined) unsure = true;
+      else registries.add(new URL(base).host);
+    }
+    // pnpm 10 hands on every setting there, under its name in small letters and without signs.
+    const yaml = await readText(join(folder, 'pnpm-workspace.yaml'), 'pnpm-workspace.yaml');
+    const named = typeof yaml === 'string' ? urlsIn(yaml) : { urls: [], isSure: yaml === undefined, isMoved: false };
+    for (const url of named.urls) registries.add(new URL(url).host);
+    if (!named.isSure) unsure = true;
+    if (named.isMoved) moved = true;
   };
   // The variables come from a folder on this disk, wherever the lockfile is.
   for (const folder of folders) await (folder === root ? look(folder) : readFromDisk(() => look(folder)));
+  // Up to the top of the checkout, where the .env of a whole workspace is.
+  if (installer !== 'yarn' && installer !== 'yarn1' && (await folderAbove(root, '.git')) !== undefined) {
+    for (const folder of await checkoutAbove(root, env)) if (!folders.has(folder)) await look(folder);
+  }
+  // A package manager reads the files of the workspace above as well.
+  const above = inScript ? await Promise.all([...folders].map((folder) => (folder === root ? checkoutAbove(root, env) : readFromDisk(() => checkoutAbove(folder, env))))) : [];
+  for (const folder of new Set(above.flat())) await (folder === root ? lookScript(folder) : readFromDisk(() => lookScript(folder)));
   const checkouts = [isOnDisk() ? root : undefined, prefix, env['GITHUB_WORKSPACE']].flatMap((f) => (f ? [resolve(f)] : []));
   const home = join(homeOf(env), '.npmrc');
   return {
     registry: (base, scope) => unsure || registries.has(new URL(base).host) || (scope !== undefined && (unsureOfScopes || ofScopes.has(new URL(base).host))),
     userconfig: (path) => path !== home && (moved || checkouts.some((f) => isInside(f, path))),
   };
+}
+
+/** The URLs in a pnpm-workspace.yaml, whatever they are for. Not sure when it, or a registry in it, cannot be told. */
+function urlsIn(yaml: string): { urls: string[]; isSure: boolean; isMoved: boolean } {
+  const out = { urls: [] as string[], isSure: true, isMoved: false };
+  const visit = (value: unknown, key: string): void => {
+    if (typeof value === 'string') {
+      const base = value.includes('${') ? undefined : baseOf(value);
+      if (base !== undefined) out.urls.push(base);
+      else if (value.includes('${') && /regist/i.test(key)) out.isSure = false;
+    } else if (Array.isArray(value)) for (const one of value) visit(one, key);
+    else if (isObject(value)) for (const [name, one] of Object.entries(value)) visit(one, `${key} ${name}`);
+  };
+  try {
+    const doc = pnpmSettings(yaml, 'pnpm-workspace.yaml');
+    visit(doc, '');
+    out.isMoved = Object.keys(doc).some((name) => /^(?:user|global)config$/i.test(name));
+  } catch {
+    out.isSure = false;
+    out.isMoved = true;
+  }
+  return out;
 }
 
 function isInside(folder: string, path: string): boolean {
@@ -1161,7 +1351,8 @@ function addSetting(out: Npmrc, key: string, written: string, at: { env: Env; fi
   const connection = networkSetting(file, key, value.missing === undefined ? value.text : `\${${value.missing}}`);
   if (connection) out.network.push(connection);
   if (/^(?:global-?)?pnpmfile$/i.test(key) && value.text !== '') out.hooks.push(value.text);
-  const m = /^(?:(@.*):)?registry$/i.exec(key);
+  // Yarn 1 leaves out a `_` at the start when it hands a setting to a script.
+  const m = /^_*(?:(@.*):)?registry$/i.exec(key);
   if (value.text === '' && value.missing === undefined) return addBlank(out, key);
   if (!m) return;
   const scope = m[1]?.toLowerCase();
@@ -1173,7 +1364,7 @@ function addSetting(out: Npmrc, key: string, written: string, at: { env: Env; fi
     ...(value.missing === undefined ? { url: value.text } : { problem: `uses \${${value.missing}}, which is not set` }),
     ...((value.expanded || at.hasDefault) && { fromVariable: true }),
     ...(!at.inSection && !at.isList && key === key.toLowerCase() && { isPlain: true }),
-    ...((at.isBelowSection || !key.endsWith('registry')) && { isUnread: true }),
+    ...((at.isBelowSection || !key.endsWith('registry') || key.startsWith('_')) && { isUnread: true }),
   });
 }
 
@@ -1313,11 +1504,25 @@ async function rejectOtherLockfile(settings: readonly FolderSetting[], root: str
 
 function yarnrcClassic(pairs: ReadonlyArray<[string, string]>, file: string): Setting[] {
   return pairs.flatMap(([name, url]): Setting[] => {
-    const m = /^(?:--(?:[^.\s]+\.)?)?(?:(@[^:\s]+):)?registry$/.exec(name);
+    const m = /^(?:--(?:[^.\s]+\.)?)?(?:(@[^:\s]+):)?registry$/i.exec(name);
     if (!m) return [];
     const scope = m[1]?.toLowerCase();
     return [{ file, setting: scope === undefined ? 'registry' : `${scope}:registry`, url, ...(scope !== undefined && { scope }) }];
   });
+}
+
+/**
+ * The settings of a .yarnrc as npm, pnpm or Bun get them in a script, in the form of an .npmrc: Yarn 1
+ * hands each on as `npm_config_*`, without a `_` at the start and with one for any sign, and they read
+ * that in small letters with `-` for `_`. Of the arguments for its commands (`--registry`), only the registry is among them.
+ */
+function yarnrcHandedOn(pairs: ReadonlyArray<[string, string]>): string {
+  return pairs
+    .map(([name, value]) => {
+      const key = /^--(?:[^.\s]+\.)?registry$/i.test(name) ? 'registry' : name.replace(/^_+/, '').replace(/[\W_]/g, '-').toLowerCase();
+      return `${key}=${JSON.stringify(value)}`;
+    })
+    .join('\n');
 }
 
 /** The settings of a .yarnrc.yml, or undefined if none of `words` can be among them. */

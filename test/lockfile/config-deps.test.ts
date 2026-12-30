@@ -113,7 +113,10 @@ describe('configDependencies of pnpm that the lockfile does not have', () => {
     for (const name of ['configDependencies', "'config\\u0044ependencies'", "'config\\Dependencies'", ...['\n', '\r', '\r\n', '\u2028', '\u2029'].map((end) => `'config\\${end}Dependencies'`)]) {
       await assert.rejects(checkIn(await dir({ 'package.json5': `{ pnpm: { ${name}: {} } }` })), InputError, name);
     }
-    assert.equal((await checkIn(await dir({ 'package.json5': "{ scripts: { a: 'echo \\'x\\'' } }" }))).failed, false);
+    // Neither is any other JSON5, but JSON is JSON5 too.
+    await assert.rejects(checkIn(await dir({ 'package.json5': "{ scripts: { a: 'x' } }" })), InputError);
+    assert.equal((await checkIn(await dir({ 'package.json5': JSON.stringify({ name: 'app', dependencies: { good: '1.0.0' } }) }))).failed, false);
+    assert.equal((await checkIn(await dir({ 'package.json5': JSON.stringify({ pnpm: { configDependencies: { evil: `1.0.0+${HASH}` } } }) }))).failed, true);
     // package.json goes first.
     assert.equal((await check({ 'package.yaml': text })).failed, false);
   });
